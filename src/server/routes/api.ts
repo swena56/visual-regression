@@ -7,7 +7,9 @@ import type { Config } from '../config.js';
 import type { Db } from '../db/index.js';
 import { withTx } from '../db/index.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
-import { ProjectSettings, withDefaults } from './schemas.js';
+import { AuthProfileSchema, ProjectSettings, withDefaults, type AuthProfile } from './schemas.js';
+import { encryptSecret } from '../security/secrets.js';
+import { registerScenarioRoutes, resolveScriptPath, sdkImportFor, SDK_PATH } from './scenarios.js';
 import { audit, previewPromotion, promoteCaptures, rollbackReference, ValidationError } from '../services/references.js';
 
 export interface ApiDeps {
@@ -16,8 +18,6 @@ export interface ApiDeps {
   config: Config;
 }
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const SDK_PATH = path.resolve(here, '../../../sdk/index.js');
 
 const uuid = z.string().uuid();
 const reviewer = (req: FastifyRequest) => {
@@ -25,17 +25,8 @@ const reviewer = (req: FastifyRequest) => {
   return typeof v === 'string' && v.trim() ? v.trim().slice(0, 120) : 'anonymous';
 };
 
-/** Script paths are relative to SCRIPTS_DIR and must stay inside it. */
-function resolveScriptPath(scriptsDir: string, rel: string): string {
-  if (!/\.(mjs|js)$/.test(rel)) throw new ValidationError('script must be a .mjs or .js file');
-  const full = path.resolve(scriptsDir, rel);
-  if (!full.startsWith(path.resolve(scriptsDir) + path.sep)) throw new ValidationError('script path escapes SCRIPTS_DIR');
-  return full;
-}
-
 function scenarioTemplate(name: string, scriptFile: string): string {
-  let rel = path.relative(path.dirname(scriptFile), SDK_PATH).split(path.sep).join('/');
-  if (!rel.startsWith('.')) rel = `./${rel}`;
+  const rel = sdkImportFor(scriptFile);
   const safeName = JSON.stringify(name);
   return `import { defineScenario } from '${rel}';
 
@@ -73,6 +64,7 @@ async function listScripts(dir: string, base = dir): Promise<string[]> {
 
 export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
   const { db, store, config } = deps;
+  registerScenarioRoutes(app, { db, config });
 
   app.get('/api/health', async () => {
     await db.query('SELECT 1');
@@ -86,7 +78,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
               (SELECT count(*)::int FROM scenarios s WHERE s.project_id = p.id) AS scenario_count
          FROM projects p ORDER BY p.name`,
     );
-    return res.rows.map((r) => ({ ...r, settings: withDefaults(r.settings) }));
+    return res.rows.map((r) => ({ ...r, settings: publicSettings(withDefaults(r.settings)) }));
   });
 
   app.post('/api/projects', async (req, reply) => {
@@ -110,22 +102,68 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       `SELECT id, name, script_path, tags, viewports, updated_at FROM scenarios WHERE project_id = $1 ORDER BY name`,
       [id],
     );
-    return { ...p.rows[0], settings: withDefaults(p.rows[0].settings), scenarios: scenarios.rows };
+    return { ...p.rows[0], settings: publicSettings(withDefaults(p.rows[0].settings)), scenarios: scenarios.rows };
   });
 
   app.put('/api/projects/:id/settings', async (req) => {
     const { id } = req.params as { id: string };
-    const settings = ProjectSettings.parse(req.body);
+    const current = await db.query('SELECT settings FROM projects WHERE id = $1', [id]);
+    if (!current.rows[0]) return notFound();
+    // Credentials are managed only through the auth-profile routes; keep the stored ones.
+    const body = ProjectSettings.parse(req.body);
+    const settings = { ...body, authProfiles: withDefaults(current.rows[0].settings).authProfiles };
     const res = await db.query(
       'UPDATE projects SET settings = $2, updated_at = now() WHERE id = $1 RETURNING id, settings',
       [id, JSON.stringify(settings)],
     );
-    if (!res.rows[0]) return notFound();
     await withTx(db, (tx) => audit(tx, reviewer(req), 'project.settings', id, {}));
-    return res.rows[0];
+    return { id, settings: publicSettings(withDefaults(res.rows[0].settings)) };
+  });
+
+  // ---------- Auth profiles (reusable sign-in; password encrypted at rest) ----------
+  app.put('/api/projects/:id/auth-profiles/:name', async (req) => {
+    const { id, name } = req.params as { id: string; name: string };
+    uuid.parse(id);
+    const body = AuthProfileSchema.omit({ passwordCipher: true }).extend({
+      password: z.string().min(1).max(500).optional(),
+    }).parse(req.body);
+    const project = await db.query('SELECT settings FROM projects WHERE id = $1', [id]);
+    if (!project.rows[0]) return notFound();
+    const settings = withDefaults(project.rows[0].settings);
+    const existing = settings.authProfiles[name];
+    if (!body.password && !existing) throw new ValidationError('a password is required for a new profile');
+    let passwordCipher = existing?.passwordCipher;
+    if (body.password) passwordCipher = encryptSecret(body.password);
+    const { password: _omit, ...fields } = body;
+    const profile: AuthProfile = { ...fields, passwordCipher: passwordCipher! };
+    const next = { ...settings, authProfiles: { ...settings.authProfiles, [name]: profile } };
+    await db.query('UPDATE projects SET settings = $2, updated_at = now() WHERE id = $1', [id, JSON.stringify(next)]);
+    await withTx(db, (tx) => audit(tx, reviewer(req), 'auth_profile.save', `${id}:${name}`, { passwordChanged: !!body.password }));
+    return { ok: true, name, passwordSet: true };
+  });
+
+  app.delete('/api/projects/:id/auth-profiles/:name', async (req) => {
+    const { id, name } = req.params as { id: string; name: string };
+    uuid.parse(id);
+    const project = await db.query('SELECT settings FROM projects WHERE id = $1', [id]);
+    if (!project.rows[0]) return notFound();
+    const settings = withDefaults(project.rows[0].settings);
+    const { [name]: _removed, ...rest } = settings.authProfiles;
+    await db.query('UPDATE projects SET settings = $2, updated_at = now() WHERE id = $1',
+      [id, JSON.stringify({ ...settings, authProfiles: rest })]);
+    await withTx(db, (tx) => audit(tx, reviewer(req), 'auth_profile.delete', `${id}:${name}`, {}));
+    return { ok: true };
   });
 
   // ---------- Scripts and scenarios ----------
+  // Type declarations for the script editor's autocomplete (SDK plus Puppeteer subset).
+  app.get('/api/editor/types', async (_req, reply) => {
+    const dir = path.dirname(SDK_PATH);
+    const [sdk, pptr] = await Promise.all([readFile(path.join(dir, 'index.d.ts'), 'utf8'), readFile(path.join(dir, 'puppeteer.d.ts'), 'utf8')]);
+    reply.type('application/json');
+    return { sdk, puppeteer: pptr };
+  });
+
   app.get('/api/scripts', async () => ({ scriptsDir: config.scriptsDir, scripts: await listScripts(config.scriptsDir) }));
 
   app.post('/api/projects/:id/scenarios', async (req, reply) => {
@@ -180,28 +218,6 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     );
     if (!res.rows[0]) return notFound();
     return res.rows[0];
-  });
-
-  app.get('/api/scenarios/:id/script', async (req) => {
-    const { id } = req.params as { id: string };
-    const s = await db.query('SELECT script_path FROM scenarios WHERE id = $1', [id]);
-    if (!s.rows[0]) return notFound();
-    const file = resolveScriptPath(config.scriptsDir, s.rows[0].script_path);
-    return { scriptPath: s.rows[0].script_path, content: await readFile(file, 'utf8') };
-  });
-
-  app.put('/api/scenarios/:id/script', async (req) => {
-    const { id } = req.params as { id: string };
-    const body = z.object({ content: z.string().max(512_000) }).parse(req.body);
-    const s = await db.query('SELECT script_path FROM scenarios WHERE id = $1', [id]);
-    if (!s.rows[0]) return notFound();
-    const file = resolveScriptPath(config.scriptsDir, s.rows[0].script_path);
-    // Atomic replace: write a sibling temp file, then rename over the script.
-    const tmp = `${file}.${process.pid}.tmp`;
-    await writeFile(tmp, body.content, 'utf8');
-    await rename(tmp, file);
-    await withTx(db, (tx) => audit(tx, reviewer(req), 'scenario.script.save', id, {}));
-    return { ok: true };
   });
 
   // ---------- Runs ----------
@@ -479,6 +495,17 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     return (await db.query('SELECT * FROM audit_events ORDER BY id DESC LIMIT $1', [q.limit])).rows;
   });
 
+}
+
+/** Settings as returned to clients: credentials are reported as a flag, never as ciphertext. */
+function publicSettings(settings: ReturnType<typeof withDefaults>) {
+  const authProfiles = Object.fromEntries(
+    Object.entries(settings.authProfiles).map(([name, p]) => {
+      const { passwordCipher: _c, ...rest } = p;
+      return [name, { ...rest, passwordSet: true }];
+    }),
+  );
+  return { ...settings, authProfiles };
 }
 
 function notFound(): never {

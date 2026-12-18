@@ -4,7 +4,7 @@ A self-hosted visual regression workstation: author Puppeteer capture scripts, r
 
 ## Status
 
-This is the **Phase 1 foundation** from the product brief, with a vertical slice of later phases. Everything listed under "Built" is covered by automated tests (unit, PostgreSQL-backed, and an end-to-end run against real Chrome).
+This covers **Phases 1 and 2** of the product brief, except the interactive browser recorder. Everything listed under "Built" is covered by automated tests (unit, PostgreSQL-backed, and end-to-end against real Chrome).
 
 **Built**
 - Projects with environments, viewports, comparison and stability settings (validated JSON).
@@ -20,11 +20,18 @@ This is the **Phase 1 foundation** from the product brief, with a vertical slice
 - Review workspace: filterable capture list, side-by-side, three-panel (reference, current, diff), overlay with opacity, draggable slider, blink, fit and 100% zoom, synchronized scrolling, changed-region navigation, and keyboard shortcuts.
 - Transactional reference promotion: selective, bulk, and filter-based selection; eligibility preview; stale-review detection; all-or-nothing writes; per-head row locks; a confirmation summary showing current and proposed revisions.
 - Immutable reference revision history (a database trigger rejects `UPDATE` and `DELETE`), rollback that appends a new revision, and an audit log of sensitive operations.
-- Script editor: plain textarea with save (Ctrl+S) and unsaved-change protection. Monaco is not included yet.
+- Monaco code editor with JavaScript and TypeScript checking, Puppeteer and SDK autocomplete (declarations served by the API), `env.` completion from project variables, format, and find and replace (built in).
+- Visual scenario builder: 19 step types (navigate, click, enter text, select, hover, key press, scroll, waits, sign-in, network mock, mask, assertions, capture, custom JavaScript), drag-and-drop ordering, duplicate, live generated code. Steps compile to a normal ES module; the file records its own step model and a body hash.
+- Custom code is detected, not discarded: a script edited by hand becomes read-only in the builder, with a clear notice and an explicit "start over" action.
+- Reusable sign-in profiles. Passwords are encrypted with AES-256-GCM (key from `SECRET_KEY`), returned only as a flag, and resolved on the server at run time, so they never appear in scripts or API responses.
+- Script revision history: every save is kept (append-only, enforced by trigger). View and restore; restoring appends a revision.
+- Network mocking (`mockResponse`) and run-wide masks (`mask`) usable from scripts and the builder.
 - React + Vite + Tailwind client served by the API process; light and dark themes persisted in localStorage.
 
 **Not built yet** (called out so nothing looks like a silent gap)
-- Visual scenario builder, interactive browser recorder, Monaco editor, and AI assistance (Phases 2 and 5).
+- Interactive browser recorder with element inspection, selector generation, and selector uniqueness checks (Phase 2; the builder and editor are done).
+- Reusable step templates, step-by-step debugging, and live screenshot preview while authoring (Phase 2).
+- AI assistance (Phase 5).
 - Authentication, project-level access control, and reviewer/admin roles. The API currently trusts the `X-Reviewer` header, so deploy it on a private network or behind an authenticating proxy.
 - Redis and BullMQ. The queue lives in PostgreSQL for now, which removes an infrastructure dependency. This is a deliberate deviation from the brief; revisit it when workers run on separate machines.
 - Server-Sent Events. The UI polls every 1.5 to 2 seconds.
@@ -34,7 +41,7 @@ This is the **Phase 1 foundation** from the product brief, with a vertical slice
 ## Quick start (Docker)
 
 ```bash
-cp .env.example .env          # set POSTGRES_PASSWORD
+cp .env.example .env          # set POSTGRES_PASSWORD and SECRET_KEY
 docker compose up -d --build
 open http://127.0.0.1:8080
 ```
@@ -74,6 +81,7 @@ Open http://127.0.0.1:5173, go to **Projects → Demo Shop → Run all scenarios
 | `CHROMIUM_PATH` | Puppeteer's Chrome | Use a specific browser binary |
 | `CHROMIUM_NO_SANDBOX` | unset | Set `true` in containers without user namespaces |
 | `BROWSER_KEY` | `chromium-pinned` | Identifies the browser build for reference heads. Pin it per deployment |
+| `SECRET_KEY` | unset | Encrypts sign-in profile passwords (AES-256-GCM). Required to save a profile; 16+ characters. Losing it makes stored passwords unrecoverable |
 | `ORPHAN_TIMEOUT_MS` | `60000` | Heartbeat age after which a claimed item is recovered |
 | `DEFAULT_TIMEZONE` / `DEFAULT_LOCALE` | `UTC` / `en-US` | Defaults for new projects |
 

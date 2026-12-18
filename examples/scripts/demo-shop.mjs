@@ -19,8 +19,11 @@ export default defineScenario({
     await actions.waitForReady({ waitFor: ['[data-testid="login-form"]'] });
     await capture('login-form');
 
-    await page.click('[data-testid="login-submit"]');
-    await page.waitForNavigation({ waitUntil: 'domcontentloaded' });
+    // Wait for the navigation and the click together: a fast redirect can finish before a later listener attaches.
+    await Promise.all([
+      page.waitForNavigation({ waitUntil: 'domcontentloaded' }),
+      page.click('[data-testid="login-submit"]'),
+    ]);
     await actions.waitForReady({ waitFor: ['[data-testid="account-welcome"]'] });
     log(`signed in, now at ${page.url()}`);
     await capture('account-orders', { mask: ['.timestamp'] });

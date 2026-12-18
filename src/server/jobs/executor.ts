@@ -13,6 +13,7 @@ import {
 } from '../capture/engine.js';
 import { captureStable, DEFAULT_STABILITY, type StabilityPolicy } from '../capture/stability.js';
 import { ProjectSettings } from '../routes/schemas.js';
+import { decryptSecret } from '../security/secrets.js';
 
 /**
  * Native dynamic import. Kept in its own function so bundlers and test transforms do not rewrite
@@ -106,6 +107,11 @@ export async function executeRunItem(
   const scenario = mod.default as { run: (ctx: unknown) => Promise<void> };
 
   const diagnostics: Diagnostics = { consoleErrors: [], failedRequests: [], pageErrors: [], logs: [] };
+  // Masks added by the script (actions.mask) apply to every later checkpoint in this item.
+  const persistentMasks: string[] = [];
+  // Network mocks registered by the script. Interception is enabled on first use.
+  const mocks: { urlIncludes: string; status: number; contentType: string; body: string }[] = [];
+  let interceptionOn = false;
   const timings: Record<string, number> = {};
   const policy: StabilityPolicy = { ...DEFAULT_STABILITY, ...settings.stability };
   const comparison = settings.comparison;
@@ -152,13 +158,54 @@ export async function executeRunItem(
       log: (m: string) => diagnostics.logs.push(String(m)),
       actions: {
         waitForReady: (o?: { waitFor?: string[]; timeoutMs?: number }) => waitForReady(page, o),
-        mask: (sels: string[]) => applyMasks(page, sels),
+        mask: async (sels: string[]) => {
+          persistentMasks.push(...sels);
+          return applyMasks(page, [...persistentMasks]);
+        },
+        mockResponse: async (m: { urlIncludes: string; status: number; contentType: string; body: string }) => {
+          mocks.push(m);
+          if (interceptionOn) return;
+          interceptionOn = true;
+          await page.setRequestInterception(true);
+          page.on('request', (req) => {
+            const hit = mocks.find((x) => req.url().includes(x.urlIncludes));
+            if (hit) {
+              req.respond({ status: hit.status, contentType: hit.contentType, body: hit.body }).catch(() => undefined);
+            } else {
+              req.continue().catch(() => undefined);
+            }
+          });
+        },
+        login: async (name: string) => {
+          const profile = settings.authProfiles[name];
+          if (!profile) throw new ScriptError(`auth profile "${name}" is not defined for this project`);
+          let password: string;
+          try {
+            password = decryptSecret(profile.passwordCipher);
+          } catch {
+            throw new ScriptError(`cannot decrypt credentials for profile "${name}": check SECRET_KEY`);
+          }
+          const loginUrl = /^https?:\/\//.test(profile.loginUrl) ? profile.loginUrl : row.base_url + profile.loginUrl;
+          await page.goto(loginUrl, { waitUntil: 'domcontentloaded' });
+          await waitForReady(page, { waitFor: [profile.usernameSelector, profile.passwordSelector] });
+          await page.locator(profile.usernameSelector).fill(profile.username);
+          await page.locator(profile.passwordSelector).fill(password);
+          await Promise.all([
+            profile.submitSelector ? page.locator(profile.submitSelector).click() : page.keyboard.press('Enter'),
+            page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => undefined),
+          ]);
+          if (profile.successSelector) {
+            await page.waitForSelector(profile.successSelector, { visible: true, timeout: 15_000 });
+          }
+          // Never log the password or the typed values.
+          diagnostics.logs.push(`signed in with profile "${name}"`);
+        },
       },
       capture: async (key: string, opts: CaptureOptions = {}) => {
         if (signal.aborted) throw new InfraError('cancelled');
         const started = Date.now();
         const result = await captureCheckpoint(deps, {
-          item, settings, row, key, opts, page, policy, comparison, signal,
+          item, settings, row, key, opts, page, policy, comparison, signal, persistentMasks,
           viewportName: viewport.name, scriptRevision,
         });
         timings[key] = Date.now() - started;
@@ -216,6 +263,7 @@ interface CheckpointArgs {
   policy: StabilityPolicy;
   comparison: ReturnType<typeof ProjectSettings.parse>['comparison'];
   signal: AbortSignal;
+  persistentMasks: string[];
   viewportName: string;
   scriptRevision: string;
 }
@@ -236,7 +284,7 @@ async function captureCheckpoint(deps: Deps, a: CheckpointArgs): Promise<void> {
   const captureDefinitionId = def.rows[0].id;
 
   // 2. Readiness, masks and freezing, then bounded stable frame acquisition.
-  const masks = a.opts.mask ?? [];
+  const masks = [...a.persistentMasks, ...(a.opts.mask ?? [])];
   const report = await captureStable(
     async () => {
       await waitForReady(a.page, { waitFor: a.opts.waitFor, timeoutMs: a.opts.timeoutMs });

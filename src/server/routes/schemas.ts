@@ -5,6 +5,18 @@ export const ViewportSchema = z.object({
   height: z.number().int().min(160).max(4320),
 });
 
+/** Reusable sign-in profile. The password is stored only as ciphertext (see security/secrets.ts). */
+export const AuthProfileSchema = z.object({
+  loginUrl: z.string().min(1).max(2000),
+  usernameSelector: z.string().min(1).max(500),
+  passwordSelector: z.string().min(1).max(500),
+  submitSelector: z.string().min(1).max(500).optional(),
+  successSelector: z.string().min(1).max(500).optional(),
+  username: z.string().min(1).max(200),
+  passwordCipher: z.string().min(1),
+});
+export type AuthProfile = z.infer<typeof AuthProfileSchema>;
+
 export const DEFAULT_VIEWPORTS = {
   desktop: { width: 1440, height: 900 },
   tablet: { width: 834, height: 1112 },
@@ -43,6 +55,7 @@ export const ProjectSettings = z.object({
   randomSeed: z.number().int().optional(),
   scriptTimeoutMs: z.number().int().min(1000).max(900_000).default(120_000),
   env: z.record(z.string(), z.string()).default({}),
+  authProfiles: z.record(z.string().min(1).max(80), AuthProfileSchema).default({}),
 }).passthrough();
 
 export type ProjectSettingsT = z.infer<typeof ProjectSettings>;

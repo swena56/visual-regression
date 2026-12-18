@@ -8,6 +8,7 @@ import type { Db } from './db/index.js';
 import type { ArtifactStore } from './storage/artifacts.js';
 import { registerApi } from './routes/api.js';
 import { ConflictError, ValidationError } from './services/references.js';
+import { SecretsUnavailableError } from './security/secrets.js';
 
 export interface AppDeps {
   db: Db;
@@ -25,6 +26,9 @@ export async function buildApp(deps: AppDeps, opts: { logger?: boolean } = {}): 
     }
     if (err instanceof ValidationError) {
       return reply.code(400).send({ error: 'invalid_request', message: (err as Error).message });
+    }
+    if (err instanceof SecretsUnavailableError) {
+      return reply.code(503).send({ error: 'secrets_unavailable', message: err.message });
     }
     if (err instanceof ConflictError) {
       return reply.code(409).send({ error: 'conflict', message: err.message, details: err.details });

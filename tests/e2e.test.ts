@@ -87,6 +87,7 @@ beforeAll(async () => {
     DATA_DIR: dataDir,
     SCRIPTS_DIR: scriptsDir,
     BROWSER_KEY: 'chromium-e2e',
+    SECRET_KEY: 'e2e-test-secret-key-0123456789',
     ...(process.env.CHROMIUM_PATH ? { CHROMIUM_PATH: process.env.CHROMIUM_PATH } : {}),
   });
 
@@ -250,3 +251,103 @@ export default defineScenario({ name: 'Broken', run: async ({ page, baseUrl, act
     expect(run.captureCounts.visual_change ?? 0).toBe(0);
   }, 120_000);
 });
+
+describe('end-to-end: visual builder, sign-in profiles, and script history', () => {
+  let visualId: string;
+
+  it('creates a scenario whose steps compile to a script, signs in via a profile, and captures', async () => {
+    const prof = await api('PUT', `/api/projects/${projectId}/auth-profiles/demo`, {
+      loginUrl: '/login', usernameSelector: '#email', passwordSelector: '#password',
+      submitSelector: '[data-testid="login-submit"]', successSelector: '[data-testid="account-welcome"]',
+      username: 'demo@example.com', password: 'demo-password',
+    });
+    expect(prof.status).toBe(200);
+    const bad = await api('PUT', `/api/projects/${projectId}/auth-profiles/wrong`, {
+      loginUrl: '/login', usernameSelector: '#email', passwordSelector: '#password',
+      submitSelector: '[data-testid="login-submit"]', successSelector: '[data-testid="account-welcome"]',
+      username: 'demo@example.com', password: 'not-the-password',
+    });
+    expect(bad.status).toBe(200);
+
+    const created = await api('POST', `/api/projects/${projectId}/scenarios`, {
+      name: 'Visual sign-in', scriptPath: 'visual-login.mjs', viewports: ['desktop'], createTemplate: true,
+    });
+    visualId = created.body.id;
+
+    const spec = {
+      name: 'Visual sign-in', tags: ['visual'], viewports: ['desktop'],
+      steps: [
+        { type: 'authenticate', profile: 'demo' },
+        { type: 'waitForReady', waitFor: ['[data-testid="account-welcome"]'] },
+        { type: 'mask', selectors: ['.timestamp'] },
+        { type: 'capture', key: 'account-visual', fullPage: false, mask: [] },
+      ],
+    };
+    const saved = await api('PUT', `/api/scenarios/${visualId}/steps`, { spec, comment: 'first build' });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    expect(saved.body.mode).toBe('visual');
+
+    const script = await api('GET', `/api/scenarios/${visualId}/script`);
+    expect(script.body.mode).toBe('visual');
+    expect(script.body.content).toContain('actions.login("demo")');
+    // The secret never lands in the script file or in the project response.
+    expect(script.body.content).not.toContain('demo-password');
+    const project = await api('GET', `/api/projects/${projectId}`);
+    expect(JSON.stringify(project.body)).not.toContain('demo-password');
+    expect(JSON.stringify(project.body)).not.toContain('passwordCipher');
+    expect(project.body.settings.authProfiles.demo.passwordSet).toBe(true);
+
+    const runId = await startRun({ scenarioIds: [visualId] });
+    const run = await waitForRun(runId);
+    expect(run.items[0].status, run.items[0].error ?? '').toBe('done');
+    const caps = await capturesOf(runId);
+    expect(caps).toHaveLength(1);
+    expect(caps[0].key).toBe('account-visual');
+    expect(caps[0].status).toBe('missing_reference');
+  }, 240_000);
+
+  it('fails a sign-in with the wrong stored password as a script failure, not a visual result', async () => {
+    const created = await api('POST', `/api/projects/${projectId}/scenarios`, {
+      name: 'Wrong password', scriptPath: 'wrong-login.mjs', viewports: ['desktop'], createTemplate: true,
+    });
+    await api('PUT', `/api/scenarios/${created.body.id}/steps`, {
+      spec: { name: 'Wrong password', tags: [], viewports: ['desktop'], steps: [
+        { type: 'authenticate', profile: 'wrong' },
+        { type: 'capture', key: 'never', fullPage: false, mask: [] },
+      ] },
+      comment: '',
+    });
+    const runId = await startRun({ scenarioIds: [created.body.id] });
+    const run = await waitForRun(runId, 120_000);
+    expect(run.items[0].status).toBe('script_failure');
+    expect(run.captureCounts.visual_change ?? 0).toBe(0);
+  }, 180_000);
+
+  it('switches a hand-edited script to custom code and keeps every revision', async () => {
+    const script = await api('GET', `/api/scenarios/${visualId}/script`);
+    const edited = script.body.content.replace('await actions.waitForReady', 'await page.waitForTimeout(10); await actions.waitForReady');
+    const put = await api('PUT', `/api/scenarios/${visualId}/script`, { content: edited, comment: 'hand edit' });
+    expect(put.body.mode).toBe('code');
+    const after = await api('GET', `/api/scenarios/${visualId}/script`);
+    expect(after.body.mode).toBe('code');
+    expect(after.body.reason).toBe('edited-after-generation');
+
+    const revs = (await api('GET', `/api/scenarios/${visualId}/revisions`)).body as any[];
+    expect(revs.map((r) => r.revision)).toEqual([2, 1]);
+    const restored = await api('POST', `/api/scenarios/${visualId}/revisions/1/restore`, {});
+    expect(restored.status).toBe(200);
+    const back = await api('GET', `/api/scenarios/${visualId}/script`);
+    expect(back.body.mode).toBe('visual');
+    const all = (await api('GET', `/api/scenarios/${visualId}/revisions`)).body as any[];
+    expect(all.map((r) => r.revision)).toEqual([3, 2, 1]);
+  }, 60_000);
+
+  it('rejects an invalid visual step with field-level issues', async () => {
+    const r = await api('PUT', `/api/scenarios/${visualId}/steps`, {
+      spec: { name: 'x', tags: [], viewports: ['desktop'], steps: [{ type: 'capture', key: 'dup' }, { type: 'capture', key: 'dup' }] },
+    });
+    expect(r.status).toBe(400);
+    expect(JSON.stringify(r.body.issues)).toMatch(/duplicate/);
+  });
+});
+

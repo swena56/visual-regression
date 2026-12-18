@@ -1,5 +1,10 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react';
 import { api, ApiError } from '../lib/api';
+import type { ScenarioRef } from '../components/ScenarioStudio';
+
+// The studio pulls in Monaco (large); load it only when a scenario is opened.
+const ScenarioStudio = lazy(() => import('../components/ScenarioStudio').then((m) => ({ default: m.ScenarioStudio })));
+import { AuthProfiles, type AuthProfileView } from '../components/AuthProfiles';
 
 interface ProjectSummary { id: string; name: string; scenario_count: number; settings: Settings }
 interface Settings {
@@ -9,8 +14,10 @@ interface Settings {
   comparison: { colorThreshold: number; maxMismatchPct: number; includeAntialiasing: boolean };
   stability: { frames: number; settleMs: number; maxAttempts: number; maxFramePairDiffPct: number };
   scriptTimeoutMs: number;
+  env: Record<string, string>;
+  authProfiles: Record<string, AuthProfileView>;
 }
-interface Scenario { id: string; name: string; script_path: string; tags: string[]; viewports: string[] }
+type Scenario = ScenarioRef;
 interface ProjectDetail { id: string; name: string; settings: Settings; scenarios: Scenario[] }
 
 export function ProjectsPage({ navigate }: { navigate: (to: string) => void }) {
@@ -186,7 +193,7 @@ function ProjectView({ projectId, navigate, onError }: { projectId: string; navi
                 <td className="text-xs">{s.tags.join(', ')}</td>
                 <td className="text-xs">{s.viewports.join(', ')}</td>
                 <td className="space-x-2 text-right">
-                  <button onClick={() => setEditing(s)} className="text-xs text-blue-600 hover:underline">Edit script</button>
+                  <button onClick={() => setEditing(s)} className="text-xs text-blue-600 hover:underline">Open studio</button>
                   <button disabled={busy} onClick={() => startRun([s.id])} className="text-xs text-blue-600 hover:underline">Run</button>
                 </td>
               </tr>
@@ -194,7 +201,16 @@ function ProjectView({ projectId, navigate, onError }: { projectId: string; navi
           </tbody>
         </table>
       </section>
-      {editing && <ScriptEditor scenario={editing} onClose={() => setEditing(null)} onError={onError} />}
+      <AuthProfiles projectId={projectId} profiles={project.settings.authProfiles ?? {}} onChanged={load} onError={onError} />
+      {editing && (
+        <Suspense fallback={null}><ScenarioStudio
+          scenario={editing}
+          project={{ viewports: project.settings.viewports, authProfiles: project.settings.authProfiles ?? {}, env: project.settings.env ?? {} }}
+          onClose={() => setEditing(null)}
+          onChanged={load}
+          onError={onError}
+        /></Suspense>
+      )}
     </div>
   );
 }
@@ -235,76 +251,5 @@ function AddScenario({ projectId, viewportNames, onAdded, onError }: {
       </div>
       <button className="col-span-2 justify-self-start rounded bg-blue-600 px-3 py-1 text-white">Create scenario and template script</button>
     </form>
-  );
-}
-
-function ScriptEditor({ scenario, onClose, onError }: { scenario: Scenario; onClose: () => void; onError: (m: string) => void }) {
-  const [content, setContent] = useState<string | null>(null);
-  const [dirty, setDirty] = useState(false);
-  const [saved, setSaved] = useState<string | null>(null);
-
-  useEffect(() => {
-    api<{ content: string }>(`/api/scenarios/${scenario.id}/script`).then((r) => setContent(r.content)).catch((e) => onError(e.message));
-  }, [scenario.id]);
-
-  // Unsaved-change protection on close and tab exit.
-  useEffect(() => {
-    const warn = (e: BeforeUnloadEvent) => { if (dirty) e.preventDefault(); };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
-
-  const close = () => {
-    if (dirty && !window.confirm('Discard unsaved script changes?')) return;
-    onClose();
-  };
-  const save = async () => {
-    try {
-      await api(`/api/scenarios/${scenario.id}/script`, { method: 'PUT', body: { content } });
-      setDirty(false);
-      setSaved(new Date().toLocaleTimeString());
-    } catch (err) {
-      onError((err as Error).message);
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-6">
-      <div className="flex h-full max-h-[90vh] w-full max-w-4xl flex-col rounded-lg bg-white shadow-xl dark:bg-slate-900">
-        <header className="flex items-center justify-between border-b border-slate-200 px-4 py-2 dark:border-slate-800">
-          <div>
-            <div className="font-semibold">{scenario.name}</div>
-            <div className="mono text-xs text-slate-500">{scenario.script_path} {dirty ? '· unsaved changes' : saved ? `· saved ${saved}` : ''}</div>
-          </div>
-          <div className="space-x-2">
-            <button onClick={save} disabled={!dirty || content === null} className="rounded bg-blue-600 px-3 py-1 text-white disabled:opacity-40">Save</button>
-            <button onClick={close} className="rounded border border-slate-300 px-3 py-1 dark:border-slate-700">Close</button>
-          </div>
-        </header>
-        {content === null ? (
-          <p className="p-4 text-slate-500">Loading script…</p>
-        ) : (
-          <textarea
-            spellCheck={false}
-            value={content}
-            onChange={(e) => { setContent(e.target.value); setDirty(true); }}
-            onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); if (dirty) save(); }
-              if (e.key === 'Tab') {
-                e.preventDefault();
-                const t = e.currentTarget; const s = t.selectionStart;
-                const v = t.value.slice(0, s) + '  ' + t.value.slice(t.selectionEnd);
-                setContent(v); setDirty(true);
-                requestAnimationFrame(() => { t.selectionStart = t.selectionEnd = s + 2; });
-              }
-            }}
-            className="mono min-h-0 flex-1 resize-none bg-slate-50 p-3 text-xs outline-none dark:bg-slate-950"
-          />
-        )}
-        <p className="border-t border-slate-200 px-4 py-1.5 text-[11px] text-slate-500 dark:border-slate-800">
-          Ctrl+S saves. Scripts run in their own browser process; Monaco editor with autocomplete arrives in Phase 2.
-        </p>
-      </div>
-    </div>
   );
 }

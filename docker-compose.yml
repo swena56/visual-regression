@@ -24,6 +24,8 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://vr:${POSTGRES_PASSWORD}@postgres:5432/visual_regression
+      # Encrypts stored sign-in passwords. Back it up separately from the database; losing it makes stored passwords unrecoverable.
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env (16+ characters)}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
       BROWSER_KEY: ${BROWSER_KEY:-chromium-debian-bookworm}
       DEFAULT_TIMEZONE: ${DEFAULT_TIMEZONE:-UTC}
