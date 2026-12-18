@@ -1,0 +1,41 @@
+# Self-hosted deployment. All state lives in named volumes, so `docker compose build` and
+# `docker compose up -d --build` never discard scripts, artifacts, reference history, or metadata.
+services:
+  postgres:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vr
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: visual_regression
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vr -d visual_regression"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://vr:${POSTGRES_PASSWORD}@postgres:5432/visual_regression
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+      BROWSER_KEY: ${BROWSER_KEY:-chromium-debian-bookworm}
+      DEFAULT_TIMEZONE: ${DEFAULT_TIMEZONE:-UTC}
+    ports:
+      # Bound to localhost on the host. Put a reverse proxy with authentication in front to expose it.
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    volumes:
+      - appdata:/data
+    security_opt:
+      - no-new-privileges:true
+    shm_size: "1gb"   # Chromium needs more than Docker's default 64 MB of /dev/shm.
+
+volumes:
+  pgdata:
+  appdata:

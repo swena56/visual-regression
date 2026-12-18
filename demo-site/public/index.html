@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Demo Shop</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <strong class="brand">Demo Shop</strong>
+    <nav><a href="/">Products</a> <a href="/account">Account</a></nav>
+  </header>
+  <div class="banner" data-testid="banner">{{BANNER}}</div>
+  <main>
+    <h1>Products</h1>
+    <p class="meta">Last refreshed <span class="timestamp" data-testid="timestamp">--:--:--</span></p>
+    <div id="loading" class="skeleton" data-testid="loading">Loading catalogue…</div>
+    <section id="grid" class="grid" data-testid="grid"></section>
+  </main>
+  <div class="spinner" aria-hidden="true"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
