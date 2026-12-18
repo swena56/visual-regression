@@ -4,7 +4,9 @@ A self-hosted visual regression workstation: author Puppeteer capture scripts, r
 
 ## Status
 
-This covers **Phases 1, 2 and 3** of the product brief. Everything listed under "Built" is covered by automated tests (unit, PostgreSQL-backed, and end-to-end against real Chrome).
+This covers **Phases 1, 2 and 3** of the product brief.
+
+Remaining work is in [docs/ROADMAP.md](docs/ROADMAP.md). Limits and the reasons for current choices are in [docs/KNOWN-LIMITS.md](docs/KNOWN-LIMITS.md). Everything listed under "Built" is covered by automated tests (unit, PostgreSQL-backed, and end-to-end against real Chrome).
 
 **Built**
 - Projects with environments, viewports, comparison and stability settings (validated JSON).
