@@ -273,6 +273,9 @@ describe('end-to-end: visual builder, sign-in profiles, and script history', () 
       name: 'Visual sign-in', scriptPath: 'visual-login.mjs', viewports: ['desktop'], createTemplate: true,
     });
     visualId = created.body.id;
+    // A new scenario starts as an empty visual-builder file, so the builder is editable right away.
+    const fresh = await api('GET', `/api/scenarios/${visualId}/script`);
+    expect(fresh.body.mode).toBe('visual');
 
     const spec = {
       name: 'Visual sign-in', tags: ['visual'], viewports: ['desktop'],
@@ -348,6 +351,96 @@ describe('end-to-end: visual builder, sign-in profiles, and script history', () 
     });
     expect(r.status).toBe(400);
     expect(JSON.stringify(r.body.issues)).toMatch(/duplicate/);
+  });
+});
+
+describe('end-to-end: interactive recorder', () => {
+  let sessionId: string;
+  const rec = (method: string, url: string, body?: unknown) => api(method, url, body);
+  // Scan the top-left of the page with the recorder's own inspection until a predicate matches.
+  const locate = async (pred: (info: any) => boolean, region = { x0: 4, x1: 480, y0: 4, y1: 240, step: 10 }) => {
+    const { x0, x1, y0, y1, step } = region;
+    for (let y = y0; y < y1; y += step) {
+      for (let x = x0; x < x1; x += step) {
+        const r = await rec('POST', `/api/recorder/sessions/${sessionId}/input`, { type: 'inspect', x, y });
+        if (r.body.info && pred(r.body.info)) return { x, y };
+      }
+    }
+    return null;
+  };
+
+  it('starts a session, streams frames, and records a unique click on a real link', async () => {
+    const created = await rec('POST', '/api/recorder/sessions', { projectId, environment: 'demo', viewport: 'desktop', startPath: '/' });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    sessionId = created.body.id;
+
+    const frame = await fetch(`${API}/api/recorder/sessions/${sessionId}/frame`);
+    expect(frame.status).toBe(200);
+    expect(frame.headers.get('content-type')).toMatch(/image\/jpeg/);
+
+    // Find the Account link in the header by asking the recorder what is under each point.
+    // The header is right-aligned; scan it at 1440px, leaving the top bar only.
+    const hit = await locate((i) => i.selector === 'a[href="/account"]', { x0: 900, x1: 1440, y0: 10, y1: 40, step: 4 });
+    expect(hit, 'could not locate the Account link').not.toBeNull();
+
+    const clicked = await rec('POST', `/api/recorder/sessions/${sessionId}/input`, { type: 'click', ...hit! });
+    expect(clicked.status).toBe(200);
+    expect(clicked.body.step).toEqual({ type: 'click', selector: 'a[href="/account"]' });
+    expect(clicked.body.info.candidates.find((c: any) => c.selector === 'a[href="/account"]').unique).toBe(true);
+
+    const state = await rec('GET', `/api/recorder/sessions/${sessionId}`);
+    // Signed out, so the account link leads to the sign-in page; the recorder adds a readiness wait.
+    expect(state.body.url).toMatch(/\/login$/);
+    expect(state.body.steps.map((s: any) => s.type)).toEqual(['click', 'waitForReady']);
+  }, 180_000);
+
+  it('records typing into the focused field and coalesces it', async () => {
+    await rec('POST', `/api/recorder/sessions/${sessionId}/input`, { type: 'navigate', url: '/login' });
+    const field = await locate((i) => i.tag === 'input' && i.selector === '#email', { x0: 4, x1: 600, y0: 40, y1: 400, step: 8 });
+    expect(field, 'could not locate an input').not.toBeNull();
+    await rec('POST', `/api/recorder/sessions/${sessionId}/input`, { type: 'click', ...field! });
+    await rec('POST', `/api/recorder/sessions/${sessionId}/input`, { type: 'text', text: 'ab' });
+    const typed = await rec('POST', `/api/recorder/sessions/${sessionId}/input`, { type: 'text', text: 'c' });
+    const typeSteps = typed.body.steps.filter((s: any) => s.type === 'type');
+    expect(typeSteps).toHaveLength(1);
+    expect(typeSteps[0].text).toBe('abc');
+    expect(typeSteps[0].selector).toMatch(/input/);
+  }, 180_000);
+
+  it('blocks navigation to other origins', async () => {
+    const r = await rec('POST', `/api/recorder/sessions/${sessionId}/input`, { type: 'navigate', url: 'https://example.com/' });
+    expect(r.status).toBe(400);
+    expect(JSON.stringify(r.body)).toMatch(/limited to/);
+  });
+
+  it('tests a single recorded step against the live page and reports failure clearly', async () => {
+    const r = await rec('POST', `/api/recorder/sessions/${sessionId}/test`, { step: { type: 'assertText', selector: 'h1', text: 'Sign in' } });
+    expect(r.body.ok).toBe(true);
+    const bad = await rec('POST', `/api/recorder/sessions/${sessionId}/test`, { step: { type: 'assertText', selector: 'h1', text: 'Nonsense' } });
+    expect(bad.body.ok).toBe(false);
+    expect(bad.body.detail).toMatch(/Nonsense/);
+  });
+
+  it('masks elements from the browser in mask mode and lets a recorded selector be replaced', async () => {
+    await rec('POST', `/api/recorder/sessions/${sessionId}/input`, { type: 'mode', mode: 'mask' });
+    const target = await locate((i) => i.tag === 'label' || i.tag === 'h1', { x0: 4, x1: 600, y0: 4, y1: 400, step: 8 });
+    expect(target, 'could not find a point to mask').not.toBeNull();
+    const r = await rec('POST', `/api/recorder/sessions/${sessionId}/input`, { type: 'click', ...target! });
+    // Masking records a mask step and does not click.
+    expect(r.body.step?.type).toBe('mask');
+    await rec('POST', `/api/recorder/sessions/${sessionId}/input`, { type: 'mode', mode: 'act' });
+    const state = await rec('GET', `/api/recorder/sessions/${sessionId}`);
+    expect(state.body.steps.some((s: any) => s.type === 'mask')).toBe(true);
+    const idx = state.body.steps.findIndex((s: any) => s.type === 'type');
+    const patched = await rec('PATCH', `/api/recorder/sessions/${sessionId}/steps/${idx}`, { selector: 'input[name="email"]' });
+    expect(patched.body.steps[idx].selector).toBe('input[name="email"]');
+  }, 120_000);
+
+  it('closes the browser when the session is removed', async () => {
+    const del = await rec('DELETE', `/api/recorder/sessions/${sessionId}`);
+    expect(del.status).toBe(200);
+    const after = await fetch(`${API}/api/recorder/sessions/${sessionId}/frame`);
+    expect(after.status).toBe(404);
   });
 });
 

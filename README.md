@@ -4,7 +4,7 @@ A self-hosted visual regression workstation: author Puppeteer capture scripts, r
 
 ## Status
 
-This covers **Phases 1 and 2** of the product brief, except the interactive browser recorder. Everything listed under "Built" is covered by automated tests (unit, PostgreSQL-backed, and end-to-end against real Chrome).
+This covers **Phases 1 and 2** of the product brief. Everything listed under "Built" is covered by automated tests (unit, PostgreSQL-backed, and end-to-end against real Chrome).
 
 **Built**
 - Projects with environments, viewports, comparison and stability settings (validated JSON).
@@ -26,10 +26,11 @@ This covers **Phases 1 and 2** of the product brief, except the interactive brow
 - Reusable sign-in profiles. Passwords are encrypted with AES-256-GCM (key from `SECRET_KEY`), returned only as a flag, and resolved on the server at run time, so they never appear in scripts or API responses.
 - Script revision history: every save is kept (append-only, enforced by trigger). View and restore; restoring appends a revision.
 - Network mocking (`mockResponse`) and run-wide masks (`mask`) usable from scripts and the builder.
+- Interactive recorder: "Record on live page" opens a headless browser for the chosen environment and viewport, streams a live view, and records clicks, typing, key presses, scrolling, navigation and checkpoints as builder steps. Mask mode marks elements without clicking them; inspect mode lists the selector candidates for an element, each with its match count, so you can pick a unique one. Each recorded step can be tested on the live page, have its selector edited, or be removed. Steps join the scenario only when you choose "Add to scenario".
+- Recorder limits: sessions live in server memory (a restart ends them), at most `RECORDER_MAX_SESSIONS` run at once (default 2), idle sessions close after 10 minutes, and navigation is limited to the environment's origin.
 - React + Vite + Tailwind client served by the API process; light and dark themes persisted in localStorage.
 
 **Not built yet** (called out so nothing looks like a silent gap)
-- Interactive browser recorder with element inspection, selector generation, and selector uniqueness checks (Phase 2; the builder and editor are done).
 - Reusable step templates, step-by-step debugging, and live screenshot preview while authoring (Phase 2).
 - AI assistance (Phase 5).
 - Authentication, project-level access control, and reviewer/admin roles. The API currently trusts the `X-Reviewer` header, so deploy it on a private network or behind an authenticating proxy.
@@ -82,6 +83,7 @@ Open http://127.0.0.1:5173, go to **Projects → Demo Shop → Run all scenarios
 | `CHROMIUM_NO_SANDBOX` | unset | Set `true` in containers without user namespaces |
 | `BROWSER_KEY` | `chromium-pinned` | Identifies the browser build for reference heads. Pin it per deployment |
 | `SECRET_KEY` | unset | Encrypts sign-in profile passwords (AES-256-GCM). Required to save a profile; 16+ characters. Losing it makes stored passwords unrecoverable |
+| `RECORDER_MAX_SESSIONS` | `2` | Concurrent interactive recorder browsers |
 | `ORPHAN_TIMEOUT_MS` | `60000` | Heartbeat age after which a claimed item is recovered |
 | `DEFAULT_TIMEZONE` / `DEFAULT_LOCALE` | `UTC` / `en-US` | Defaults for new projects |
 

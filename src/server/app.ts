@@ -6,6 +6,7 @@ import { ZodError } from 'zod';
 import type { Config } from './config.js';
 import type { Db } from './db/index.js';
 import type { ArtifactStore } from './storage/artifacts.js';
+import type { RecorderManager } from './recorder/session.js';
 import { registerApi } from './routes/api.js';
 import { ConflictError, ValidationError } from './services/references.js';
 import { SecretsUnavailableError } from './security/secrets.js';
@@ -14,6 +15,7 @@ export interface AppDeps {
   db: Db;
   store: ArtifactStore;
   config: Config;
+  recorder: RecorderManager;
 }
 
 /** Builds the Fastify app: API routes, error mapping, and the built client when present. */

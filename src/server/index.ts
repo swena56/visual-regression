@@ -4,6 +4,7 @@ import { ArtifactStore } from './storage/artifacts.js';
 import { buildApp } from './app.js';
 import { JobWorker } from './jobs/worker.js';
 import { mkdir } from 'node:fs/promises';
+import { RecorderManager } from './recorder/session.js';
 
 const log = (msg: string) => console.log(`${new Date().toISOString()} ${msg}`);
 
@@ -16,7 +17,8 @@ async function main(): Promise<void> {
   const store = new ArtifactStore(config.dataDir);
   await store.init();
 
-  const app = await buildApp({ db, store, config }, { logger: false });
+  const recorder = new RecorderManager(Number(process.env.RECORDER_MAX_SESSIONS ?? 2));
+  const app = await buildApp({ db, store, config, recorder }, { logger: false });
   const worker = new JobWorker({ db, store, config, log });
   if (config.workerEnabled) await worker.start();
 
@@ -26,6 +28,7 @@ async function main(): Promise<void> {
   const shutdown = async () => {
     log('shutting down: stopping new claims');
     await app.close();
+    await recorder.closeAll();
     await worker.stop();
     await db.end();
     process.exit(0);

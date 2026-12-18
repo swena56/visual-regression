@@ -2,10 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError } from '../lib/api';
 import { setEnvNames } from '../lib/monaco';
 import { CodeEditor } from './CodeEditor';
+import { Recorder } from './Recorder';
 import { STEP_CATALOG, type Step, type StepType } from '../../shared/steps';
 
 export interface ScenarioRef { id: string; name: string; script_path: string; tags: string[]; viewports: string[] }
 export interface ProjectContext {
+  projectId: string;
+  environments: Record<string, { baseUrl: string }>;
   viewports: Record<string, { width: number; height: number }>;
   authProfiles: Record<string, { loginUrl: string }>;
   env: Record<string, string>;
@@ -76,6 +79,7 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged, onError 
   const [viewing, setViewing] = useState<{ revision: number; content: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const dragFrom = useRef<number | null>(null);
+  const [recording, setRecording] = useState(false);
 
   useEffect(() => {
     setEnvNames(Object.keys(project.env ?? {}));
@@ -219,6 +223,11 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged, onError 
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4">
+      {recording && (
+        <Recorder projectId={project.projectId} environments={Object.keys(project.environments)} viewports={Object.keys(project.viewports)}
+          onClose={() => setRecording(false)}
+          onAppend={(steps) => { update((sp) => ({ ...sp, steps: [...sp.steps, ...steps] })); setNotice(`Added ${steps.length} recorded step(s). Save a revision to keep them.`); }} />
+      )}
       <div className="flex h-full max-h-[94vh] w-full max-w-7xl flex-col rounded-lg bg-white shadow-xl dark:bg-slate-900">
         <header className="flex items-center justify-between border-b border-slate-200 px-4 py-2 dark:border-slate-800">
           <div>
@@ -252,6 +261,10 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged, onError 
                 {issues.map((m, k) => <div key={k}>{m}</div>)}
               </div>
             )}
+            <div className="flex items-center gap-2 border-b border-slate-200 px-4 py-1.5 text-xs dark:border-slate-800">
+              <span className="text-slate-500">Need a step you can't type? Record it on the live page.</span>
+              <button disabled={readOnly} onClick={() => setRecording(true)} className="ml-auto rounded border border-slate-300 px-2 py-1 disabled:opacity-40 dark:border-slate-700">Record on live page…</button>
+            </div>
             <div className="flex min-h-0 flex-1">
               <aside className="w-52 shrink-0 overflow-auto border-r border-slate-200 p-2 text-xs dark:border-slate-800">
                 {groups.map((g) => (

@@ -1,0 +1,305 @@
+import { useEffect, useRef, useState } from 'react';
+import { api, ApiError } from '../lib/api';
+import type { Step } from '../../shared/steps';
+
+interface Candidate { selector: string; strategy: string; count: number; unique: boolean }
+interface ElementInfo { tag: string; text: string; selector: string; candidates: Candidate[] }
+interface SessionState { id: string; url: string; mode: 'act' | 'mask' | 'inspect'; steps: Step[]; viewport: { name: string; width: number; height: number } }
+type Mode = SessionState['mode'];
+
+const LABEL: Partial<Record<Step['type'], string>> = {
+  navigate: 'Navigate', click: 'Click', type: 'Enter text', press: 'Press key', scroll: 'Scroll',
+  waitForReady: 'Wait for visual stability', mask: 'Mask', capture: 'Checkpoint',
+};
+
+function describe(step: Step): string {
+  switch (step.type) {
+    case 'navigate': return `${LABEL.navigate}: ${step.url}`;
+    case 'click': return `${LABEL.click}: ${step.selector}`;
+    case 'type': return `${LABEL.type}: ${step.selector} = "${step.text}"`;
+    case 'press': return `${LABEL.press}: ${step.key}`;
+    case 'scroll': return `${LABEL.scroll}: y=${step.y ?? 0}`;
+    case 'mask': return `${LABEL.mask}: ${step.selectors.join(', ')}`;
+    case 'capture': return `${LABEL.capture}: ${step.key}`;
+    default: return LABEL[step.type] ?? step.type;
+  }
+}
+
+/** Interactive recorder: a live screenshot of a headless browser the user drives. Steps are added to the scenario only on "Add to scenario". */
+export function Recorder({ projectId, environments, viewports, onAppend, onClose }: {
+  projectId: string; environments: string[]; viewports: string[];
+  onAppend: (steps: Step[]) => void; onClose: () => void;
+}) {
+  const [env, setEnv] = useState(environments[0] ?? '');
+  const [viewport, setViewport] = useState(viewports.includes('desktop') ? 'desktop' : (viewports[0] ?? ''));
+  const [startPath, setStartPath] = useState('/');
+  const [session, setSession] = useState<SessionState | null>(null);
+  const [tick, setTick] = useState(0);
+  const [frameOk, setFrameOk] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<ElementInfo | null>(null);
+  const [typeText, setTypeText] = useState('');
+  const [navText, setNavText] = useState('/');
+  const [checkKey, setCheckKey] = useState('');
+  const [results, setResults] = useState<Record<number, string>>({});
+  const [editing, setEditing] = useState<{ index: number; value: string } | null>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const wheelDelta = useRef(0);
+  const wheelBusy = useRef(false);
+  const sessionRef = useRef<string | null>(null);
+
+  // Screen refresh while a session is live.
+  useEffect(() => {
+    if (!session) return;
+    const t = setInterval(() => setTick((n) => n + 1), 400);
+    return () => clearInterval(t);
+  }, [session]);
+
+  // Close the browser session if the panel unmounts without finishing.
+  useEffect(() => () => {
+    if (sessionRef.current) void api(`/api/recorder/sessions/${sessionRef.current}`, { method: 'DELETE' }).catch(() => undefined);
+  }, []);
+
+  const fail = (e: unknown) => setError(e instanceof ApiError ? (e.body?.message ?? e.message) : (e as Error).message);
+
+  const start = async () => {
+    setBusy(true); setError(null);
+    try {
+      const s = await api<SessionState>('/api/recorder/sessions', { body: { projectId, environment: env, viewport, startPath } });
+      sessionRef.current = s.id;
+      setSession(s); setFrameOk(true); setNavText(s.url);
+    } catch (e) { fail(e); } finally { setBusy(false); }
+  };
+
+  const act = async (fn: () => Promise<unknown>) => {
+    setBusy(true); setError(null);
+    try { await fn(); await refresh(); } catch (e) { fail(e); } finally { setBusy(false); }
+  };
+
+  const refresh = async () => {
+    if (!sessionRef.current) return;
+    const s = await api<SessionState>(`/api/recorder/sessions/${sessionRef.current}`);
+    setSession(s);
+  };
+
+  const input = (body: Record<string, unknown>) => api<any>(`/api/recorder/sessions/${sessionRef.current}/input`, { body });
+
+  const onFrameClick = (e: React.MouseEvent<HTMLImageElement>) => {
+    const img = imgRef.current;
+    if (!img || !session) return;
+    const r = img.getBoundingClientRect();
+    const scale = img.naturalWidth / r.width;
+    const x = Math.round((e.clientX - r.left) * scale);
+    const y = Math.round((e.clientY - r.top) * scale);
+    void act(async () => {
+      const res = await input({ type: 'click', x, y });
+      setInfo(res.info ?? null);
+    });
+  };
+
+  // Wheel events are coalesced: one request in flight at a time, deltas summed while waiting.
+  const onWheel = (e: React.WheelEvent) => {
+    wheelDelta.current += e.deltaY;
+    if (wheelBusy.current) return;
+    const send = () => {
+      const d = wheelDelta.current;
+      wheelDelta.current = 0;
+      if (d === 0) { wheelBusy.current = false; return; }
+      wheelBusy.current = true;
+      input({ type: 'scroll', deltaY: Math.max(-5000, Math.min(5000, d)) })
+        .then(() => refresh())
+        .catch(fail)
+        .finally(() => send());
+    };
+    send();
+  };
+
+  const finish = async () => {
+    if (!session) return;
+    const steps = session.steps;
+    await api(`/api/recorder/sessions/${session.id}`, { method: 'DELETE' }).catch(() => undefined);
+    sessionRef.current = null;
+    onAppend(steps);
+    onClose();
+  };
+
+  const cancel = async () => {
+    if (sessionRef.current) await api(`/api/recorder/sessions/${sessionRef.current}`, { method: 'DELETE' }).catch(() => undefined);
+    sessionRef.current = null;
+    onClose();
+  };
+
+  const setMode = (mode: Mode) => act(async () => { await input({ type: 'mode', mode }); setInfo(null); });
+
+  const testStep = async (index: number) => {
+    setBusy(true);
+    try {
+      const r = await api<{ ok: boolean; detail: string }>(`/api/recorder/sessions/${sessionRef.current}/test`, { body: { index } });
+      setResults((p) => ({ ...p, [index]: r.ok ? `ok: ${r.detail}` : `failed: ${r.detail}` }));
+      await refresh();
+    } catch (e) { fail(e); } finally { setBusy(false); }
+  };
+
+  const removeStep = (index: number) => act(async () => {
+    await api(`/api/recorder/sessions/${sessionRef.current}/steps/${index}`, { method: 'DELETE' });
+    setResults({});
+  });
+
+  const saveSelector = () => {
+    if (!editing) return;
+    const { index, value } = editing;
+    void act(async () => {
+      await api(`/api/recorder/sessions/${sessionRef.current}/steps/${index}`, { method: 'PATCH', body: { selector: value } });
+      setEditing(null);
+    });
+  };
+
+  const addFromInspect = (selector: string) => act(async () => {
+    await api(`/api/recorder/sessions/${sessionRef.current}/steps`, { body: { type: 'click', selector } });
+  });
+
+  if (!session) {
+    return (
+      <Shell title="Record a scenario" onClose={cancel}>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <label className="text-sm">Environment
+            <select value={env} onChange={(e) => setEnv(e.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900">
+              {environments.map((n) => <option key={n}>{n}</option>)}
+            </select>
+          </label>
+          <label className="text-sm">Viewport
+            <select value={viewport} onChange={(e) => setViewport(e.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900">
+              {viewports.map((n) => <option key={n}>{n}</option>)}
+            </select>
+          </label>
+          <label className="text-sm">Start path
+            <input value={startPath} onChange={(e) => setStartPath(e.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900" />
+          </label>
+        </div>
+        <p className="mt-3 text-sm text-slate-500">The browser stays on the environment's address; links to other sites are blocked.</p>
+        {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
+        <div className="mt-4 flex justify-end gap-2">
+          <button onClick={cancel} className="rounded border border-slate-300 px-3 py-1.5 text-sm dark:border-slate-700">Cancel</button>
+          <button disabled={busy || !env || !viewport} onClick={start} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40">{busy ? 'Starting…' : 'Start recording'}</button>
+        </div>
+      </Shell>
+    );
+  }
+
+  const modeBtn = (m: Mode, label: string) => (
+    <button key={m} onClick={() => setMode(m)} disabled={busy}
+      className={`rounded px-3 py-1.5 text-sm ${session.mode === m ? 'bg-blue-600 text-white' : 'border border-slate-300 dark:border-slate-700'}`}>{label}</button>
+  );
+
+  return (
+    <Shell title="Record a scenario" onClose={cancel} wide>
+      <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_340px]">
+        <div>
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            {modeBtn('act', 'Act')}{modeBtn('mask', 'Mask elements')}{modeBtn('inspect', 'Inspect selectors')}
+            <span className="ml-auto truncate text-xs text-slate-500" title={session.url}>{session.url}</span>
+          </div>
+          <div className="overflow-auto rounded border border-slate-300 bg-slate-100 dark:border-slate-700 dark:bg-slate-950" style={{ maxHeight: '60vh' }}
+            onWheel={onWheel}>
+            {frameOk ? (
+              <img ref={imgRef} key={tick} alt="Live page" onClick={onFrameClick}
+                src={`/api/recorder/sessions/${session.id}/frame?t=${tick}`}
+                onError={() => setFrameOk(false)}
+                className={`block w-full cursor-crosshair ${session.mode === 'mask' ? 'cursor-cell' : ''}`} />
+            ) : (
+              <p className="p-6 text-sm text-slate-500">The live view stopped. Close and start a new recording.</p>
+            )}
+          </div>
+          <p className="mt-1 text-xs text-slate-500">
+            {session.mode === 'act' && 'Click to act and record. Scroll over the page to record scrolling.'}
+            {session.mode === 'mask' && 'Click elements to mask them in every capture. Nothing is clicked.'}
+            {session.mode === 'inspect' && 'Click an element to see its selector options. Nothing is clicked.'}
+          </p>
+          {session.mode === 'inspect' && info && (
+            <div className="mt-2 rounded border border-slate-300 p-2 text-sm dark:border-slate-700">
+              <div className="mb-1 text-xs text-slate-500">&lt;{info.tag}&gt; {info.text && `“${info.text}”`}</div>
+              {info.candidates.map((c) => (
+                <div key={c.selector} className="flex items-center gap-2 py-0.5">
+                  <code className="min-w-0 flex-1 truncate text-xs">{c.selector}</code>
+                  <span className={`rounded px-1.5 text-[11px] ${c.unique ? 'bg-green-100 text-green-800' : 'bg-amber-100 text-amber-800'}`}>
+                    {c.unique ? 'unique' : `${c.count} matches`}
+                  </span>
+                  {c.unique && <button onClick={() => addFromInspect(c.selector)} disabled={busy} className="text-xs text-blue-600 underline">add click</button>}
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="mt-3 grid gap-2 sm:grid-cols-2">
+            <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); const t = typeText; setTypeText(''); void act(() => input({ type: 'text', text: t })); }}>
+              <input value={typeText} onChange={(e) => setTypeText(e.target.value)} placeholder="Type into the focused field"
+                className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900" />
+              <button disabled={busy || !typeText} className="rounded border border-slate-300 px-2 text-sm disabled:opacity-40 dark:border-slate-700">Type</button>
+            </form>
+            <div className="flex flex-wrap gap-2">
+              {['Enter', 'Tab', 'Escape'].map((k) => (
+                <button key={k} disabled={busy} onClick={() => act(() => input({ type: 'key', key: k }))} className="rounded border border-slate-300 px-2 py-1 text-sm dark:border-slate-700">{k}</button>
+              ))}
+            </div>
+            <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void act(() => input({ type: 'navigate', url: navText })); }}>
+              <input value={navText} onChange={(e) => setNavText(e.target.value)} className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900" />
+              <button disabled={busy} className="rounded border border-slate-300 px-2 text-sm dark:border-slate-700">Go</button>
+            </form>
+            <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); const k = checkKey; setCheckKey(''); void act(() => input({ type: 'checkpoint', key: k })); }}>
+              <input value={checkKey} onChange={(e) => setCheckKey(e.target.value)} placeholder="Checkpoint key, e.g. product-list"
+                className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900" />
+              <button disabled={busy || !checkKey} className="rounded border border-slate-300 px-2 text-sm disabled:opacity-40 dark:border-slate-700">Add checkpoint</button>
+            </form>
+          </div>
+        </div>
+
+        <aside className="min-h-0">
+          <h3 className="mb-1 text-sm font-semibold">Recorded steps ({session.steps.length})</h3>
+          <ol className="max-h-[70vh] space-y-1 overflow-auto text-sm">
+            {session.steps.length === 0 && <li className="text-slate-500">Nothing yet. Interact with the page on the left.</li>}
+            {session.steps.map((step, i) => (
+              <li key={i} className="rounded border border-slate-200 p-2 dark:border-slate-800">
+                <div className="flex items-start gap-2">
+                  <span className="w-5 text-right text-xs text-slate-500">{i + 1}</span>
+                  <span className="min-w-0 flex-1 break-words">{describe(step)}</span>
+                  <button title="Test on the live page" disabled={busy} onClick={() => testStep(i)} className="text-xs text-blue-600 underline">test</button>
+                  <button title="Remove" disabled={busy} onClick={() => removeStep(i)} className="text-xs text-red-600">×</button>
+                </div>
+                {'selector' in step && editing?.index === i ? (
+                  <div className="mt-1 flex gap-1">
+                    <input value={editing.value} onChange={(e) => setEditing({ index: i, value: e.target.value })} className="min-w-0 flex-1 rounded border border-slate-300 px-1 text-xs dark:border-slate-700 dark:bg-slate-900" />
+                    <button onClick={saveSelector} className="text-xs text-blue-600">save</button>
+                    <button onClick={() => setEditing(null)} className="text-xs text-slate-500">cancel</button>
+                  </div>
+                ) : 'selector' in step ? (
+                  <button onClick={() => setEditing({ index: i, value: (step as { selector: string }).selector })} className="mt-1 text-xs text-slate-500 underline">edit selector</button>
+                ) : null}
+                {results[i] && <div className={`mt-1 text-xs ${results[i].startsWith('ok') ? 'text-green-700' : 'text-red-600'}`}>{results[i]}</div>}
+              </li>
+            ))}
+          </ol>
+        </aside>
+      </div>
+      {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
+      <div className="mt-4 flex items-center justify-end gap-2">
+        <span className="mr-auto text-xs text-slate-500">Steps are added to the scenario only when you choose Add to scenario.</span>
+        <button onClick={cancel} className="rounded border border-slate-300 px-3 py-1.5 text-sm dark:border-slate-700">Discard</button>
+        <button onClick={finish} disabled={session.steps.length === 0 || busy} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40">Add {session.steps.length} step(s) to scenario</button>
+      </div>
+    </Shell>
+  );
+}
+
+function Shell({ title, children, onClose, wide }: { title: string; children: React.ReactNode; onClose: () => void; wide?: boolean }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-auto bg-black/50 p-4" role="dialog" aria-label={title}>
+      <div className={`mt-8 w-full rounded-lg bg-white p-4 shadow-xl dark:bg-slate-900 ${wide ? 'max-w-6xl' : 'max-w-2xl'}`}>
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-lg font-semibold">{title}</h2>
+          <button onClick={onClose} className="text-sm text-slate-500">Close</button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}

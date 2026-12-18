@@ -205,7 +205,7 @@ function ProjectView({ projectId, navigate, onError }: { projectId: string; navi
       {editing && (
         <Suspense fallback={null}><ScenarioStudio
           scenario={editing}
-          project={{ viewports: project.settings.viewports, authProfiles: project.settings.authProfiles ?? {}, env: project.settings.env ?? {} }}
+          project={{ projectId: project.id, environments: project.settings.environments, viewports: project.settings.viewports, authProfiles: project.settings.authProfiles ?? {}, env: project.settings.env ?? {} }}
           onClose={() => setEditing(null)}
           onChanged={load}
           onError={onError}

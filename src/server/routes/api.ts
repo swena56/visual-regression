@@ -9,13 +9,17 @@ import { withTx } from '../db/index.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
 import { AuthProfileSchema, ProjectSettings, withDefaults, type AuthProfile } from './schemas.js';
 import { encryptSecret } from '../security/secrets.js';
+import { compileSteps } from '../scripts/builder.js';
 import { registerScenarioRoutes, resolveScriptPath, sdkImportFor, SDK_PATH } from './scenarios.js';
+import { registerRecorderRoutes } from './recorder.js';
+import type { RecorderManager } from '../recorder/session.js';
 import { audit, previewPromotion, promoteCaptures, rollbackReference, ValidationError } from '../services/references.js';
 
 export interface ApiDeps {
   db: Db;
   store: ArtifactStore;
   config: Config;
+  recorder: RecorderManager;
 }
 
 
@@ -25,25 +29,9 @@ const reviewer = (req: FastifyRequest) => {
   return typeof v === 'string' && v.trim() ? v.trim().slice(0, 120) : 'anonymous';
 };
 
-function scenarioTemplate(name: string, scriptFile: string): string {
-  const rel = sdkImportFor(scriptFile);
-  const safeName = JSON.stringify(name);
-  return `import { defineScenario } from '${rel}';
-
-// Scenario: ${name}
-// baseUrl comes from the environment selected for the run; capture() stores a checkpoint.
-export default defineScenario({
-  name: ${safeName},
-  tags: [],
-  viewports: ['desktop'],
-
-  async run({ page, capture, actions, baseUrl }) {
-    await page.goto(baseUrl + '/');
-    await actions.waitForReady();
-    await capture('home');
-  },
-});
-`;
+/** A new scenario starts as an empty visual-builder file, so it can be edited in the builder right away. */
+function scenarioTemplate(name: string, viewports: string[], scriptFile: string): string {
+  return compileSteps({ name, tags: [], viewports, steps: [] }, sdkImportFor(scriptFile));
 }
 
 async function listScripts(dir: string, base = dir): Promise<string[]> {
@@ -65,6 +53,7 @@ async function listScripts(dir: string, base = dir): Promise<string[]> {
 export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
   const { db, store, config } = deps;
   registerScenarioRoutes(app, { db, config });
+  registerRecorderRoutes(app, { db, config, recorder: deps.recorder });
 
   app.get('/api/health', async () => {
     await db.query('SELECT 1');
@@ -185,7 +174,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     if (body.createTemplate) {
       await mkdir(path.dirname(file), { recursive: true });
       try {
-        await writeFile(file, scenarioTemplate(body.name, file), { flag: 'wx' });
+        await writeFile(file, scenarioTemplate(body.name, body.viewports, file), { flag: 'wx' });
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'EEXIST') throw new ValidationError('a script already exists at that path');
         throw err;
