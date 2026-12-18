@@ -4,7 +4,7 @@ import type { Step } from '../../shared/steps';
 
 interface Candidate { selector: string; strategy: string; count: number; unique: boolean }
 interface ElementInfo { tag: string; text: string; selector: string; candidates: Candidate[] }
-interface SessionState { id: string; url: string; mode: 'act' | 'mask' | 'inspect'; steps: Step[]; viewport: { name: string; width: number; height: number } }
+interface SessionState { id: string; url: string; mode: 'act' | 'mask' | 'inspect'; steps: Step[]; cursor: number; viewport: { name: string; width: number; height: number } }
 type Mode = SessionState['mode'];
 
 const LABEL: Partial<Record<Step['type'], string>> = {
@@ -26,9 +26,11 @@ function describe(step: Step): string {
 }
 
 /** Interactive recorder: a live screenshot of a headless browser the user drives. Steps are added to the scenario only on "Add to scenario". */
-export function Recorder({ projectId, environments, viewports, onAppend, onClose }: {
+export function Recorder({ projectId, environments, viewports, onAppend, onClose, debugSteps }: {
   projectId: string; environments: string[]; viewports: string[];
   onAppend: (steps: Step[]) => void; onClose: () => void;
+  /** When set, the panel opens in step-debugging mode with these steps loaded; nothing is added to the scenario. */
+  debugSteps?: Step[];
 }) {
   const [env, setEnv] = useState(environments[0] ?? '');
   const [viewport, setViewport] = useState(viewports.includes('desktop') ? 'desktop' : (viewports[0] ?? ''));
@@ -66,7 +68,9 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
   const start = async () => {
     setBusy(true); setError(null);
     try {
-      const s = await api<SessionState>('/api/recorder/sessions', { body: { projectId, environment: env, viewport, startPath } });
+      const s = await api<SessionState>('/api/recorder/sessions', {
+        body: { projectId, environment: env, viewport, startPath, ...(debugSteps ? { steps: debugSteps } : {}) },
+      });
       sessionRef.current = s.id;
       setSession(s); setFrameOk(true); setNavText(s.url);
     } catch (e) { fail(e); } finally { setBusy(false); }
@@ -132,6 +136,32 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
 
   const setMode = (mode: Mode) => act(async () => { await input({ type: 'mode', mode }); setInfo(null); });
 
+  /** Runs the next debug step. A failure stops the sequence and keeps the cursor on that step. */
+  const runNext = async (skip: boolean) => {
+    const r = await api<{ index: number; ok: boolean; detail: string; done: boolean }>(
+      `/api/recorder/sessions/${sessionRef.current}/next`, { body: { skip } });
+    if (session && r.index < session.steps.length) {
+      setResults((p) => ({ ...p, [r.index]: r.ok ? (skip ? 'skipped' : `ok: ${r.detail}`) : `failed: ${r.detail}` }));
+    }
+    await refresh();
+    return r;
+  };
+
+  const stepOnce = (skip = false) => {
+    setBusy(true); setError(null);
+    runNext(skip).catch(fail).finally(() => setBusy(false));
+  };
+
+  const runAll = () => {
+    setBusy(true); setError(null);
+    (async () => {
+      for (;;) {
+        const r = await runNext(false);
+        if (!r.ok || r.done) break;
+      }
+    })().catch(fail).finally(() => setBusy(false));
+  };
+
   const testStep = async (index: number) => {
     setBusy(true);
     try {
@@ -161,7 +191,7 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
 
   if (!session) {
     return (
-      <Shell title="Record a scenario" onClose={cancel}>
+      <Shell title={debugSteps ? 'Debug steps' : 'Record a scenario'} onClose={cancel}>
         <div className="grid gap-3 sm:grid-cols-3">
           <label className="text-sm">Environment
             <select value={env} onChange={(e) => setEnv(e.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900">
@@ -181,7 +211,7 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
         {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
         <div className="mt-4 flex justify-end gap-2">
           <button onClick={cancel} className="rounded border border-slate-300 px-3 py-1.5 text-sm dark:border-slate-700">Cancel</button>
-          <button disabled={busy || !env || !viewport} onClick={start} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40">{busy ? 'Starting…' : 'Start recording'}</button>
+          <button disabled={busy || !env || !viewport} onClick={start} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40">{busy ? 'Starting…' : debugSteps ? 'Start debugging' : 'Start recording'}</button>
         </div>
       </Shell>
     );
@@ -193,7 +223,20 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
   );
 
   return (
-    <Shell title="Record a scenario" onClose={cancel} wide>
+    <Shell title={debugSteps ? 'Debug steps' : 'Record a scenario'} onClose={cancel} wide>
+      {debugSteps && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 rounded border border-blue-300 bg-blue-50 p-2 text-sm dark:bg-blue-950">
+          <span className="mr-auto">
+            {session.cursor >= session.steps.length
+              ? 'All steps have run.'
+              : `Next: step ${session.cursor + 1} of ${session.steps.length}`}
+            <span className="ml-2 text-xs text-slate-500">Steps run on the live page. Nothing is added to the scenario.</span>
+          </span>
+          <button disabled={busy || session.cursor >= session.steps.length} onClick={() => stepOnce(false)} className="rounded bg-blue-600 px-3 py-1 text-white disabled:opacity-40">Run next step</button>
+          <button disabled={busy || session.cursor >= session.steps.length} onClick={runAll} className="rounded border border-slate-300 px-3 py-1 disabled:opacity-40 dark:border-slate-700">Run to end</button>
+          <button disabled={busy || session.cursor >= session.steps.length} onClick={() => stepOnce(true)} className="rounded border border-slate-300 px-3 py-1 disabled:opacity-40 dark:border-slate-700">Skip step</button>
+        </div>
+      )}
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_340px]">
         <div>
           <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -254,16 +297,16 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
         </div>
 
         <aside className="min-h-0">
-          <h3 className="mb-1 text-sm font-semibold">Recorded steps ({session.steps.length})</h3>
+          <h3 className="mb-1 text-sm font-semibold">{debugSteps ? 'Scenario steps' : 'Recorded steps'} ({session.steps.length})</h3>
           <ol className="max-h-[70vh] space-y-1 overflow-auto text-sm">
             {session.steps.length === 0 && <li className="text-slate-500">Nothing yet. Interact with the page on the left.</li>}
             {session.steps.map((step, i) => (
-              <li key={i} className="rounded border border-slate-200 p-2 dark:border-slate-800">
+              <li key={i} className={`rounded border p-2 ${debugSteps && i === session.cursor ? 'border-blue-500 bg-blue-50 dark:bg-blue-950' : 'border-slate-200 dark:border-slate-800'}`}>
                 <div className="flex items-start gap-2">
                   <span className="w-5 text-right text-xs text-slate-500">{i + 1}</span>
                   <span className="min-w-0 flex-1 break-words">{describe(step)}</span>
                   <button title="Test on the live page" disabled={busy} onClick={() => testStep(i)} className="text-xs text-blue-600 underline">test</button>
-                  <button title="Remove" disabled={busy} onClick={() => removeStep(i)} className="text-xs text-red-600">×</button>
+                  {!debugSteps && <button title="Remove" disabled={busy} onClick={() => removeStep(i)} className="text-xs text-red-600">×</button>}
                 </div>
                 {'selector' in step && editing?.index === i ? (
                   <div className="mt-1 flex gap-1">
@@ -282,9 +325,18 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
       </div>
       {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
       <div className="mt-4 flex items-center justify-end gap-2">
-        <span className="mr-auto text-xs text-slate-500">Steps are added to the scenario only when you choose Add to scenario.</span>
-        <button onClick={cancel} className="rounded border border-slate-300 px-3 py-1.5 text-sm dark:border-slate-700">Discard</button>
-        <button onClick={finish} disabled={session.steps.length === 0 || busy} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40">Add {session.steps.length} step(s) to scenario</button>
+        {debugSteps ? (
+          <>
+            <span className="mr-auto text-xs text-slate-500">Debugging does not change the scenario. Edit steps in the builder, then save.</span>
+            <button onClick={cancel} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white">Close debugger</button>
+          </>
+        ) : (
+          <>
+            <span className="mr-auto text-xs text-slate-500">Steps are added to the scenario only when you choose Add to scenario.</span>
+            <button onClick={cancel} className="rounded border border-slate-300 px-3 py-1.5 text-sm dark:border-slate-700">Discard</button>
+            <button onClick={finish} disabled={session.steps.length === 0 || busy} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40">Add {session.steps.length} step(s) to scenario</button>
+          </>
+        )}
       </div>
     </Shell>
   );

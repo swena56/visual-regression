@@ -5,6 +5,7 @@ import { buildApp } from './app.js';
 import { JobWorker } from './jobs/worker.js';
 import { mkdir } from 'node:fs/promises';
 import { RecorderManager } from './recorder/session.js';
+import { startScheduler } from './services/schedules.js';
 
 const log = (msg: string) => console.log(`${new Date().toISOString()} ${msg}`);
 
@@ -21,6 +22,7 @@ async function main(): Promise<void> {
   const app = await buildApp({ db, store, config, recorder }, { logger: false });
   const worker = new JobWorker({ db, store, config, log });
   if (config.workerEnabled) await worker.start();
+  const stopScheduler = config.workerEnabled ? startScheduler(db, { browserKey: config.browserKey, log }) : () => undefined;
 
   await app.listen({ host: config.host, port: config.port });
   log(`visual regression API listening on http://${config.host}:${config.port} (worker ${config.workerEnabled ? 'on' : 'off'})`);
@@ -28,6 +30,7 @@ async function main(): Promise<void> {
   const shutdown = async () => {
     log('shutting down: stopping new claims');
     await app.close();
+    stopScheduler();
     await recorder.closeAll();
     await worker.stop();
     await db.end();

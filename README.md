@@ -4,7 +4,7 @@ A self-hosted visual regression workstation: author Puppeteer capture scripts, r
 
 ## Status
 
-This covers **Phases 1 and 2** of the product brief. Everything listed under "Built" is covered by automated tests (unit, PostgreSQL-backed, and end-to-end against real Chrome).
+This covers **Phases 1, 2 and 3** of the product brief. Everything listed under "Built" is covered by automated tests (unit, PostgreSQL-backed, and end-to-end against real Chrome).
 
 **Built**
 - Projects with environments, viewports, comparison and stability settings (validated JSON).
@@ -142,7 +142,7 @@ Reference history is in **Reference Library**. Restoring an earlier revision app
 
 ## HTTP API
 
-All routes are under `/api`. Send `X-Reviewer: <name>` so writes are attributed; without it the actor is recorded as `anonymous`.
+All routes are under `/api`. Once access control is on (see below), send `Authorization: Bearer <token>`. Before the first token exists, the server runs in open local mode and attributes writes from `X-Reviewer`.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -181,7 +181,82 @@ curl -s "localhost:8080/api/captures?runId=$RUN&status=visual_change" | jq '.ite
 
 Authentication is not implemented yet. Expose the API only on a trusted network or behind an authenticating reverse proxy.
 
+## Access control
+
+Access is by API token, with four roles. The server stays in open local mode until the first token exists; creating one turns enforcement on for every API route.
+
+| Role | Can |
+|---|---|
+| `viewer` | Read projects, runs, captures, references, artifacts, the dashboard and the audit log |
+| `editor` | Everything a viewer can, plus scenarios, scripts, settings, step groups, runs, schedules, the recorder and export/import |
+| `reviewer` | Everything a viewer can, plus approve or reject captures, promote references and roll them back |
+| `admin` | Everything, plus token management and retention |
+
+```bash
+npm run token -- create ci-storefront editor     # prints the token once; store it in your CI secrets
+npm run token -- list
+npm run token -- revoke ci-storefront
+```
+
+Tokens are stored as SHA-256 hashes. The last active admin token cannot be revoked. The web UI signs in with a token and keeps it in an HttpOnly cookie (`SameSite=Strict`). Set `COOKIE_SECURE=true` when the app is served over HTTPS. Under access control, the reviewer name comes from the token, and the `X-Reviewer` header is ignored.
+
+## Scheduled runs
+
+On the Dashboard, add a schedule to a project: an environment and an interval (5 minutes to 7 days). The first run starts at the next scheduler tick (within 30 seconds), then every interval. Schedules run only in servers with `WORKER_ENABLED=true`. Pausing a schedule stops it; resuming it waits one full interval rather than running every missed slot. Scheduled runs are attributed to `schedule:<id>` in the audit trail.
+
+## CI
+
+`scripts/vr-ci.mjs` runs one project against a server and sets the exit code from the results. It has no dependencies beyond Node 18+.
+
+```bash
+VR_TOKEN=$VR_CI_TOKEN node scripts/vr-ci.mjs --url https://vr.example.internal --project Storefront --env staging --tags smoke
+```
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Every capture passed |
+| 1 | At least one visual change, missing baseline, unstable capture, or failed script |
+| 2 | Usage, network, authorization or server error; the tests did not reach a result |
+
+A missing baseline counts as needing review, so a new capture fails the build until someone approves its reference. A GitHub Actions example:
+
+```yaml
+- run: node scripts/vr-ci.mjs --url ${{ vars.VR_URL }} --project Storefront --env staging
+  env:
+    VR_TOKEN: ${{ secrets.VR_CI_TOKEN }}
+```
+
+## Retention
+
+Set `retentionDays` on a project (Projects → Environments, retention and step groups). `npm run retention` previews what would be deleted; `npm run retention -- --apply` deletes it. Or use Access → Preview cleanup in the UI.
+
+- Finished runs older than the period are deleted, with their captures.
+- Runs that sourced a promoted reference are kept, so the reference history stays traceable.
+- Images that nothing references are removed when they are over a day old.
+- Reference revisions and audit events are never deleted.
+
+## Export and import
+
+Projects → **Export** downloads one JSON file with the settings, scripts, capture keys and current reference images. Projects → **Import** creates a new project from such a file, with the references attributed to the importer. Sign-in profiles and their passwords are never exported: re-create them after an import. Scripts already present on disk are not overwritten, and a failed import leaves no partial files.
+
+## Step debugging and groups
+
+- **Debug steps** (scenario builder) loads the steps as they are now, including unsaved edits, into a live browser. Run the next step, run to the end, or skip a step. A failing step stops the sequence and keeps the cursor on it, so you can fix the step and retry. Nothing is written to the scenario.
+- **Save steps as group** keeps a sequence of steps under a name in the project. **Insert group** copies it into any scenario. Inserted copies are independent of the group; capture keys must still be unique within each scenario.
+
 ## Backup and restore
+
+`npm run backup -- <new-directory>` writes everything the app needs: every table as JSON with checksums, the artifact images, the scripts and a manifest. It refuses to overwrite an existing directory. It runs against any reachable PostgreSQL, so `pg_dump` is not required.
+
+```bash
+npm run backup -- ./backups/2026-12-17          # while the app is running
+npm run restore -- ./backups/2026-12-17         # into an empty, migrated database; stop the app first
+```
+
+Restore checks each table's checksum and the schema version, and refuses to load into a database that already has projects. The `appdata` volume and the database are backed up by the same command, so they stay consistent with each other. Backups contain sign-in passwords only in encrypted form; keep `SECRET_KEY` with them, or the passwords cannot be used after a restore.
+
+The older `pg_dump` route still works:
+
 
 State is two things: PostgreSQL (metadata, reference history, audit) and the `appdata` volume (scripts and image objects). Back up both, from the same point in time.
 

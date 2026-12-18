@@ -14,6 +14,7 @@ import {
 import { captureStable, DEFAULT_STABILITY, type StabilityPolicy } from '../capture/stability.js';
 import { ProjectSettings } from '../routes/schemas.js';
 import { decryptSecret } from '../security/secrets.js';
+import { signInWithProfile } from '../capture/login.js';
 
 /**
  * Native dynamic import. Kept in its own function so bundlers and test transforms do not rewrite
@@ -185,18 +186,7 @@ export async function executeRunItem(
           } catch {
             throw new ScriptError(`cannot decrypt credentials for profile "${name}": check SECRET_KEY`);
           }
-          const loginUrl = /^https?:\/\//.test(profile.loginUrl) ? profile.loginUrl : row.base_url + profile.loginUrl;
-          await page.goto(loginUrl, { waitUntil: 'domcontentloaded' });
-          await waitForReady(page, { waitFor: [profile.usernameSelector, profile.passwordSelector] });
-          await page.locator(profile.usernameSelector).fill(profile.username);
-          await page.locator(profile.passwordSelector).fill(password);
-          await Promise.all([
-            profile.submitSelector ? page.locator(profile.submitSelector).click() : page.keyboard.press('Enter'),
-            page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 15_000 }).catch(() => undefined),
-          ]);
-          if (profile.successSelector) {
-            await page.waitForSelector(profile.successSelector, { visible: true, timeout: 15_000 });
-          }
+          await signInWithProfile(page, profile, password, row.base_url);
           // Never log the password or the typed values.
           diagnostics.logs.push(`signed in with profile "${name}"`);
         },

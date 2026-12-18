@@ -8,6 +8,7 @@ import { STEP_CATALOG, type Step, type StepType } from '../../shared/steps';
 export interface ScenarioRef { id: string; name: string; script_path: string; tags: string[]; viewports: string[] }
 export interface ProjectContext {
   projectId: string;
+  stepGroups: Record<string, Step[]>;
   environments: Record<string, { baseUrl: string }>;
   viewports: Record<string, { width: number; height: number }>;
   authProfiles: Record<string, { loginUrl: string }>;
@@ -80,6 +81,9 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged, onError 
   const [notice, setNotice] = useState<string | null>(null);
   const dragFrom = useRef<number | null>(null);
   const [recording, setRecording] = useState(false);
+  const [debugging, setDebugging] = useState(false);
+  const [stepGroups, setStepGroups] = useState<Record<string, Step[]>>(project.stepGroups);
+  const [groupPick, setGroupPick] = useState('');
 
   useEffect(() => {
     setEnvNames(Object.keys(project.env ?? {}));
@@ -223,6 +227,12 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged, onError 
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4">
+      {debugging && spec && (
+        <Recorder projectId={project.projectId} environments={Object.keys(project.environments)} viewports={Object.keys(project.viewports)}
+          debugSteps={spec.steps}
+          onClose={() => setDebugging(false)}
+          onAppend={() => undefined} />
+      )}
       {recording && (
         <Recorder projectId={project.projectId} environments={Object.keys(project.environments)} viewports={Object.keys(project.viewports)}
           onClose={() => setRecording(false)}
@@ -264,6 +274,32 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged, onError 
             <div className="flex items-center gap-2 border-b border-slate-200 px-4 py-1.5 text-xs dark:border-slate-800">
               <span className="text-slate-500">Need a step you can't type? Record it on the live page.</span>
               <button disabled={readOnly} onClick={() => setRecording(true)} className="ml-auto rounded border border-slate-300 px-2 py-1 disabled:opacity-40 dark:border-slate-700">Record on live page…</button>
+              <button disabled={!spec || spec.steps.length === 0} onClick={() => setDebugging(true)} title="Run the steps one at a time on the live page" className="rounded border border-slate-300 px-2 py-1 disabled:opacity-40 dark:border-slate-700">Debug steps…</button>
+              <select value={groupPick} disabled={readOnly || Object.keys(stepGroups).length === 0}
+                onChange={(e) => {
+                  const name = e.target.value;
+                  setGroupPick('');
+                  if (!name || !stepGroups[name]) return;
+                  const copies = JSON.parse(JSON.stringify(stepGroups[name])) as Step[];
+                  update((s) => ({ ...s, steps: [...s.steps, ...copies] }));
+                }}
+                className="rounded border border-slate-300 bg-transparent px-1 py-1 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900">
+                <option value="">Insert group…</option>
+                {Object.keys(stepGroups).map((g) => <option key={g} value={g}>{g}</option>)}
+              </select>
+              <button disabled={readOnly || !spec || spec.steps.length === 0}
+                onClick={async () => {
+                  const name = window.prompt('Name for this group of steps (copied into scenarios when inserted):')?.trim();
+                  if (!name || !spec) return;
+                  try {
+                    await api(`/api/projects/${project.projectId}/step-groups`, { body: { name, steps: spec.steps } });
+                    setStepGroups((g) => ({ ...g, [name]: spec.steps }));
+                    setNotice(`Saved group "${name}".`);
+                  } catch (e) {
+                    onError(e instanceof ApiError ? (e.body?.message ?? e.message) : String(e));
+                  }
+                }}
+                className="rounded border border-slate-300 px-2 py-1 disabled:opacity-40 dark:border-slate-700">Save steps as group…</button>
             </div>
             <div className="flex min-h-0 flex-1">
               <aside className="w-52 shrink-0 overflow-auto border-r border-slate-200 p-2 text-xs dark:border-slate-800">

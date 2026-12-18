@@ -10,6 +10,7 @@ import type { RecorderManager } from './recorder/session.js';
 import { registerApi } from './routes/api.js';
 import { ConflictError, ValidationError } from './services/references.js';
 import { SecretsUnavailableError } from './security/secrets.js';
+import { allows, requirementFor, resolvePrincipal } from './security/auth.js';
 
 export interface AppDeps {
   db: Db;
@@ -41,6 +42,20 @@ export async function buildApp(deps: AppDeps, opts: { logger?: boolean } = {}): 
       return reply.code(500).send({ error: 'internal_error', message: 'internal error' });
     }
     return reply.code(status).send({ error: 'request_failed', message: (err as Error).message });
+  });
+
+  app.decorateRequest('actor', 'anonymous');
+  app.decorateRequest('role', 'viewer');
+  // Access control: every API route needs a role. Open local mode applies only until the first token exists.
+  app.addHook('onRequest', async (req, reply) => {
+    if (!req.url.startsWith('/api/')) return;
+    const required = requirementFor(req.method, req.url);
+    if (required === 'public') return;
+    const p = await resolvePrincipal(deps.db, req.headers);
+    if (!p) return reply.code(401).send({ error: 'unauthorized', message: 'sign in with an API token' });
+    if (!allows(p.role, required)) return reply.code(403).send({ error: 'forbidden', message: `this action needs the ${required} role` });
+    req.actor = p.actor;
+    req.role = p.role;
   });
 
   registerApi(app, deps);

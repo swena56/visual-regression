@@ -13,7 +13,11 @@
     "migrate": "tsx src/server/db/migrate.ts",
     "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.client.json --noEmit",
     "test": "vitest run",
-    "demo:site": "tsx demo-site/serve.ts"
+    "demo:site": "tsx demo-site/serve.ts",
+    "token": "tsx scripts/token.ts",
+    "retention": "tsx scripts/retention.ts",
+    "backup": "tsx scripts/backup.ts",
+    "restore": "tsx scripts/restore.ts"
   },
   "dependencies": {
     "@fastify/static": "^8.0.0",

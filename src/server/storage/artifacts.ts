@@ -78,6 +78,11 @@ export class ArtifactStore {
   }
 
   /** Reads an object and verifies its hash. Throws on corruption. */
+  /** Removes an object file. Callers remove the database row first, so nothing references the file. */
+  async delete(sha256: string): Promise<void> {
+    await rm(this.pathFor(sha256), { force: true });
+  }
+
   async read(sha256: string): Promise<Buffer> {
     const bytes = await readFile(this.pathFor(sha256));
     if (createHash('sha256').update(bytes).digest('hex') !== sha256) {

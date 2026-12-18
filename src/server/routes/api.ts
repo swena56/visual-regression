@@ -12,6 +12,9 @@ import { encryptSecret } from '../security/secrets.js';
 import { compileSteps } from '../scripts/builder.js';
 import { registerScenarioRoutes, resolveScriptPath, sdkImportFor, SDK_PATH } from './scenarios.js';
 import { registerRecorderRoutes } from './recorder.js';
+import { registerAuthRoutes } from './auth.js';
+import { createRun } from '../services/runs.js';
+import { registerPhase3Routes } from './phase3.js';
 import type { RecorderManager } from '../recorder/session.js';
 import { audit, previewPromotion, promoteCaptures, rollbackReference, ValidationError } from '../services/references.js';
 
@@ -24,10 +27,7 @@ export interface ApiDeps {
 
 
 const uuid = z.string().uuid();
-const reviewer = (req: FastifyRequest) => {
-  const v = req.headers['x-reviewer'];
-  return typeof v === 'string' && v.trim() ? v.trim().slice(0, 120) : 'anonymous';
-};
+const reviewer = (req: FastifyRequest) => req.actor;
 
 /** A new scenario starts as an empty visual-builder file, so it can be edited in the builder right away. */
 function scenarioTemplate(name: string, viewports: string[], scriptFile: string): string {
@@ -54,6 +54,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
   const { db, store, config } = deps;
   registerScenarioRoutes(app, { db, config });
   registerRecorderRoutes(app, { db, config, recorder: deps.recorder });
+  registerAuthRoutes(app, { db, cookieSecure: process.env.COOKIE_SECURE === 'true' });
+  registerPhase3Routes(app, { db, store, config });
 
   app.get('/api/health', async () => {
     await db.query('SELECT 1');
@@ -98,9 +100,10 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     const { id } = req.params as { id: string };
     const current = await db.query('SELECT settings FROM projects WHERE id = $1', [id]);
     if (!current.rows[0]) return notFound();
-    // Credentials are managed only through the auth-profile routes; keep the stored ones.
+    // Credentials and step groups are managed through their own routes; keep the stored ones.
     const body = ProjectSettings.parse(req.body);
-    const settings = { ...body, authProfiles: withDefaults(current.rows[0].settings).authProfiles };
+    const stored = withDefaults(current.rows[0].settings);
+    const settings = { ...body, authProfiles: stored.authProfiles, stepGroups: stored.stepGroups };
     const res = await db.query(
       'UPDATE projects SET settings = $2, updated_at = now() WHERE id = $1 RETURNING id, settings',
       [id, JSON.stringify(settings)],
@@ -223,43 +226,12 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     const proj = await db.query('SELECT settings FROM projects WHERE id = $1', [id]);
     if (!proj.rows[0]) return notFound();
     const settings = withDefaults(proj.rows[0].settings);
-    const env = settings.environments[body.environment];
-    if (!env) throw new ValidationError(`environment "${body.environment}" is not configured for this project`);
-
-    const scenarios = (await db.query<{ id: string; viewports: string[]; tags: string[] }>(
-      'SELECT id, viewports, tags FROM scenarios WHERE project_id = $1', [id])).rows
-      .filter((s) => !body.scenarioIds || body.scenarioIds.includes(s.id))
-      .filter((s) => !body.tags?.length || body.tags.some((t) => s.tags.includes(t)));
-    if (scenarios.length === 0) throw new ValidationError('no scenarios match this run');
-
-    const items: { scenarioId: string; viewport: string }[] = [];
-    for (const s of scenarios) {
-      for (const v of s.viewports) {
-        if (body.viewports && !body.viewports.includes(v)) continue;
-        if (!settings.viewports[v]) throw new ValidationError(`viewport "${v}" is not defined for this project`);
-        items.push({ scenarioId: s.id, viewport: v });
-      }
-    }
-    if (items.length === 0) throw new ValidationError('no scenario/viewport combinations match this run');
-
-    const run = await withTx(db, async (tx) => {
-      const r = await tx.query<{ id: string }>(
-        `INSERT INTO runs (project_id, environment, base_url, status, requested_by, priority)
-         VALUES ($1, $2, $3, 'queued', $4, $5) RETURNING id`,
-        [id, body.environment, env.baseUrl, reviewer(req), body.priority],
-      );
-      for (const it of items) {
-        await tx.query(
-          `INSERT INTO run_items (run_id, scenario_id, viewport, browser_key, priority, status)
-           VALUES ($1, $2, $3, $4, $5, 'queued')`,
-          [r.rows[0].id, it.scenarioId, it.viewport, config.browserKey, body.priority],
-        );
-      }
-      await audit(tx, reviewer(req), 'run.create', r.rows[0].id, { environment: body.environment, items: items.length });
-      return r.rows[0];
-    });
+    const run = await withTx(db, (tx) => createRun(tx, {
+      projectId: id, settings, environment: body.environment, scenarioIds: body.scenarioIds, tags: body.tags,
+      viewports: body.viewports, priority: body.priority, requestedBy: reviewer(req), browserKey: config.browserKey,
+    }));
     reply.code(201);
-    return { id: run.id, items: items.length };
+    return { id: run.id, items: run.items };
   });
 
   app.get('/api/runs', async (req) => {

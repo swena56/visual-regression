@@ -1,0 +1,160 @@
+import { createHash } from 'node:crypto';
+import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { z } from 'zod';
+import type { Config } from '../config.js';
+import type { Db } from '../db/index.js';
+import { withTx } from '../db/index.js';
+import { ProjectSettings, withDefaults } from '../routes/schemas.js';
+import { resolveScriptPath, sdkImportFor } from '../routes/scenarios.js';
+import type { ArtifactStore } from '../storage/artifacts.js';
+import { ValidationError } from './references.js';
+
+export const BUNDLE_FORMAT = 'vr-project';
+export const BUNDLE_VERSION = 1;
+
+const Bundle = z.object({
+  format: z.literal(BUNDLE_FORMAT),
+  version: z.literal(BUNDLE_VERSION),
+  project: z.object({ name: z.string().trim().min(1).max(120), settings: z.record(z.unknown()) }),
+  scenarios: z.array(z.object({
+    name: z.string().min(1).max(200),
+    scriptPath: z.string().min(1).max(500),
+    tags: z.array(z.string().max(80)).max(50).default([]),
+    viewports: z.array(z.string().min(1)).min(1).max(20),
+    script: z.string().max(2_000_000),
+    captures: z.array(z.string().min(1).max(80)).max(500).default([]),
+    references: z.array(z.object({
+      key: z.string().min(1).max(80),
+      viewport: z.string().min(1),
+      browserKey: z.string().min(1),
+      imageBase64: z.string().min(1),
+      sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    })).max(5000).default([]),
+  })).max(500),
+});
+export type ProjectBundle = z.infer<typeof Bundle>;
+
+const sha256 = (s: string | Buffer) => createHash('sha256').update(s).digest('hex');
+
+/**
+ * Exports a project as one JSON document: settings, scripts, capture keys and the current reference images.
+ * Sign-in profiles (and their encrypted passwords) are never exported; re-create them after an import.
+ */
+export async function exportProject(db: Db, store: ArtifactStore, config: Config, projectId: string): Promise<ProjectBundle | null> {
+  const p = await db.query('SELECT name, settings FROM projects WHERE id = $1', [projectId]);
+  if (!p.rows[0]) return null;
+  const settings = withDefaults(p.rows[0].settings);
+  const scenarios = (await db.query(
+    'SELECT id, name, script_path, tags, viewports FROM scenarios WHERE project_id = $1 ORDER BY name, id', [projectId])).rows;
+  const out: ProjectBundle['scenarios'] = [];
+  for (const s of scenarios) {
+    const file = resolveScriptPath(config.scriptsDir, s.script_path);
+    const script = await readFile(file, 'utf8');
+    const caps = (await db.query(
+      `SELECT d.key, h.viewport, h.browser_key, h.current_sha256
+       FROM capture_definitions d
+       LEFT JOIN reference_heads h ON h.capture_definition_id = d.id AND h.current_sha256 IS NOT NULL
+       WHERE d.scenario_id = $1 ORDER BY d.key, h.viewport, h.browser_key`, [s.id])).rows;
+    const references: ProjectBundle['scenarios'][number]['references'] = [];
+    for (const c of caps) {
+      if (!c.current_sha256) continue;
+      const bytes = await store.read(c.current_sha256);
+      references.push({ key: c.key, viewport: c.viewport, browserKey: c.browser_key, imageBase64: bytes.toString('base64'), sha256: c.current_sha256 });
+    }
+    out.push({
+      name: s.name, scriptPath: s.script_path, tags: s.tags, viewports: s.viewports, script,
+      captures: [...new Set(caps.map((c) => c.key))], references,
+    });
+  }
+  return {
+    format: BUNDLE_FORMAT,
+    version: BUNDLE_VERSION,
+    project: { name: p.rows[0].name, settings: { ...settings, authProfiles: {} } },
+    scenarios: out,
+  };
+}
+
+/**
+ * Creates a project from a bundle. Scripts are written first and removed again if anything fails; the database
+ * rows are one transaction. Reference images are imported as first revisions, attributed to the importer.
+ */
+export async function importProject(
+  db: Db, store: ArtifactStore, config: Config, bundleInput: unknown, actor: string,
+): Promise<{ id: string; scenarios: number; references: number }> {
+  const bundle = Bundle.parse(bundleInput);
+  const settings = ProjectSettings.parse({ ...bundle.project.settings, authProfiles: {} });
+  for (const s of bundle.scenarios) {
+    for (const v of s.viewports) {
+      if (!settings.viewports[v]) throw new ValidationError(`scenario "${s.name}" uses viewport "${v}", which the project does not define`);
+    }
+  }
+  const paths = new Set<string>();
+  for (const s of bundle.scenarios) {
+    if (paths.has(s.scriptPath)) throw new ValidationError(`two scenarios use the script ${s.scriptPath}`);
+    paths.add(s.scriptPath);
+  }
+  const dup = await db.query('SELECT 1 FROM projects WHERE name = $1', [bundle.project.name]);
+  if (dup.rowCount) throw new ValidationError(`a project named "${bundle.project.name}" already exists`);
+
+  const written: string[] = [];
+  try {
+    for (const s of bundle.scenarios) {
+      const file = resolveScriptPath(config.scriptsDir, s.scriptPath);
+      if (await access(file).then(() => true, () => false)) {
+        throw new ValidationError(`a script already exists at ${s.scriptPath}; rename it or remove it first`);
+      }
+      await mkdir(path.dirname(file), { recursive: true });
+      // Builder files import the SDK by a relative path; point it at the new location.
+      const script = s.script.replace(/from "([^"]*sdk\/index\.js)"/, `from "${sdkImportFor(file)}"`);
+      await writeFile(file, script, { flag: 'wx' });
+      written.push(file);
+    }
+    let references = 0;
+    const id = await withTx(db, async (tx) => {
+      const p = await tx.query('INSERT INTO projects (name, settings) VALUES ($1, $2) RETURNING id', [bundle.project.name, JSON.stringify(settings)]);
+      const projectId = p.rows[0].id as string;
+      for (const s of bundle.scenarios) {
+        const file = resolveScriptPath(config.scriptsDir, s.scriptPath);
+        // Same identity the executor uses: the hash of the script bytes that actually run.
+        const scriptRevision = sha256(await readFile(file));
+        const sc = await tx.query(
+          'INSERT INTO scenarios (project_id, name, script_path, tags, viewports) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+          [projectId, s.name, s.scriptPath, s.tags, s.viewports]);
+        const defs = new Map<string, string>();
+        for (const key of s.captures) {
+          const d = await tx.query('INSERT INTO capture_definitions (scenario_id, key) VALUES ($1, $2) RETURNING id', [sc.rows[0].id, key]);
+          defs.set(key, d.rows[0].id);
+        }
+        for (const ref of s.references) {
+          const defId = defs.get(ref.key);
+          if (!defId) throw new ValidationError(`reference "${ref.key}" has no matching capture in scenario "${s.name}"`);
+          const bytes = Buffer.from(ref.imageBase64, 'base64');
+          if (sha256(bytes) !== ref.sha256) throw new ValidationError(`image for "${ref.key}" does not match its checksum`);
+          const stored = await store.put(bytes);
+          await tx.query(
+            `INSERT INTO artifacts (sha256, size_bytes, mime) VALUES ($1, $2, 'image/png') ON CONFLICT (sha256) DO NOTHING`,
+            [stored.sha256, stored.sizeBytes]);
+          const head = await tx.query(
+            `INSERT INTO reference_heads (capture_definition_id, viewport, browser_key, current_revision, current_sha256)
+             VALUES ($1, $2, $3, 1, $4) RETURNING id`,
+            [defId, ref.viewport, ref.browserKey, stored.sha256]);
+          await tx.query(
+            `INSERT INTO reference_revisions (head_id, revision, kind, sha256, previous_revision, previous_sha256,
+                                              reviewer, comment, browser_key, viewport, script_revision)
+             VALUES ($1, 1, 'promote', $2, 0, NULL, $3, 'imported from an export bundle', $4, $5, $6)`,
+            [head.rows[0].id, stored.sha256, actor, ref.browserKey, ref.viewport, scriptRevision]);
+          references++;
+        }
+      }
+      await tx.query(
+        `INSERT INTO audit_events (actor, action, target, details) VALUES ($1, 'project.import', $2, $3)`,
+        [actor, projectId, JSON.stringify({ scenarios: bundle.scenarios.length, references })]);
+      return projectId;
+    });
+    return { id, scenarios: bundle.scenarios.length, references };
+  } catch (err) {
+    for (const f of written) await rm(f, { force: true });
+    throw err;
+  }
+}

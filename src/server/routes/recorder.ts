@@ -29,6 +29,7 @@ function present(s: RecorderSession) {
     viewport: s.viewport,
     mode: s.mode,
     steps: s.steps,
+    cursor: s.cursor,
     origin: s.origin,
   };
 }
@@ -46,6 +47,8 @@ export function registerRecorderRoutes(app: FastifyInstance, deps: { db: Db; con
       environment: z.string().min(1),
       viewport: z.string().min(1),
       startPath: z.string().max(2000).default('/'),
+      /** Optional: load a scenario's steps for step-by-step debugging. */
+      steps: z.array(z.unknown()).max(100).optional(),
     }).parse(req.body);
     const proj = await db.query('SELECT settings FROM projects WHERE id = $1', [body.projectId]);
     if (!proj.rows[0]) throw Object.assign(new Error('not found'), { statusCode: 404 });
@@ -67,7 +70,9 @@ export function registerRecorderRoutes(app: FastifyInstance, deps: { db: Db; con
         baseUrl: env.baseUrl,
         env: { ...settings.env, BASE_URL: env.baseUrl, ENVIRONMENT: body.environment, VIEWPORT: body.viewport },
         viewport: { name: body.viewport, ...vp },
+        authProfiles: settings.authProfiles,
       });
+      if (body.steps) session.loadSteps(body.steps);
       await session.configure(settings.timezone, settings.locale);
       await session.guardNavigation();
       await session.run(() => page.goto(new URL(body.startPath, env.baseUrl).href, { waitUntil: 'domcontentloaded' }));
@@ -124,6 +129,14 @@ export function registerRecorderRoutes(app: FastifyInstance, deps: { db: Db; con
     } catch (err) {
       return { ok: false, detail: (err as Error).message, url: s.page.url() };
     }
+  });
+
+  app.post('/api/recorder/sessions/:id/next', async (req) => {
+    const { id } = req.params as { id: string };
+    const s = recorder.get(id);
+    const body = z.object({ skip: z.boolean().default(false) }).parse(req.body ?? {});
+    const result = await s.runNext(body.skip);
+    return { ...result, cursor: s.cursor, steps: s.steps };
   });
 
   app.post('/api/recorder/sessions/:id/steps', async (req) => {

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { StepSchema } from '../../shared/steps.js';
 
 export const ViewportSchema = z.object({
   width: z.number().int().min(160).max(7680),
@@ -56,6 +57,10 @@ export const ProjectSettings = z.object({
   scriptTimeoutMs: z.number().int().min(1000).max(900_000).default(120_000),
   env: z.record(z.string(), z.string()).default({}),
   authProfiles: z.record(z.string().min(1).max(80), AuthProfileSchema).default({}),
+  /** Reusable step sequences that can be inserted into any scenario of the project. */
+  stepGroups: z.record(z.string().min(1).max(80), z.array(StepSchema).max(100)).default({}),
+  /** Finished runs older than this are eligible for retention cleanup. Unset keeps everything. */
+  retentionDays: z.number().int().min(1).max(3650).optional(),
 }).passthrough();
 
 export type ProjectSettingsT = z.infer<typeof ProjectSettings>;

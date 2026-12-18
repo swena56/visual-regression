@@ -1,13 +1,20 @@
 import type { Page } from 'puppeteer';
 import type { Step } from '../../shared/steps.js';
 import { waitForReady } from '../capture/engine.js';
+import { signInWithProfile } from '../capture/login.js';
+import { decryptSecret } from '../security/secrets.js';
+import type { AuthProfile } from '../routes/schemas.js';
 
 /**
  * Executes a single visual step against a live page. Used by the recorder's "test this step" action.
  * Mirrors the compiled behaviour of the builder for the step types that act on the page.
  * `capture` and `mask` are acknowledged without producing images (images come from real runs).
  */
-export async function runStep(page: Page, step: Step, ctx: { baseUrl: string; env: Record<string, string> }): Promise<string> {
+export async function runStep(
+  page: Page,
+  step: Step,
+  ctx: { baseUrl: string; env: Record<string, string>; authProfiles?: Record<string, AuthProfile> },
+): Promise<string> {
   const interpolate = (s: string) => s
     .replace(/\{\{baseUrl\}\}/g, ctx.baseUrl)
     .replace(/\{\{env\.([A-Za-z_][A-Za-z0-9_]*)\}\}/g, (_m, k: string) => ctx.env[k] ?? '');
@@ -46,10 +53,17 @@ export async function runStep(page: Page, step: Step, ctx: { baseUrl: string; en
     case 'capture':
     case 'mask':
       return 'acknowledged (images are produced by runs)';
-    case 'authenticate':
+    case 'authenticate': {
+      const profile = ctx.authProfiles?.[step.profile];
+      if (!profile) throw new Error(`auth profile "${step.profile}" is not defined for this project`);
+      let password: string;
+      try { password = decryptSecret(profile.passwordCipher); } catch { throw new Error(`cannot decrypt credentials for profile "${step.profile}": check SECRET_KEY`); }
+      await signInWithProfile(page, profile, password, ctx.baseUrl);
+      return `signed in with profile "${step.profile}"`;
+    }
     case 'mockResponse':
     case 'customJs':
-      return 'skipped in the recorder (run it from a scenario)';
+      return 'skipped in step debugging (mocks and custom code run only in scenarios)';
     default:
       return 'unsupported';
   }

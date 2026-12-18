@@ -8,6 +8,8 @@ import { AuthProfiles, type AuthProfileView } from '../components/AuthProfiles';
 
 interface ProjectSummary { id: string; name: string; scenario_count: number; settings: Settings }
 interface Settings {
+  stepGroups?: Record<string, import('../../shared/steps').Step[]>;
+  retentionDays?: number;
   environments: Record<string, { baseUrl: string }>;
   viewports: Record<string, { width: number; height: number }>;
   timezone: string; locale: string; frozenTime?: string; randomSeed?: number;
@@ -37,9 +39,26 @@ export function ProjectsPage({ navigate }: { navigate: (to: string) => void }) {
       <section className="flex w-64 shrink-0 flex-col border-r border-slate-200 dark:border-slate-800">
         <header className="flex items-center justify-between border-b border-slate-200 px-3 py-2 dark:border-slate-800">
           <h2 className="font-semibold">Projects</h2>
-          <button onClick={() => setCreating((c) => !c)} className="rounded bg-blue-600 px-2 py-1 text-xs text-white">
-            {creating ? 'Cancel' : 'New project'}
-          </button>
+          <div className="flex items-center gap-1">
+            <label className="cursor-pointer rounded border border-slate-300 px-2 py-1 text-xs dark:border-slate-700" title="Import a .vr-project.json export">
+              Import
+              <input type="file" accept="application/json,.json" className="hidden" onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                try {
+                  const created = await api<{ id: string }>('/api/projects/import', { body: JSON.parse(await file.text()) });
+                  setSelected(created.id);
+                  load();
+                } catch (err) {
+                  setError(err instanceof ApiError ? (err.body?.message ?? err.message) : String(err));
+                }
+              }} />
+            </label>
+            <button onClick={() => setCreating((c) => !c)} className="rounded bg-blue-600 px-2 py-1 text-xs text-white">
+              {creating ? 'Cancel' : 'New project'}
+            </button>
+          </div>
         </header>
         {creating && (
           <CreateProject onCreated={(id) => { setCreating(false); setSelected(id); load(); }} onError={setError} />
@@ -133,7 +152,10 @@ function ProjectView({ projectId, navigate, onError }: { projectId: string; navi
   return (
     <div className="space-y-5">
       <div>
-        <h1 className="text-xl font-semibold">{project.name}</h1>
+        <div className="flex items-center gap-3">
+          <h1 className="text-xl font-semibold">{project.name}</h1>
+          <a href={`/api/projects/${projectId}/export`} className="text-xs text-blue-600 underline" title="Download settings, scripts and current references. Sign-in passwords are not included.">Export</a>
+        </div>
         <div className="mt-1 flex flex-wrap gap-2 text-xs text-slate-500">
           <span>Timezone {project.settings.timezone}</span>
           <span>· Locale {project.settings.locale}</span>
@@ -143,6 +165,12 @@ function ProjectView({ projectId, navigate, onError }: { projectId: string; navi
           <span>· Stability: {project.settings.stability.frames} frames, up to {project.settings.stability.maxAttempts} attempts</span>
         </div>
       </div>
+
+      <ProjectSettingsPanel
+        project={project}
+        onSaved={load}
+        onError={onError}
+      />
 
       <section className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
         <h2 className="mb-2 font-semibold">Start a run</h2>
@@ -205,7 +233,7 @@ function ProjectView({ projectId, navigate, onError }: { projectId: string; navi
       {editing && (
         <Suspense fallback={null}><ScenarioStudio
           scenario={editing}
-          project={{ projectId: project.id, environments: project.settings.environments, viewports: project.settings.viewports, authProfiles: project.settings.authProfiles ?? {}, env: project.settings.env ?? {} }}
+          project={{ projectId: project.id, environments: project.settings.environments, viewports: project.settings.viewports, authProfiles: project.settings.authProfiles ?? {}, env: project.settings.env ?? {}, stepGroups: project.settings.stepGroups ?? {} }}
           onClose={() => setEditing(null)}
           onChanged={load}
           onError={onError}
@@ -251,5 +279,92 @@ function AddScenario({ projectId, viewportNames, onAdded, onError }: {
       </div>
       <button className="col-span-2 justify-self-start rounded bg-blue-600 px-3 py-1 text-white">Create scenario and template script</button>
     </form>
+  );
+}
+
+/** Environments, retention and step groups. Other settings still live in the API until they earn a form. */
+function ProjectSettingsPanel({ project, onSaved, onError }: { project: ProjectDetail; onSaved: () => void; onError: (m: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [envs, setEnvs] = useState<{ name: string; baseUrl: string }[]>([]);
+  const [retention, setRetention] = useState<string>('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setEnvs(Object.entries(project.settings.environments).map(([name, e]) => ({ name, baseUrl: e.baseUrl })));
+    setRetention(project.settings.retentionDays ? String(project.settings.retentionDays) : '');
+  }, [project.id, project.settings]);
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const environments: Record<string, { baseUrl: string }> = {};
+      for (const e of envs) {
+        if (!e.name.trim()) continue;
+        if (environments[e.name.trim()]) throw new Error(`environment "${e.name}" appears twice`);
+        environments[e.name.trim()] = { baseUrl: e.baseUrl.trim() };
+      }
+      const days = retention.trim() === '' ? undefined : Number(retention);
+      if (days !== undefined && (!Number.isInteger(days) || days < 1 || days > 3650)) throw new Error('retention must be a whole number of days, 1 to 3650');
+      // Sign-in profiles and step groups are managed by their own routes; the server keeps the stored ones.
+      const { stepGroups: _g, retentionDays: _r, authProfiles: _a, ...rest } = project.settings as Settings & { authProfiles?: unknown };
+      await api(`/api/projects/${project.id}/settings`, {
+        method: 'PUT',
+        body: { ...rest, environments, ...(days !== undefined ? { retentionDays: days } : {}) },
+      });
+      onSaved();
+    } catch (err) {
+      onError(err instanceof ApiError ? (err.body?.message ?? err.message) : (err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteGroup = async (name: string) => {
+    if (!confirm(`Delete the step group "${name}"?`)) return;
+    try { await api(`/api/projects/${project.id}/step-groups/${encodeURIComponent(name)}`, { method: 'DELETE' }); onSaved(); } catch (err) { onError(String(err)); }
+  };
+
+  const groups = Object.entries(project.settings.stepGroups ?? {});
+  return (
+    <section className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+      <button onClick={() => setOpen((o) => !o)} className="font-semibold">{open ? '▾' : '▸'} Environments, retention and step groups</button>
+      {open && (
+        <div className="mt-3 space-y-4 text-sm">
+          <div>
+            <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Environments</div>
+            {envs.map((e, i) => (
+              <div key={i} className="mb-1 flex gap-2">
+                <input value={e.name} onChange={(ev) => setEnvs(envs.map((x, j) => (j === i ? { ...x, name: ev.target.value } : x)))} placeholder="staging"
+                  className="w-32 rounded border border-slate-300 bg-transparent px-2 py-1 dark:border-slate-700" />
+                <input value={e.baseUrl} onChange={(ev) => setEnvs(envs.map((x, j) => (j === i ? { ...x, baseUrl: ev.target.value } : x)))} placeholder="https://staging.example.com"
+                  className="min-w-0 flex-1 rounded border border-slate-300 bg-transparent px-2 py-1 dark:border-slate-700" />
+                <button onClick={() => setEnvs(envs.filter((_, j) => j !== i))} className="text-xs text-red-600">remove</button>
+              </div>
+            ))}
+            <button onClick={() => setEnvs([...envs, { name: '', baseUrl: '' }])} className="text-xs text-blue-600 underline">add environment</button>
+          </div>
+          <label className="block">
+            <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Keep finished runs for (days)</span>
+            <input value={retention} onChange={(e) => setRetention(e.target.value)} placeholder="unset: keep everything"
+              className="ml-2 w-40 rounded border border-slate-300 bg-transparent px-2 py-1 dark:border-slate-700" />
+          </label>
+          <div className="flex justify-end">
+            <button disabled={busy} onClick={save} className="rounded bg-blue-600 px-3 py-1.5 text-white disabled:opacity-40">Save settings</button>
+          </div>
+          <div>
+            <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Step groups</div>
+            {groups.length === 0 && <p className="text-xs text-slate-500">None. Save steps as a group from the scenario builder.</p>}
+            <ul className="space-y-1">
+              {groups.map(([name, steps]) => (
+                <li key={name} className="flex items-center gap-2">
+                  <span className="flex-1">{name} <span className="text-xs text-slate-500">({steps.length} step{steps.length === 1 ? '' : 's'})</span></span>
+                  <button onClick={() => deleteGroup(name)} className="text-xs text-red-600">delete</button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }

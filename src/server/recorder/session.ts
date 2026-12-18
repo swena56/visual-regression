@@ -5,6 +5,7 @@ import { ScenarioStepsSchema, StepSchema, type Step } from '../../shared/steps.j
 import { focusedSelector, inspect, type ElementInfo } from './selectors.js';
 import { runStep } from './runner.js';
 import { ValidationError } from '../services/references.js';
+import type { AuthProfile } from '../routes/schemas.js';
 
 export type RecorderMode = 'act' | 'mask' | 'inspect';
 
@@ -14,6 +15,7 @@ export interface SessionOptions {
   baseUrl: string;
   env: Record<string, string>;
   viewport: Viewport;
+  authProfiles?: Record<string, AuthProfile>;
 }
 
 const FRAME_MS = 350;
@@ -28,6 +30,8 @@ export class RecorderSession {
   readonly id = randomUUID();
   readonly origin: string;
   steps: Step[] = [];
+  /** Next step to run in step-debugging mode. Stays on a failed step so it can be retried or skipped. */
+  cursor = 0;
   mode: RecorderMode = 'act';
   lastActivity = Date.now();
   closed = false;
@@ -167,6 +171,31 @@ export class RecorderSession {
     });
   }
 
+  /** Loads a scenario's steps for step-by-step debugging. */
+  loadSteps(steps: unknown[]) {
+    this.steps = steps.map((s) => StepSchema.parse(s));
+    this.cursor = 0;
+  }
+
+  /** Runs the next debug step against the live page. A failed step keeps the cursor in place. */
+  async runNext(skip = false) {
+    return this.run(async () => {
+      if (this.cursor >= this.steps.length) return { index: this.cursor, ok: true, detail: 'no more steps', done: true };
+      const index = this.cursor;
+      if (skip) {
+        this.cursor++;
+        return { index, ok: true, detail: 'skipped', done: this.cursor >= this.steps.length };
+      }
+      try {
+        const detail = await runStep(this.page, this.steps[index], { baseUrl: this.baseUrl, env: this.env, authProfiles: this.o.authProfiles });
+        this.cursor++;
+        return { index, ok: true, detail, done: this.cursor >= this.steps.length };
+      } catch (err) {
+        return { index, ok: false, detail: (err as Error).message, done: false };
+      }
+    });
+  }
+
   /** Adds a step the user chose from inspection results (for example a click with a specific selector). */
   addStep(step: unknown) {
     this.steps.push(StepSchema.parse(step));
@@ -210,7 +239,7 @@ export class RecorderSession {
   }
 
   async testStep(step: Step): Promise<string> {
-    return this.run(() => runStep(this.page, step, { baseUrl: this.baseUrl, env: this.env }));
+    return this.run(() => runStep(this.page, step, { baseUrl: this.baseUrl, env: this.env, authProfiles: this.o.authProfiles }));
   }
 
   /** Full recorded journey as a builder spec (for insertion into the builder). */

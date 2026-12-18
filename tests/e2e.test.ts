@@ -444,3 +444,40 @@ describe('end-to-end: interactive recorder', () => {
   });
 });
 
+describe('end-to-end: step debugging', () => {
+  it('runs loaded steps one at a time, stops at a failing step, and continues after skipping it', async () => {
+    const created = await api('POST', '/api/recorder/sessions', {
+      projectId, environment: 'demo', viewport: 'desktop', startPath: '/',
+      steps: [
+        { type: 'navigate', url: '/login' },
+        { type: 'waitForReady', waitFor: ['#email'] },
+        { type: 'type', selector: '#email', text: 'debugger@example.com' },
+        { type: 'assertText', selector: 'h1', text: 'Not on this page' },
+        { type: 'assertText', selector: 'h1', text: 'Sign in' },
+      ],
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    expect(created.body.cursor).toBe(0);
+    const id = created.body.id;
+    const next = (body: Record<string, unknown> = {}) => api('POST', `/api/recorder/sessions/${id}/next`, body);
+
+    for (let i = 0; i < 3; i++) {
+      const r = await next();
+      expect(r.body.ok, r.body.detail).toBe(true);
+      expect(r.body.index).toBe(i);
+    }
+    const failed = await next();
+    expect(failed.body.ok).toBe(false);
+    expect(failed.body.index).toBe(3);
+    expect(failed.body.detail).toMatch(/Not on this page/);
+    expect(failed.body.cursor).toBe(3);
+
+    const skipped = await next({ skip: true });
+    expect(skipped.body).toMatchObject({ ok: true, index: 3, cursor: 4 });
+    const last = await next();
+    expect(last.body).toMatchObject({ ok: true, index: 4, done: true });
+
+    expect((await api('DELETE', `/api/recorder/sessions/${id}`)).status).toBe(200);
+  }, 240_000);
+});
+
