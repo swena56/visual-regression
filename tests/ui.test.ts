@@ -311,8 +311,8 @@ describe('web UI', () => {
       name: 'Growing page', settings: { environments: { demo: { baseUrl: `http://127.0.0.1:${DEMO_PORT}` } }, comparison: { maxMismatchPct: 50 } },
     });
     const scenario = await api<any>('POST', `/api/projects/${project.id}/scenarios`, { name: 'Tall', scriptPath: 'tall.mjs', viewports: ['desktop'], createTemplate: true });
-    const capture = async (rows: number) => {
-      const html = `<body style="margin:0">${Array.from({ length: rows }, (_, i) => `<div style="height:200px;background:hsl(${i * 40} 60% 70%)"></div>`).join('')}</body>`;
+    const capture = async (rows: number[]) => {
+      const html = `<body style="margin:0">${rows.map((i) => `<div style="height:200px;background:hsl(${i * 40} 60% 70%)"></div>`).join('')}</body>`;
       await api('PUT', `/api/scenarios/${scenario.id}/steps`, { spec: { name: 'Tall', tags: [], viewports: ['desktop'], steps: [
         { type: 'customJs', code: `await page.setContent(${JSON.stringify(html)});` }, { type: 'capture', key: 'tall', fullPage: true, mask: [] },
       ] } });
@@ -320,13 +320,13 @@ describe('web UI', () => {
       await waitFor(async () => (await api('GET', `/api/runs/${run.id}`)).status === 'completed', 60_000, 'run did not finish');
       return (await api<any>('GET', `/api/captures?runId=${run.id}`)).items[0];
     };
-    const first = await capture(6);
+    const first = await capture([0, 1, 2, 3, 4, 5]);
     await api('POST', '/api/promotions', { items: [{ captureId: first.id, expectedRevision: 0 }], comment: 'base' });
 
-    const taller = await capture(7);
+    const taller = await capture([0, 1, 2, 3, 4, 5, 6]);
     expect(taller).toMatchObject({ status: 'visual_change', regions: [{ x: 0, y: 1200, width: 1440, height: 200 }] });
     expect(taller.mismatch_pct).toBeCloseTo(100 / 7, 3);
-    const shorter = await capture(5);
+    const shorter = await capture([0, 1, 2, 3, 4]);
     expect(shorter).toMatchObject({ status: 'visual_change', regions: [{ x: 0, y: 1000, width: 1440, height: 200 }] });
 
     // The removed part lies below the current image; the canvas must be tall enough to show it.
@@ -344,8 +344,23 @@ describe('web UI', () => {
     const ratio = await page.$eval('[data-scroller] > div', (el) => el.clientHeight / el.clientWidth);
     expect(ratio).toBeCloseTo(1200 / 1440, 2);
     await open(shorter.run_id, 'slider');
-    const clips = await page.$$eval('[data-scroller] img', (els) => els.map((e) => [e.getAttribute('alt'), getComputedStyle(e.parentElement!).clipPath]));
+    const clips = await page.$$eval('[data-scroller] img', (els) => els.map((e) => [e.getAttribute('alt'), getComputedStyle(e.parentElement!.parentElement!).clipPath]));
     expect(clips).toEqual([['reference', 'inset(0px 50% 0px 0px)'], ['current', 'inset(0px 0px 0px 50%)']]);
+
+    // A section removed near the top: only it is marked, and the content below lines up with the reference again.
+    const moved = await capture([0, 2, 3, 4, 5]);
+    expect(moved).toMatchObject({ regions: [{ x: 0, y: 200, width: 1440, height: 200 }], alignment: { y: 200, height: 200, kind: 'removed' } });
+    await open(moved.run_id, 'side');
+    const bottoms = await page.$$eval('[data-scroller]', (els) => els.map((el) => {
+      const imgs = [...el.querySelectorAll('img')];
+      return Math.round(imgs[imgs.length - 1].getBoundingClientRect().bottom - el.getBoundingClientRect().top);
+    }));
+    expect(bottoms).toHaveLength(2);
+    expect(Math.abs(bottoms[0] - bottoms[1])).toBeLessThanOrEqual(1);
+    await open(moved.run_id, 'highlight');
+    const inserted = await capture([0, 8, 1, 2, 3, 4, 5]);
+    expect(inserted).toMatchObject({ regions: [{ x: 0, y: 200, width: 1440, height: 200 }], alignment: { y: 200, height: 200, kind: 'added' } });
+    await open(inserted.run_id, 'three');
   }, 180_000);
 
   it('had no uncaught page errors', () => {

@@ -18,6 +18,7 @@ export interface UiPromptCapture {
   project_name: string; scenario_name: string; key: string; viewport: string; status: string;
   width: number | null; height: number | null; base_url: string | null; environment: string | null;
   reference_width?: number | null; reference_height?: number | null;
+  alignment?: { y: number; height: number; kind: 'added' | 'removed' } | null;
   mismatch_pct: number | null; mismatch_pixels: number | null;
   regions: { x: number; y: number; width: number; height: number }[];
   mask_regions: { selector: string; x: number; y: number; width: number; height: number }[];
@@ -53,6 +54,10 @@ function describeContext(c: UiPromptCapture): string {
   }
   if (c.width && c.height && c.reference_width && c.reference_height && (c.width !== c.reference_width || c.height !== c.reference_height)) {
     lines.push(`The page changed size: the approved reference is ${c.reference_width}×${c.reference_height} px. Regions below may lie in the part only one of the two has.`);
+    if (c.alignment?.kind === 'added') lines.push(`${c.alignment.height} px of content were inserted at y=${c.alignment.y}.`);
+    if (c.alignment?.kind === 'removed') {
+      lines.push(`${c.alignment.height} px of content were removed at y=${c.alignment.y}. For regions below that point, subtract ${c.alignment.height} from y to find them in the screenshot.`);
+    }
   }
   if (c.regions.length) {
     lines.push('Changed regions (x, y, width, height in screenshot pixels):');

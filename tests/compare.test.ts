@@ -66,6 +66,52 @@ describe('image comparison', () => {
     expect(pixel(10, 90)).toEqual([255, 102, 102, 255]); // only in the reference
   });
 
+  describe('content inserted or removed above other content', () => {
+    /** A page made of 16px rows, each with its own colour, so a shift is unmistakable. */
+    const page = async (rows: number[]) => editPng(await solidPng(100, rows.length * 16), (d) => {
+      rows.forEach((v, r) => { for (let i = r * 16 * 400; i < (r + 1) * 16 * 400; i += 4) { d[i] = (v * 70) % 256; d[i + 1] = (v * 120) % 256; d[i + 2] = (v * 190) % 256; } });
+    });
+
+    it('marks only the inserted rows', async () => {
+      const r = await compareImages(await page([1, 9, 2, 3, 4, 5]), await page([1, 2, 3, 4, 5]));
+      expect(r.alignment).toEqual({ y: 16, height: 16, kind: 'added' });
+      expect(r.regions).toEqual([{ x: 0, y: 16, width: 100, height: 16 }]);
+      expect(r.mismatchPixels).toBe(1600);
+      expect(r.dimensionsMatch).toBe(false);
+    });
+
+    it('marks only the removed rows, including at the very top', async () => {
+      const middle = await compareImages(await page([1, 2, 4, 5]), await page([1, 2, 3, 4, 5]));
+      expect(middle.alignment).toEqual({ y: 32, height: 16, kind: 'removed' });
+      expect(middle.mismatchPixels).toBe(1600);
+      const top = await compareImages(await page([2, 3, 4]), await page([1, 2, 3, 4]));
+      expect(top.alignment).toEqual({ y: 0, height: 16, kind: 'removed' });
+      expect(top.mismatchPixels).toBe(1600);
+    });
+
+    it('still finds a real change in the content that moved', async () => {
+      const cur = await editPng(await page([1, 9, 2, 3, 4, 5]), fillRect(16, 72, 8, 8));
+      const r = await compareImages(cur, await page([1, 2, 3, 4, 5]));
+      expect(r.mismatchPixels).toBe(1600 + 64);
+      expect(r.regions).toEqual([{ x: 0, y: 16, width: 100, height: 16 }, { x: 16, y: 72, width: 8, height: 8 }]);
+    });
+
+    it('lines up the tops when no split is clearly better', async () => {
+      expect((await compareImages(await page([1, 2, 3, 4]), await page([1, 2, 3]))).alignment).toBeNull();
+      const unrelated = await compareImages(await page([6, 7, 8, 9]), await page([1, 2, 3]));
+      expect(unrelated.alignment).toBeNull();
+      expect(unrelated.mismatchPct).toBe(100);
+    });
+
+    it('applies an ignored region to the place it covers in either image', async () => {
+      const ignoreRegions = [{ x: 16, y: 64, width: 8, height: 16 }]; // row 3 of the moved content in the current image
+      const cur = await editPng(await page([1, 9, 2, 3, 4, 5]), fillRect(16, 64, 8, 8));
+      const r = await compareImages(cur, await page([1, 2, 3, 4, 5]), { ignoreRegions });
+      expect(r.alignment).toEqual({ y: 16, height: 16, kind: 'added' });
+      expect(r.mismatchPixels).toBe(1600);
+    });
+  });
+
   it('does not count added rows inside an ignored region', async () => {
     const r = await compareImages(await solidPng(100, 96), await solidPng(100, 80), { ignoreRegions: [{ x: 0, y: 80, width: 50, height: 16 }] });
     expect(r.mismatchPixels).toBe(800);

@@ -382,7 +382,7 @@ async function captureCheckpoint(deps: Deps, a: CheckpointArgs): Promise<void> {
       cmp?.mismatchPct ?? null,
       cmp ? cmp.mismatchPixels : null,
       JSON.stringify(cmp?.regions ?? report.changingRegions),
-      JSON.stringify({ ...(cmp?.comparison ?? a.comparison), ignoreRegions: ignore, maskSelectors: masks, mode: 'pixelmatch' }),
+      JSON.stringify({ ...(cmp?.comparison ?? a.comparison), ignoreRegions: ignore, maskSelectors: masks, mode: 'pixelmatch', alignment: cmp?.alignment ?? null }),
       JSON.stringify({
         stable: report.stable,
         attempts: report.attempts,

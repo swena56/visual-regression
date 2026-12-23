@@ -36,12 +36,19 @@ export interface CompareResult {
   mismatchPct: number;
   /** Differing pixels counting ignored regions too; equals mismatchPixels when no regions are ignored. */
   rawMismatchPixels: number;
-  /** Connected changed regions in image coordinates, largest first. */
+  /** Connected changed regions in canvas coordinates, largest first. */
   regions: Rect[];
   /** PNG of the diff, as large as both images together when their sizes differ. */
   diffPng: Buffer;
+  /**
+   * Set when content was found to be inserted or removed above other content. `y` and `height` are canvas rows that
+   * only one image has; the other image continues below them. Null when the images are simply lined up at the top.
+   */
+  alignment: Alignment | null;
   comparison: ComparisonOptions;
 }
+
+export interface Alignment { y: number; height: number; kind: 'added' | 'removed' }
 
 const CELL = 8;
 const MAX_REGIONS = 50;
@@ -57,19 +64,17 @@ async function decode(png: Buffer): Promise<Raw> {
   return { data, width: info.width, height: info.height };
 }
 
-function blankRegions(buf: Buffer, width: number, height: number, regions: Rect[]): void {
-  for (const r of regions) {
-    const x0 = Math.max(0, Math.floor(r.x));
-    const y0 = Math.max(0, Math.floor(r.y));
-    const x1 = Math.min(width, Math.ceil(r.x + r.width));
-    const y1 = Math.min(height, Math.ceil(r.y + r.height));
-    for (let y = y0; y < y1; y++) {
-      for (let x = x0; x < x1; x++) {
-        const i = (y * width + x) * 4;
-        buf[i] = 0;
-        buf[i + 1] = 0;
-        buf[i + 2] = 0;
-        buf[i + 3] = 255;
+/** Blanks a row span in both images wherever an ignored region covers the row in either of them. */
+function blankIgnored(a: Buffer, b: Buffer, width: number, height: number, regions: Rect[], rowsOf: (y: number) => number[]): void {
+  for (let y = 0; y < height; y++) {
+    const rows = rowsOf(y);
+    for (const r of regions) {
+      if (!rows.some((row) => row >= Math.floor(r.y) && row < Math.ceil(r.y + r.height))) continue;
+      const x0 = Math.max(0, Math.floor(r.x));
+      const x1 = Math.min(width, Math.ceil(r.x + r.width));
+      for (let x = x0, i = (y * width + x0) * 4; x < x1; x++, i += 4) {
+        a.writeUInt32BE(0x000000ff, i);
+        b.writeUInt32BE(0x000000ff, i);
       }
     }
   }
@@ -127,17 +132,62 @@ export function findChangedRegions(mask: Uint8Array, width: number, height: numb
   return regions.slice(0, MAX_REGIONS);
 }
 
-/** The top-left part of an image, without copying when only the height differs. */
-function crop(img: Raw, width: number, height: number): Buffer {
-  if (img.width === width) return img.data.subarray(0, width * height * 4);
+/** The part of an image that is compared: `height` rows, skipping `gap` rows from row `split` on. */
+function sharedPart(img: Raw, width: number, height: number, split: number, gap: number): Buffer {
+  if (img.width === width && (gap === 0 || split >= height)) return img.data.subarray(0, width * height * 4);
   const out = Buffer.alloc(width * height * 4);
-  for (let y = 0; y < height; y++) img.data.copy(out, y * width * 4, y * img.width * 4, (y * img.width + width) * 4);
+  for (let y = 0; y < height; y++) {
+    const from = (y < split ? y : y + gap) * img.width * 4;
+    img.data.copy(out, y * width * 4, from, from + width * 4);
+  }
   return out;
 }
 
+/** A split is used only when it removes at least this share of the mismatch left by lining up the tops. */
+const MIN_SPLIT_GAIN = 0.5;
+
 /**
- * Compares two PNG images. Never resizes. Images of different sizes are lined up at the top left: the part both
- * have is compared pixel by pixel, and every pixel only one of them has counts as changed. The percentage, regions
+ * Finds the row where content was inserted into (or removed from) a page, given its longer and shorter image.
+ * For each candidate row, the rows above are matched directly and the rows below shifted by the height difference;
+ * the row with the least mismatch wins. The last candidate is plain top alignment, which is also the answer
+ * (the shorter image's height) when no split is clearly better. It recognises one insertion, not several.
+ */
+function findSplit(long: Raw, short: Raw, colorThreshold: number, ignore: Rect[]): number {
+  const { width, height } = short;
+  const gap = long.height - height;
+  const tolerance = colorThreshold * 255;
+  const l = long.data, s = short.data;
+  const ignored = (x: number, rowA: number, rowB: number) => ignore.some((r) => x >= Math.floor(r.x) && x < Math.ceil(r.x + r.width)
+    && ((rowA >= Math.floor(r.y) && rowA < Math.ceil(r.y + r.height)) || (rowB >= Math.floor(r.y) && rowB < Math.ceil(r.y + r.height))));
+  const rowMismatch = (longRow: number, shortRow: number) => {
+    const from = shortRow * width * 4, fromLong = longRow * width * 4;
+    // Most rows are identical in one of the two alignments; a native compare settles those at once.
+    if (s.compare(l, fromLong, fromLong + width * 4, from, from + width * 4) === 0) return 0;
+    let n = 0;
+    for (let x = 0, i = from, k = fromLong; x < width; x++, i += 4, k += 4) {
+      if (Math.abs(l[k] - s[i]) <= tolerance && Math.abs(l[k + 1] - s[i + 1]) <= tolerance && Math.abs(l[k + 2] - s[i + 2]) <= tolerance) continue;
+      if (ignore.length && ignored(x, longRow, shortRow)) continue;
+      n++;
+    }
+    return n;
+  };
+
+  // Walk the split up from the bottom: each step moves one row from "matched directly" to "matched shifted".
+  let direct = 0;
+  const directRows = new Uint32Array(height);
+  for (let y = 0; y < height; y++) direct += directRows[y] = rowMismatch(y, y);
+  let cost = direct, best = direct, split = height;
+  for (let y = height - 1; y >= 0; y--) {
+    cost += rowMismatch(y + gap, y) - directRows[y];
+    if (cost < best) { best = cost; split = y; }
+  }
+  return best <= direct * (1 - MIN_SPLIT_GAIN) ? split : height;
+}
+
+/**
+ * Compares two PNG images. Never resizes. Images of different sizes are lined up at the top left, and when only the
+ * height differs, also below the place where content was inserted or removed (see findSplit and `alignment`). The part
+ * both have is compared pixel by pixel, and every pixel only one of them has counts as changed. The percentage, regions
  * and diff image then cover a canvas large enough for both. `dimensionsMatch` stays false, so callers can still
  * treat any size change as a change.
  */
@@ -154,6 +204,13 @@ export async function compareImages(
   const sharedW = Math.min(cur.width, ref.width);
   const sharedH = Math.min(cur.height, ref.height);
   const pixelCount = width * height;
+  // Canvas rows [split, split + gap) exist in only one image; shared rows from `split` on sit below them.
+  const gap = height - sharedH;
+  const curIsLong = cur.height > ref.height;
+  const split = gap > 0 && cur.width === ref.width
+    ? findSplit(curIsLong ? cur : ref, curIsLong ? ref : cur, opts.colorThreshold, opts.ignoreRegions)
+    : sharedH;
+  const canvasRow = (y: number) => (y < split ? y : y + gap);
   const pixelOpts = {
     threshold: opts.colorThreshold,
     includeAA: opts.includeAntialiasing,
@@ -162,16 +219,15 @@ export async function compareImages(
   };
 
   // Raw statistics: pixelmatch with no exclusions.
-  const a = crop(cur, sharedW, sharedH);
-  const b = crop(ref, sharedW, sharedH);
+  const a = sharedPart(cur, sharedW, sharedH, split, curIsLong ? gap : 0);
+  const b = sharedPart(ref, sharedW, sharedH, split, curIsLong ? 0 : gap);
   let sharedDiff = Buffer.alloc(sharedW * sharedH * 4);
   let rawMismatchPixels = pixelmatch(a, b, sharedDiff, sharedW, sharedH, pixelOpts);
   let mismatchPixels = rawMismatchPixels;
   if (opts.ignoreRegions.length > 0) {
     const maskedA = Buffer.from(a);
     const maskedB = Buffer.from(b);
-    blankRegions(maskedA, sharedW, sharedH, opts.ignoreRegions);
-    blankRegions(maskedB, sharedW, sharedH, opts.ignoreRegions);
+    blankIgnored(maskedA, maskedB, sharedW, sharedH, opts.ignoreRegions, (y) => [y, canvasRow(y)]);
     sharedDiff = Buffer.alloc(sharedW * sharedH * 4);
     mismatchPixels = pixelmatch(maskedA, maskedB, sharedDiff, sharedW, sharedH, pixelOpts);
   }
@@ -182,19 +238,20 @@ export async function compareImages(
   const mask = new Uint8Array(pixelCount);
   for (let y = 0, i = 0; y < sharedH; y++) {
     for (let x = 0; x < sharedW; x++, i += 4) {
-      if (sharedDiff[i] === dr && sharedDiff[i + 1] === dg && sharedDiff[i + 2] === db) mask[y * width + x] = 1;
+      if (sharedDiff[i] === dr && sharedDiff[i + 1] === dg && sharedDiff[i + 2] === db) mask[canvasRow(y) * width + x] = 1;
     }
   }
 
   let diff = sharedDiff;
   if (!dimensionsMatch) {
     diff = Buffer.alloc(pixelCount * 4);
-    for (let y = 0; y < sharedH; y++) sharedDiff.copy(diff, y * width * 4, y * sharedW * 4, (y + 1) * sharedW * 4);
+    for (let y = 0; y < sharedH; y++) sharedDiff.copy(diff, canvasRow(y) * width * 4, y * sharedW * 4, (y + 1) * sharedW * 4);
     const ignored = opts.ignoreRegions.map((r) => ({
       x0: Math.floor(r.x), y0: Math.floor(r.y), x1: Math.ceil(r.x + r.width), y1: Math.ceil(r.y + r.height),
     }));
     for (let y = 0; y < height; y++) {
-      for (let x = y < sharedH ? sharedW : 0; x < width; x++) {
+      const shared = y < split || y >= split + gap;
+      for (let x = shared ? sharedW : 0; x < width; x++) {
         const src = x < cur.width && y < cur.height ? cur : x < ref.width && y < ref.height ? ref : null;
         // One image is wider and the other taller: this corner is in neither, so it stays transparent.
         if (!src) continue;
@@ -222,6 +279,7 @@ export async function compareImages(
     rawMismatchPixels,
     regions: findChangedRegions(mask, width, height),
     diffPng: await sharp(diff, { raw: { width, height, channels: 4 } }).png().toBuffer(),
+    alignment: split < sharedH ? { y: split, height: gap, kind: curIsLong ? 'added' : 'removed' } : null,
     comparison: opts,
   };
 }

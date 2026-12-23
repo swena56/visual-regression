@@ -374,7 +374,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       `SELECT c.id, c.run_id, c.status, c.review_status, c.review_comment, c.viewport, c.browser_key,
               c.reference_revision, c.current_sha256, c.reference_sha256, c.diff_sha256,
               c.width, c.height, c.reference_width, c.reference_height,
-              c.mismatch_pixels, c.mismatch_pct, c.masked_mismatch_pixels, c.regions, c.mask_regions, c.duration_ms, c.created_at,
+              c.mismatch_pixels, c.mismatch_pct, c.masked_mismatch_pixels, c.regions, c.mask_regions, c.duration_ms, c.created_at, c.comparison->'alignment' AS alignment,
               cd.key, s.id AS scenario_id, s.name AS scenario_name, s.tags, p.id AS project_id, p.name AS project_name,
               i.error AS item_error, c.stability->>'reason' AS unstable_reason,
               (SELECT h.current_revision FROM reference_heads h
@@ -440,7 +440,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       refresh: z.boolean().default(false),
     }).parse(req.body ?? {});
     const res = await db.query(
-      `SELECT c.status, c.viewport, c.width, c.height, c.reference_width, c.reference_height, c.mismatch_pct, c.mismatch_pixels, c.regions, c.mask_regions,
+      `SELECT c.status, c.viewport, c.width, c.height, c.reference_width, c.reference_height, c.mismatch_pct, c.mismatch_pixels, c.regions, c.mask_regions, c.comparison->'alignment' AS alignment,
               c.current_sha256, c.reference_sha256, c.diff_sha256, c.review_comment,
               cd.key, s.name AS scenario_name, p.name AS project_name, r.environment, r.base_url
          FROM captures c

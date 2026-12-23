@@ -11,6 +11,8 @@ interface CaptureRow {
   id: string; run_id: string; status: string; review_status: string; review_comment: string; viewport: string;
   browser_key: string; reference_revision: number; current_sha256: string | null; reference_sha256: string | null;
   diff_sha256: string | null; width: number | null; height: number | null; reference_width: number | null;
+  /** Rows only one image has, when content moved; the other image is drawn with a gap there. */
+  alignment?: { y: number; height: number; kind: 'added' | 'removed' } | null;
   reference_height: number | null; mismatch_pixels: number | null; mismatch_pct: number | null;
   masked_mismatch_pixels: number | null; regions: { x: number; y: number; width: number; height: number }[];
   duration_ms: number | null; key: string; scenario_id: string; scenario_name: string; tags: string[];
@@ -854,6 +856,24 @@ function sizeChange(c: CaptureRow): string | null {
   return parts.length ? parts.join(', ') : null;
 }
 
+/** One screenshot on the shared canvas. With a gap, its lower part moves down so it lines up with the other image. */
+function Shot({ src, alt, w, h, scale, gap, opacity }: {
+  src: string; alt: string; w: number; h: number; scale: number; gap?: { y: number; height: number } | null; opacity?: number;
+}) {
+  const img = (label: string, top = 0) => (
+    <img src={src} alt={label} draggable={false} className="absolute left-0 block max-w-none select-none" style={{ top, width: w * scale, height: h * scale }} />
+  );
+  if (!gap) return <div className="absolute inset-0" style={{ opacity }}>{img(alt)}</div>;
+  return (
+    <div className="absolute inset-0" style={{ opacity }}>
+      <div className="absolute left-0 top-0 overflow-hidden" style={{ width: w * scale, height: gap.y * scale }}>{img(alt)}</div>
+      <div className="absolute left-0 overflow-hidden" style={{ top: (gap.y + gap.height) * scale, width: w * scale, height: (h - gap.y) * scale }}>
+        {img('', -gap.y * scale)}
+      </div>
+    </div>
+  );
+}
+
 function Meta({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
@@ -888,6 +908,8 @@ function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opacity, sp
   const refW = c.reference_width ?? curW;
   const refH = c.reference_height ?? curH;
   const { w: allW, h: allH } = canvasOf(c);
+  const curGap = c.alignment?.kind === 'removed' ? c.alignment : null;
+  const refGap = c.alignment?.kind === 'added' ? c.alignment : null;
   const sized = (w: number, h: number) => ({ width: Math.round(w * scale), height: Math.round(h * scale) });
 
   // Reset the view when the capture changes (before the restore effect below runs).
@@ -1006,10 +1028,10 @@ function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opacity, sp
   const maskLayer = () => (maskView === 'hide' ? null : c.mask_regions.map((m, i) => (
     <div key={`mask-${i}`} title={`Excluded from comparison by "${m.selector}"`}
       className={`pointer-events-none absolute ${maskView === 'outline' ? 'border border-dashed border-violet-500' : 'bg-violet-500/25'}`}
-      style={{ left: m.x * scale, top: m.y * scale, width: m.width * scale, height: m.height * scale }} />
+      style={{ left: m.x * scale, top: (m.y + (curGap && m.y >= curGap.y ? curGap.height : 0)) * scale, width: m.width * scale, height: m.height * scale }} />
   )));
 
-  const pane = (idx: number, label: string, src: string | null, w: number, h: number, extra?: ReactNode) => (
+  const pane = (idx: number, label: string, src: string | null, w: number, h: number, gap: typeof curGap = null, extra?: ReactNode) => (
     <div key={label} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="pb-1 text-[12px] font-medium uppercase tracking-wide text-slate-500">{label}</div>
       <div data-scroller ref={(el) => { scrollers.current[idx] = el; }} onScroll={(e) => onScrollEl(e.currentTarget)}
@@ -1017,7 +1039,7 @@ function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opacity, sp
         className="checker relative min-h-0 flex-1 cursor-grab overflow-auto rounded-md border border-slate-200 bg-slate-100 dark:border-slate-800 dark:bg-slate-950">
         {src ? (
           <div className="relative" style={sized(allW, allH)}>
-            <img src={src} alt={label} draggable={false} className="absolute left-0 top-0 block max-w-none select-none" style={sized(w, h)} />
+            <Shot src={src} alt={label} w={w} h={h} scale={scale} gap={gap} />
             {extra}
             {maskLayer()}
           </div>
@@ -1030,7 +1052,7 @@ function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opacity, sp
   if (mode === 'side') {
     body = (
       <>
-        <div className="flex min-w-0" style={{ flex: `0 0 calc(${paneSplit}% - 4px)` }}>{pane(0, 'Reference', refUrl, refW, refH)}</div>
+        <div className="flex min-w-0" style={{ flex: `0 0 calc(${paneSplit}% - 4px)` }}>{pane(0, 'Reference', refUrl, refW, refH, refGap)}</div>
         <div role="separator" aria-orientation="vertical" aria-label="Resize comparison panels" title="Drag to resize the panels"
           onPointerDown={() => {
             const box = rootRef.current?.getBoundingClientRect();
@@ -1041,17 +1063,17 @@ function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opacity, sp
             window.addEventListener('pointerup', up);
           }}
           className="w-1 shrink-0 cursor-col-resize rounded hover:bg-blue-400/60" />
-        <div className="flex min-w-0 flex-1">{pane(1, 'Current', curUrl, curW, curH)}</div>
+        <div className="flex min-w-0 flex-1">{pane(1, 'Current', curUrl, curW, curH, curGap)}</div>
       </>
     );
   } else if (mode === 'three') {
-    body = <>{pane(0, 'Reference', refUrl, refW, refH)}{pane(1, 'Current', curUrl, curW, curH)}{pane(2, 'Difference', diffUrl, allW, allH)}</>;
+    body = <>{pane(0, 'Reference', refUrl, refW, refH, refGap)}{pane(1, 'Current', curUrl, curW, curH, curGap)}{pane(2, 'Difference', diffUrl, allW, allH)}</>;
   } else if (mode === 'reference') {
-    body = pane(0, 'Reference', refUrl, refW, refH);
+    body = pane(0, 'Reference', refUrl, refW, refH, refGap);
   } else if (mode === 'blink') {
-    body = blinkOn ? pane(0, 'Blinking: current', curUrl, curW, curH) : pane(0, 'Blinking: reference', refUrl, refW, refH);
+    body = blinkOn ? pane(0, 'Blinking: current', curUrl, curW, curH, curGap) : pane(0, 'Blinking: reference', refUrl, refW, refH, refGap);
   } else if (mode === 'highlight') {
-    body = pane(0, 'Current with differences highlighted', curUrl, curW, curH, (
+    body = pane(0, 'Current with differences highlighted', curUrl, curW, curH, curGap, (
       <>
         {diffUrl && <img src={diffUrl} alt="" draggable={false} className="pointer-events-none absolute left-0 top-0 block max-w-none" style={{ ...sized(allW, allH), opacity: opacity / 100 }} />}
         {regionBoxes()}
@@ -1064,8 +1086,8 @@ function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opacity, sp
         <div data-scroller ref={(el) => { scrollers.current[0] = el; }} onScroll={(e) => onScrollEl(e.currentTarget)} onPointerDown={onPanStart} onDoubleClick={onDoubleClick}
           className="checker relative min-h-0 flex-1 cursor-grab overflow-auto rounded-md border border-slate-200 bg-slate-100 dark:border-slate-800 dark:bg-slate-950">
           <div className="relative" style={sized(allW, allH)}>
-            {refUrl && <img src={refUrl} alt="reference" draggable={false} className="absolute left-0 top-0 block max-w-none" style={sized(refW, refH)} />}
-            {curUrl && <img src={curUrl} alt="current" draggable={false} className="absolute left-0 top-0 block max-w-none" style={{ ...sized(curW, curH), opacity: opacity / 100 }} />}
+            {refUrl && <Shot src={refUrl} alt="reference" w={refW} h={refH} scale={scale} gap={refGap} />}
+            {curUrl && <Shot src={curUrl} alt="current" w={curW} h={curH} scale={scale} gap={curGap} opacity={opacity / 100} />}
           </div>
         </div>
       </div>
@@ -1087,10 +1109,10 @@ function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opacity, sp
             }}>
             {/* Both layers are clipped at the divider, so neither shows through where the other is smaller. */}
             <div className="absolute inset-0" style={{ clipPath: `inset(0 ${100 - split}% 0 0)` }}>
-              {refUrl && <img src={refUrl} alt="reference" draggable={false} className="absolute left-0 top-0 block max-w-none" style={sized(refW, refH)} />}
+              {refUrl && <Shot src={refUrl} alt="reference" w={refW} h={refH} scale={scale} gap={refGap} />}
             </div>
             <div className="absolute inset-0" style={{ clipPath: `inset(0 0 0 ${split}%)` }}>
-              {curUrl && <img src={curUrl} alt="current" draggable={false} className="absolute left-0 top-0 block max-w-none" style={sized(curW, curH)} />}
+              {curUrl && <Shot src={curUrl} alt="current" w={curW} h={curH} scale={scale} gap={curGap} />}
             </div>
             <div className="pointer-events-none absolute inset-y-0 w-0.5 bg-blue-500" style={{ left: `${split}%` }} />
           </div>
@@ -1098,7 +1120,7 @@ function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opacity, sp
       </div>
     );
   } else {
-    body = pane(0, 'Current', curUrl, curW, curH);
+    body = pane(0, 'Current', curUrl, curW, curH, curGap);
   }
 
   const showMinimap = minimap.w < 0.999 || minimap.h < 0.999;
@@ -1117,7 +1139,7 @@ function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opacity, sp
               s.scrollTop = fy * s.scrollHeight - s.clientHeight / 2;
             }
           }}>
-          {(curUrl ?? refUrl) && <img src={(curUrl ?? refUrl) ?? undefined} alt="" draggable={false} className="block" style={{ width: (160 * curW) / allW, height: (160 * curH) / allW }} />}
+          {(curUrl ?? refUrl) && <Shot src={(curUrl ?? refUrl)!} alt="" w={curW} h={curH} scale={160 / allW} gap={curUrl ? curGap : null} />}
           <div className="pointer-events-none absolute border-2 border-blue-500 bg-blue-500/15"
             style={{ left: `${minimap.l * 100}%`, top: `${minimap.t * 100}%`, width: `${minimap.w * 100}%`, height: `${minimap.h * 100}%` }} />
         </div>

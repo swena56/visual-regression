@@ -102,7 +102,7 @@ The largest product gap compared with commercial tools.
 
 - [x] **Add pages**: paste a list of paths, choose viewports, and get one scenario per page plus a first run.
 - [x] **Diffs for images of different sizes**: the shared part is compared, added or removed areas count as changed and are highlighted.
-- [ ] **Recognise moved content.** Images are lined up at the top, so something inserted near the top marks everything it pushed down as changed. Find the insertion and mark only that.
+- [x] **Recognise moved content**: one inserted or removed section is found and only it is marked. Not covered: several separate insertions in one page, and content that moves without changing the image height (a page shorter than the screen, or a visible-area capture).
 - [ ] **Group identical changes**, so one header change across 80 captures is one decision.
 - [ ] **Ignore regions drawn on the image**, saved to the checkpoint, plus per-checkpoint thresholds.
 - [ ] **Flake handling**: a per-checkpoint flake rate, and quarantine that stays visible.
