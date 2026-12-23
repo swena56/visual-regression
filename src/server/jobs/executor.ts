@@ -345,8 +345,9 @@ async function captureCheckpoint(deps: Deps, a: CheckpointArgs): Promise<void> {
       diffColor: a.comparison.diffColor,
     });
     const allowed = Math.floor((a.comparison.maxMismatchPct / 100) * cmp.current.width * cmp.current.height);
+    // A size change is always reported, whatever the allowed difference.
     status = cmp.dimensionsMatch && cmp.mismatchPixels <= allowed ? 'passed' : 'visual_change';
-    if (cmp.diffPng && status !== 'passed') {
+    if (status !== 'passed') {
       const diffPut = await store.put(cmp.diffPng);
       await ensureArtifactRow(db, diffPut.sha256, cmp.diffPng.length);
       diffSha = diffPut.sha256;

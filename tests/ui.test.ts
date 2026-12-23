@@ -305,6 +305,49 @@ describe('web UI', () => {
     await shows('already in “Shop front”, will be skipped');
   });
 
+  it('shows what was added or removed when a page changes height', async () => {
+    const project = await api<any>('POST', '/api/projects', {
+      // Even a generous allowance must not hide a size change.
+      name: 'Growing page', settings: { environments: { demo: { baseUrl: `http://127.0.0.1:${DEMO_PORT}` } }, comparison: { maxMismatchPct: 50 } },
+    });
+    const scenario = await api<any>('POST', `/api/projects/${project.id}/scenarios`, { name: 'Tall', scriptPath: 'tall.mjs', viewports: ['desktop'], createTemplate: true });
+    const capture = async (rows: number) => {
+      const html = `<body style="margin:0">${Array.from({ length: rows }, (_, i) => `<div style="height:200px;background:hsl(${i * 40} 60% 70%)"></div>`).join('')}</body>`;
+      await api('PUT', `/api/scenarios/${scenario.id}/steps`, { spec: { name: 'Tall', tags: [], viewports: ['desktop'], steps: [
+        { type: 'customJs', code: `await page.setContent(${JSON.stringify(html)});` }, { type: 'capture', key: 'tall', fullPage: true, mask: [] },
+      ] } });
+      const run = await api<any>('POST', `/api/projects/${project.id}/runs`, { environment: 'demo' });
+      await waitFor(async () => (await api('GET', `/api/runs/${run.id}`)).status === 'completed', 60_000, 'run did not finish');
+      return (await api<any>('GET', `/api/captures?runId=${run.id}`)).items[0];
+    };
+    const first = await capture(6);
+    await api('POST', '/api/promotions', { items: [{ captureId: first.id, expectedRevision: 0 }], comment: 'base' });
+
+    const taller = await capture(7);
+    expect(taller).toMatchObject({ status: 'visual_change', regions: [{ x: 0, y: 1200, width: 1440, height: 200 }] });
+    expect(taller.mismatch_pct).toBeCloseTo(100 / 7, 3);
+    const shorter = await capture(5);
+    expect(shorter).toMatchObject({ status: 'visual_change', regions: [{ x: 0, y: 1000, width: 1440, height: 200 }] });
+
+    // The removed part lies below the current image; the canvas must be tall enough to show it.
+    const open = async (runId: string, mode: string) => {
+      await page.evaluate((m) => { localStorage.setItem('vr.review.quick', '"all"'); localStorage.setItem('vr.review.mode', JSON.stringify(m)); }, mode);
+      await page.goto(`${API}/#/review?runId=${runId}`, { waitUntil: 'domcontentloaded' });
+      await page.reload({ waitUntil: 'networkidle0' });
+      await page.waitForSelector('[data-scroller] img');
+    };
+    await page.goto(`${API}/`, { waitUntil: 'domcontentloaded' });
+    await open(taller.run_id, 'three');
+    await page.waitForFunction(() => document.body.innerText.includes('200 px taller'), { timeout: 15_000 });
+    await open(shorter.run_id, 'highlight');
+    await page.waitForFunction(() => document.body.innerText.includes('200 px shorter'), { timeout: 15_000 });
+    const ratio = await page.$eval('[data-scroller] > div', (el) => el.clientHeight / el.clientWidth);
+    expect(ratio).toBeCloseTo(1200 / 1440, 2);
+    await open(shorter.run_id, 'slider');
+    const clips = await page.$$eval('[data-scroller] img', (els) => els.map((e) => [e.getAttribute('alt'), getComputedStyle(e.parentElement!).clipPath]));
+    expect(clips).toEqual([['reference', 'inset(0px 50% 0px 0px)'], ['current', 'inset(0px 0px 0px 50%)']]);
+  }, 180_000);
+
   it('had no uncaught page errors', () => {
     expect((globalThis as any).__uiConsoleErrors).toEqual([]);
   });

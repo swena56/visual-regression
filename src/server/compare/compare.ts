@@ -32,13 +32,14 @@ export interface CompareResult {
   reference: { width: number; height: number };
   /** Differing pixels after ignored regions are excluded. */
   mismatchPixels: number;
+  /** Share of the canvas that holds both images. */
   mismatchPct: number;
   /** Differing pixels counting ignored regions too; equals mismatchPixels when no regions are ignored. */
   rawMismatchPixels: number;
   /** Connected changed regions in image coordinates, largest first. */
   regions: Rect[];
-  /** PNG of the diff, or null when dimensions differ (no diff is drawn across a size mismatch). */
-  diffPng: Buffer | null;
+  /** PNG of the diff, as large as both images together when their sizes differ. */
+  diffPng: Buffer;
   comparison: ComparisonOptions;
 }
 
@@ -126,9 +127,19 @@ export function findChangedRegions(mask: Uint8Array, width: number, height: numb
   return regions.slice(0, MAX_REGIONS);
 }
 
+/** The top-left part of an image, without copying when only the height differs. */
+function crop(img: Raw, width: number, height: number): Buffer {
+  if (img.width === width) return img.data.subarray(0, width * height * 4);
+  const out = Buffer.alloc(width * height * 4);
+  for (let y = 0; y < height; y++) img.data.copy(out, y * width * 4, y * img.width * 4, (y * img.width + width) * 4);
+  return out;
+}
+
 /**
- * Compares two PNG images. Never resizes: a dimension mismatch is reported as such and no
- * pixel comparison is attempted.
+ * Compares two PNG images. Never resizes. Images of different sizes are lined up at the top left: the part both
+ * have is compared pixel by pixel, and every pixel only one of them has counts as changed. The percentage, regions
+ * and diff image then cover a canvas large enough for both. `dimensionsMatch` stays false, so callers can still
+ * treat any size change as a change.
  */
 export async function compareImages(
   currentPng: Buffer,
@@ -137,24 +148,11 @@ export async function compareImages(
 ): Promise<CompareResult> {
   const opts: ComparisonOptions = { ...DEFAULT_COMPARISON, ...options };
   const [cur, ref] = await Promise.all([decode(currentPng), decode(referencePng)]);
-  const current = { width: cur.width, height: cur.height };
-  const reference = { width: ref.width, height: ref.height };
-
-  if (cur.width !== ref.width || cur.height !== ref.height) {
-    return {
-      dimensionsMatch: false,
-      current,
-      reference,
-      mismatchPixels: cur.width * cur.height,
-      mismatchPct: 100,
-      rawMismatchPixels: cur.width * cur.height,
-      regions: [],
-      diffPng: null,
-      comparison: opts,
-    };
-  }
-
-  const { width, height } = cur;
+  const dimensionsMatch = cur.width === ref.width && cur.height === ref.height;
+  const width = Math.max(cur.width, ref.width);
+  const height = Math.max(cur.height, ref.height);
+  const sharedW = Math.min(cur.width, ref.width);
+  const sharedH = Math.min(cur.height, ref.height);
   const pixelCount = width * height;
   const pixelOpts = {
     threshold: opts.colorThreshold,
@@ -164,39 +162,66 @@ export async function compareImages(
   };
 
   // Raw statistics: pixelmatch with no exclusions.
-  const diffBuf = Buffer.alloc(width * height * 4);
-  const rawMismatch = pixelmatch(cur.data, ref.data, diffBuf, width, height, pixelOpts);
-
-  let mismatchPixels = rawMismatch;
-  let maskedDiff = diffBuf;
+  const a = crop(cur, sharedW, sharedH);
+  const b = crop(ref, sharedW, sharedH);
+  let sharedDiff = Buffer.alloc(sharedW * sharedH * 4);
+  let rawMismatchPixels = pixelmatch(a, b, sharedDiff, sharedW, sharedH, pixelOpts);
+  let mismatchPixels = rawMismatchPixels;
   if (opts.ignoreRegions.length > 0) {
-    const a = Buffer.from(cur.data);
-    const b = Buffer.from(ref.data);
-    blankRegions(a, width, height, opts.ignoreRegions);
-    blankRegions(b, width, height, opts.ignoreRegions);
-    maskedDiff = Buffer.alloc(width * height * 4);
-    mismatchPixels = pixelmatch(a, b, maskedDiff, width, height, pixelOpts);
+    const maskedA = Buffer.from(a);
+    const maskedB = Buffer.from(b);
+    blankRegions(maskedA, sharedW, sharedH, opts.ignoreRegions);
+    blankRegions(maskedB, sharedW, sharedH, opts.ignoreRegions);
+    sharedDiff = Buffer.alloc(sharedW * sharedH * 4);
+    mismatchPixels = pixelmatch(maskedA, maskedB, sharedDiff, sharedW, sharedH, pixelOpts);
   }
 
   // Build a change mask from the masked diff. Diff pixels are painted with diffColor at full
   // alpha only where they differ; pixelmatch greys out identical pixels, so this is unambiguous.
   const [dr, dg, db] = opts.diffColor;
   const mask = new Uint8Array(pixelCount);
-  for (let p = 0, i = 0; p < pixelCount; p++, i += 4) {
-    if (maskedDiff[i] === dr && maskedDiff[i + 1] === dg && maskedDiff[i + 2] === db) mask[p] = 1;
+  for (let y = 0, i = 0; y < sharedH; y++) {
+    for (let x = 0; x < sharedW; x++, i += 4) {
+      if (sharedDiff[i] === dr && sharedDiff[i + 1] === dg && sharedDiff[i + 2] === db) mask[y * width + x] = 1;
+    }
   }
 
-  const diffPng = await sharp(maskedDiff, { raw: { width, height, channels: 4 } }).png().toBuffer();
+  let diff = sharedDiff;
+  if (!dimensionsMatch) {
+    diff = Buffer.alloc(pixelCount * 4);
+    for (let y = 0; y < sharedH; y++) sharedDiff.copy(diff, y * width * 4, y * sharedW * 4, (y + 1) * sharedW * 4);
+    const ignored = opts.ignoreRegions.map((r) => ({
+      x0: Math.floor(r.x), y0: Math.floor(r.y), x1: Math.ceil(r.x + r.width), y1: Math.ceil(r.y + r.height),
+    }));
+    for (let y = 0; y < height; y++) {
+      for (let x = y < sharedH ? sharedW : 0; x < width; x++) {
+        const src = x < cur.width && y < cur.height ? cur : x < ref.width && y < ref.height ? ref : null;
+        // One image is wider and the other taller: this corner is in neither, so it stays transparent.
+        if (!src) continue;
+        rawMismatchPixels++;
+        const skip = ignored.some((r) => x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1);
+        // Tinted rather than solid, so the added or removed content can still be made out.
+        const s = (y * src.width + x) * 4;
+        const o = (y * width + x) * 4;
+        const grey = src.data[s] * 0.299 + src.data[s + 1] * 0.587 + src.data[s + 2] * 0.114;
+        for (let ch = 0; ch < 3; ch++) diff[o + ch] = skip ? 0 : Math.round(opts.diffColor[ch] * 0.6 + grey * 0.4);
+        diff[o + 3] = 255;
+        if (skip) continue;
+        mismatchPixels++;
+        mask[y * width + x] = 1;
+      }
+    }
+  }
 
   return {
-    dimensionsMatch: true,
-    current,
-    reference,
+    dimensionsMatch,
+    current: { width: cur.width, height: cur.height },
+    reference: { width: ref.width, height: ref.height },
     mismatchPixels,
     mismatchPct: pixelCount === 0 ? 0 : (mismatchPixels / pixelCount) * 100,
-    rawMismatchPixels: rawMismatch,
+    rawMismatchPixels,
     regions: findChangedRegions(mask, width, height),
-    diffPng,
+    diffPng: await sharp(diff, { raw: { width, height, channels: 4 } }).png().toBuffer(),
     comparison: opts,
   };
 }

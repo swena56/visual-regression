@@ -17,6 +17,7 @@ export const UI_PROMPT_MODEL = 'claude-opus-5-5';
 export interface UiPromptCapture {
   project_name: string; scenario_name: string; key: string; viewport: string; status: string;
   width: number | null; height: number | null; base_url: string | null; environment: string | null;
+  reference_width?: number | null; reference_height?: number | null;
   mismatch_pct: number | null; mismatch_pixels: number | null;
   regions: { x: number; y: number; width: number; height: number }[];
   mask_regions: { selector: string; x: number; y: number; width: number; height: number }[];
@@ -49,6 +50,9 @@ function describeContext(c: UiPromptCapture): string {
     lines.push(`Visual comparison: ${c.mismatch_pixels?.toLocaleString('en-US') ?? '?'} changed pixels (${c.mismatch_pct.toFixed(3)}%) against the approved reference.`);
   } else if (!c.reference_sha256) {
     lines.push('There is no approved reference yet; this is the first capture of this checkpoint.');
+  }
+  if (c.width && c.height && c.reference_width && c.reference_height && (c.width !== c.reference_width || c.height !== c.reference_height)) {
+    lines.push(`The page changed size: the approved reference is ${c.reference_width}×${c.reference_height} px. Regions below may lie in the part only one of the two has.`);
   }
   if (c.regions.length) {
     lines.push('Changed regions (x, y, width, height in screenshot pixels):');

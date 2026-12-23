@@ -440,7 +440,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       refresh: z.boolean().default(false),
     }).parse(req.body ?? {});
     const res = await db.query(
-      `SELECT c.status, c.viewport, c.width, c.height, c.mismatch_pct, c.mismatch_pixels, c.regions, c.mask_regions,
+      `SELECT c.status, c.viewport, c.width, c.height, c.reference_width, c.reference_height, c.mismatch_pct, c.mismatch_pixels, c.regions, c.mask_regions,
               c.current_sha256, c.reference_sha256, c.diff_sha256, c.review_comment,
               cd.key, s.name AS scenario_name, p.name AS project_name, r.environment, r.base_url
          FROM captures c
