@@ -68,9 +68,11 @@ export class JobWorker {
   private async process(item: RunItemRow & { attempts: number }, workerId: string): Promise<void> {
     const { db, store, config } = this.deps;
     const ac = new AbortController();
-    const watcher = setInterval(async () => {
-      const r = await db.query<{ cancel_requested: boolean }>('SELECT cancel_requested FROM runs WHERE id = $1', [item.run_id]);
-      if (r.rows[0]?.cancel_requested) ac.abort();
+    // A database error here must not escape: an unhandled rejection would end the server. The next tick checks again.
+    const watcher = setInterval(() => {
+      db.query<{ cancel_requested: boolean }>('SELECT cancel_requested FROM runs WHERE id = $1', [item.run_id])
+        .then((r) => { if (r.rows[0]?.cancel_requested) ac.abort(); })
+        .catch((err) => this.deps.log(`[${workerId}] cancel check failed: ${(err as Error).message}`));
     }, 500);
     const heartbeat = () => {
       db.query('UPDATE run_items SET heartbeat_at = now() WHERE id = $1 AND worker_id = $2', [item.id, workerId]).catch(() => undefined);
