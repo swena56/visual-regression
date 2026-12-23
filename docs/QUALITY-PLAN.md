@@ -33,6 +33,9 @@ Four things hold it back:
 | D11 | Scripts share the server process, so they can read `SECRET_KEY` and `DATABASE_URL`. An endless loop freezes the API, and the timeout cannot stop it | Read | 2 |
 | D12 | `npm audit --omit=dev`: 14 findings, 12 high (including sharp, zod, @fastify/static) | Reproduced | 2 |
 | D13 | Projects and scenarios have no delete or archive route, and the database refuses to delete a project with history | Reproduced | 4 |
+| D14 | A recording did not include opening the page, so its checkpoints captured a **blank image** that passed forever once approved | Fixed 2026-12-22 | 1 |
+| D15 | A capture on an empty tab or a browser error page counted as a normal result | Fixed 2026-12-22 | 1 |
+| D16 | Setup mistakes showed only `validation_failed`, and addresses without `http://` were accepted | Fixed 2026-12-22 | 4 |
 
 ## Stage 0: Make the work safe
 
@@ -96,6 +99,7 @@ The largest product gap compared with commercial tools.
 
 ## Stage 4: Review experience
 
+- [ ] **Add pages**: paste a list of paths, choose viewports, and get one scenario per page plus a first run. Design first.
 - [ ] **Diffs for images of different sizes.** A page that grows by one pixel now reports 100% changed with no diff image, which is common for full-page captures. Align the images and show what was inserted.
 - [ ] **Group identical changes**, so one header change across 80 captures is one decision.
 - [ ] **Ignore regions drawn on the image**, saved to the checkpoint, plus per-checkpoint thresholds.

@@ -51,6 +51,7 @@ export function ProjectsPage({ navigate, initialProjectId = null, initialScenari
                 const file = e.target.files?.[0];
                 e.target.value = '';
                 if (!file) return;
+                setError(null);
                 try {
                   const created = await api<{ id: string }>('/api/projects/import', { body: JSON.parse(await file.text()) });
                   setSelected(created.id);
@@ -72,7 +73,7 @@ export function ProjectsPage({ navigate, initialProjectId = null, initialScenari
           {(projects ?? []).map((p) => (
             <li key={p.id}>
               <button
-                onClick={() => setSelected(p.id)}
+                onClick={() => { setSelected(p.id); setError(null); }}
                 className={`w-full px-3 py-2 text-left ${selected === p.id ? 'bg-blue-50 dark:bg-slate-800' : 'hover:bg-slate-100 dark:hover:bg-slate-900'}`}
               >
                 <div className="font-medium">{p.name}</div>
@@ -96,17 +97,24 @@ export function ProjectsPage({ navigate, initialProjectId = null, initialScenari
   );
 }
 
-function CreateProject({ onCreated, onError }: { onCreated: (id: string) => void; onError: (m: string) => void }) {
+function CreateProject({ onCreated, onError }: { onCreated: (id: string) => void; onError: (m: string | null) => void }) {
   const [name, setName] = useState('');
   const [envs, setEnvs] = useState('dev=http://localhost:3000');
+  const [steady, setSteady] = useState(true);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const environments = Object.fromEntries(envs.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+    onError(null);
+    const lines = envs.split('\n').map((l) => l.trim()).filter(Boolean);
+    const unnamed = lines.find((l) => !/^[^=:/]+=/.test(l));
+    if (unnamed) { onError(`Give each environment a name, like dev=http://localhost:3000 (got "${unnamed}").`); return; }
+    const environments = Object.fromEntries(lines.map((l) => {
       const [k, ...v] = l.split('=');
       return [k.trim(), { baseUrl: v.join('=').trim() }];
     }));
     try {
-      const p = await api<{ id: string }>('/api/projects', { body: { name, settings: { environments } } });
+      const p = await api<{ id: string }>('/api/projects', {
+        body: { name, settings: { environments, ...(steady ? { frozenTime: `${new Date().toISOString().slice(0, 10)}T12:00:00.000Z`, randomSeed: 42 } : {}) } },
+      });
       onCreated(p.id);
     } catch (err) {
       onError((err as Error).message);
@@ -119,13 +127,19 @@ function CreateProject({ onCreated, onError }: { onCreated: (id: string) => void
       <label className="block text-xs text-slate-500">Environments (name=baseUrl, one per line)</label>
       <textarea value={envs} onChange={(e) => setEnvs(e.target.value)} rows={3}
         className="mono w-full rounded border border-slate-300 bg-transparent px-2 py-1 text-xs dark:border-slate-700" />
+      <label className="flex items-start gap-2 text-xs">
+        <input type="checkbox" className="mt-0.5" checked={steady} onChange={(e) => setSteady(e.target.checked)} />
+        <span>Keep the clock and random values fixed
+          <span className="block text-slate-500">Recommended. Pages that show the time or shuffle content otherwise differ on every run. You can change this later in the project settings.</span>
+        </span>
+      </label>
       <button className="rounded bg-blue-600 px-3 py-1 text-xs text-white">Create</button>
     </form>
   );
 }
 
 function ProjectView({ projectId, navigate, onError, openScenarioId }: {
-  projectId: string; navigate: (to: string) => void; onError: (m: string) => void; openScenarioId?: string | null;
+  projectId: string; navigate: (to: string) => void; onError: (m: string | null) => void; openScenarioId?: string | null;
 }) {
   const [project, setProject] = useState<ProjectDetail | null>(null);
   const [editing, setEditing] = useState<Scenario | null>(null);
@@ -151,6 +165,7 @@ function ProjectView({ projectId, navigate, onError, openScenarioId }: {
 
   const startRun = async (scenarioIds?: string[]) => {
     setBusy(true);
+    onError(null);
     try {
       const r = await api<{ id: string; items: number }>(`/api/projects/${projectId}/runs`, {
         body: { environment: env, viewports, scenarioIds, priority: 0 },
@@ -258,7 +273,7 @@ function ProjectView({ projectId, navigate, onError, openScenarioId }: {
 }
 
 function AddScenario({ projectId, viewportNames, onAdded, onError }: {
-  projectId: string; viewportNames: string[]; onAdded: () => void; onError: (m: string) => void;
+  projectId: string; viewportNames: string[]; onAdded: () => void; onError: (m: string | null) => void;
 }) {
   const [name, setName] = useState('');
   const [scriptPath, setScriptPath] = useState('');
@@ -266,6 +281,7 @@ function AddScenario({ projectId, viewportNames, onAdded, onError }: {
   const [vps, setVps] = useState<string[]>(['desktop']);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    onError(null);
     const path = scriptPath || `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'scenario'}.mjs`;
     try {
       await api(`/api/projects/${projectId}/scenarios`, {
@@ -296,20 +312,28 @@ function AddScenario({ projectId, viewportNames, onAdded, onError }: {
   );
 }
 
-/** Environments, retention and step groups. Other settings still live in the API until they earn a form. */
-function ProjectSettingsPanel({ project, onSaved, onError }: { project: ProjectDetail; onSaved: () => void; onError: (m: string) => void }) {
+/** Environments, what makes runs repeatable, retention and step groups. Other settings still live in the API until they earn a form. */
+function ProjectSettingsPanel({ project, onSaved, onError }: { project: ProjectDetail; onSaved: () => void; onError: (m: string | null) => void }) {
   const [open, setOpen] = useState(false);
   const [envs, setEnvs] = useState<{ name: string; baseUrl: string }[]>([]);
   const [retention, setRetention] = useState<string>('');
+  /** Frozen time as a datetime-local value, read as UTC. Blank means the real clock. */
+  const [frozen, setFrozen] = useState('');
+  const [seed, setSeed] = useState('');
+  const [mismatch, setMismatch] = useState('0');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     setEnvs(Object.entries(project.settings.environments).map(([name, e]) => ({ name, baseUrl: e.baseUrl })));
     setRetention(project.settings.retentionDays ? String(project.settings.retentionDays) : '');
+    setFrozen(project.settings.frozenTime ? new Date(project.settings.frozenTime).toISOString().slice(0, 16) : '');
+    setSeed(project.settings.randomSeed === undefined ? '' : String(project.settings.randomSeed));
+    setMismatch(String(project.settings.comparison.maxMismatchPct));
   }, [project.id, project.settings]);
 
   const save = async () => {
     setBusy(true);
+    onError(null);
     try {
       const environments: Record<string, { baseUrl: string }> = {};
       for (const e of envs) {
@@ -319,11 +343,22 @@ function ProjectSettingsPanel({ project, onSaved, onError }: { project: ProjectD
       }
       const days = retention.trim() === '' ? undefined : Number(retention);
       if (days !== undefined && (!Number.isInteger(days) || days < 1 || days > 3650)) throw new Error('retention must be a whole number of days, 1 to 3650');
+      const seedValue = seed.trim() === '' ? undefined : Number(seed);
+      if (seedValue !== undefined && !Number.isSafeInteger(seedValue)) throw new Error('random seed must be a whole number, or blank for real randomness');
+      const allowance = Number(mismatch);
+      if (mismatch.trim() === '' || !(allowance >= 0 && allowance <= 100)) throw new Error('allowed difference must be a percentage from 0 to 100');
+      const stored = project.settings.frozenTime;
+      // The field holds minutes only: keep the stored value, seconds included, unless it was changed.
+      const frozenTime = !frozen ? undefined : stored && new Date(stored).toISOString().slice(0, 16) === frozen ? stored : `${frozen}:00.000Z`;
       // Sign-in profiles and step groups are managed by their own routes; the server keeps the stored ones.
-      const { stepGroups: _g, retentionDays: _r, authProfiles: _a, ...rest } = project.settings as Settings & { authProfiles?: unknown };
+      const { stepGroups: _g, retentionDays: _r, authProfiles: _a, frozenTime: _f, randomSeed: _s, ...rest } = project.settings as Settings & { authProfiles?: unknown };
       await api(`/api/projects/${project.id}/settings`, {
         method: 'PUT',
-        body: { ...rest, environments, ...(days !== undefined ? { retentionDays: days } : {}) },
+        body: {
+          ...rest, environments, comparison: { ...rest.comparison, maxMismatchPct: allowance },
+          ...(frozenTime ? { frozenTime } : {}), ...(seedValue !== undefined ? { randomSeed: seedValue } : {}),
+          ...(days !== undefined ? { retentionDays: days } : {}),
+        },
       });
       onSaved();
     } catch (err) {
@@ -341,7 +376,7 @@ function ProjectSettingsPanel({ project, onSaved, onError }: { project: ProjectD
   const groups = Object.entries(project.settings.stepGroups ?? {});
   return (
     <section className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
-      <button onClick={() => setOpen((o) => !o)} className="font-semibold">{open ? '▾' : '▸'} Environments, retention and step groups</button>
+      <button onClick={() => setOpen((o) => !o)} className="font-semibold">{open ? '▾' : '▸'} Project settings</button>
       {open && (
         <div className="mt-3 space-y-4 text-sm">
           <div>
@@ -356,6 +391,24 @@ function ProjectSettingsPanel({ project, onSaved, onError }: { project: ProjectD
               </div>
             ))}
             <button onClick={() => setEnvs([...envs, { name: '', baseUrl: '' }])} className="text-xs text-blue-600 underline">add environment</button>
+          </div>
+          <div>
+            <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Repeatable runs</div>
+            <div className="flex flex-wrap items-end gap-4 text-xs">
+              <label>Fixed date and time (UTC)
+                <input type="datetime-local" name="frozenTime" value={frozen} onChange={(e) => setFrozen(e.target.value)}
+                  className="mt-1 block rounded border border-slate-300 bg-transparent px-2 py-1 dark:border-slate-700" />
+              </label>
+              <label>Random seed
+                <input name="randomSeed" value={seed} onChange={(e) => setSeed(e.target.value)} inputMode="numeric" placeholder="off"
+                  className="mt-1 block w-28 rounded border border-slate-300 bg-transparent px-2 py-1 dark:border-slate-700" />
+              </label>
+              <label>Allowed difference (%)
+                <input name="maxMismatchPct" value={mismatch} onChange={(e) => setMismatch(e.target.value)} inputMode="decimal"
+                  className="mt-1 block w-28 rounded border border-slate-300 bg-transparent px-2 py-1 dark:border-slate-700" />
+              </label>
+            </div>
+            <p className="mt-1 text-xs text-slate-500">Fixed values make a page look the same on every run. Leave the date or seed blank to use the real clock or real randomness, for example if sign-in depends on the current time. Changing the date or seed can change how pages look, so existing references may need approving again.</p>
           </div>
           <label className="block">
             <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">Keep finished runs for (days)</span>

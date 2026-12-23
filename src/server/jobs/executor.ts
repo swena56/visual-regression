@@ -261,10 +261,25 @@ interface CheckpointArgs {
   scriptRevision: string;
 }
 
+/**
+ * Refuses to capture an empty tab or the browser's own error page. Either would be a stable image that, once
+ * approved, passes forever without checking anything. A page a script builds with setContent is allowed.
+ */
+async function assertPageOpen(page: Page, key: string): Promise<void> {
+  const url = page.url();
+  if (url.startsWith('chrome-error:')) {
+    throw new ScriptError(`cannot capture "${key}": the page did not load. Check the address and that the site is running.`);
+  }
+  if (url !== 'about:blank') return;
+  const empty = await page.evaluate(() => !document.body || (document.body.children.length === 0 && !document.body.innerText.trim()));
+  if (empty) throw new ScriptError(`cannot capture "${key}": no page is open. Add a "Navigate to URL" step before it.`);
+}
+
 /** One named checkpoint: stabilise, classify, compare to the reference head, persist. */
 async function captureCheckpoint(deps: Deps, a: CheckpointArgs): Promise<void> {
   const { db, store } = deps;
   const started = Date.now();
+  await assertPageOpen(a.page, a.key);
 
   // 1. Stable capture definition row (created on first use, then reused by key).
   const def = await db.query<{ id: string }>(

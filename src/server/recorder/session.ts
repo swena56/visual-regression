@@ -6,6 +6,7 @@ import { focusedSelector, inspect, type ElementInfo } from './selectors.js';
 import { runStep, type NetworkMock, type StepContext } from './runner.js';
 import { ValidationError } from '../services/references.js';
 import type { AuthProfile } from '../routes/schemas.js';
+import { openUrl, stepUrl } from './urls.js';
 
 export type RecorderMode = 'act' | 'mask' | 'inspect';
 
@@ -166,13 +167,22 @@ export class RecorderSession {
     });
   }
 
+  /**
+   * Opens the first page. A recording starts with this step: without it, a run would act on an empty browser tab.
+   * Debugging passes `record: false`, because the loaded steps already say what to open.
+   */
+  async open(target: string, record: boolean) {
+    if (record) return this.navigate(target);
+    return this.run(() => this.page.goto(openUrl(this.baseUrl, target).href, { waitUntil: 'domcontentloaded' }));
+  }
+
   /** Address-bar navigation. Restricted to the environment's origin. */
   async navigate(target: string) {
     return this.run(async () => {
-      const url = new URL(target.startsWith('/') ? `${this.baseUrl}${target}` : target);
+      const url = openUrl(this.baseUrl, target);
       if (url.origin !== this.origin) throw new ValidationError(`navigation is limited to ${this.origin}`);
       await this.page.goto(url.href, { waitUntil: 'domcontentloaded' });
-      const path = `${url.pathname}${url.search}${url.hash}`;
+      const path = stepUrl(this.baseUrl, url);
       this.push({ type: 'navigate', url: path });
       this.push({ type: 'waitForReady', waitFor: [] });
       return path;

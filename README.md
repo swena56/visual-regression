@@ -127,6 +127,8 @@ Project settings (validated on save):
 }
 ```
 
+Environments, `frozenTime`, `randomSeed`, `maxMismatchPct` and `retentionDays` can be edited under **Projects → Project settings**; the rest are set through the API. Projects created in the UI start with a fixed clock and random seed unless you clear that option; projects created through the API do not. Environment addresses must start with `http://` or `https://`.
+
 `maxMismatchPct` defaults to `0`, so any changed pixel is a visual change. Raise it only deliberately, per project, and record why.
 
 ## Writing scenarios
@@ -150,6 +152,7 @@ export default defineScenario({
 });
 ```
 
+- Open a page before the first checkpoint. A capture taken on an empty tab or on the browser's error page fails with a `script_failure`, so a blank image can never become a reference. The recorder adds the opening step for you.
 - Checkpoint keys are identifiers. Renaming a key creates a new capture definition and new references; renaming a scenario changes nothing.
 - `waitForReady` is the readiness step: document load, fonts, lazy images (scrolled through once), and the listed selectors. A failure there is a `script_failure`, not a visual result.
 - Each `capture` runs stability checks before comparing: consecutive frames must match under the project's stability policy, up to `maxAttempts`.
@@ -300,7 +303,7 @@ A missing baseline counts as needing review, so a new capture fails the build un
 
 ## Retention
 
-Set `retentionDays` on a project (Projects → Environments, retention and step groups). `npm run retention` previews what would be deleted; `npm run retention -- --apply` deletes it. Or use Access → Preview cleanup in the UI.
+Set `retentionDays` on a project (Projects → Project settings). `npm run retention` previews what would be deleted; `npm run retention -- --apply` deletes it. Or use Access → Preview cleanup in the UI.
 
 - Finished runs older than the period are deleted, with their captures.
 - Runs that sourced a promoted reference are kept, so the reference history stays traceable.

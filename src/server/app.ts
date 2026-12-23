@@ -22,6 +22,13 @@ export interface AppDeps {
   aiClient?: import('@anthropic-ai/sdk').default;
 }
 
+/** The first few problems as a sentence people can act on: "comparison.maxMismatchPct: Number must be ...". */
+function describeIssues(err: ZodError): string {
+  const shown = err.issues.slice(0, 3).map((i) => (i.path.length ? `${i.path.join('.')}: ${i.message}` : i.message));
+  const more = err.issues.length - shown.length;
+  return shown.join('; ') + (more > 0 ? `; and ${more} more` : '');
+}
+
 /** Builds the Fastify app: API routes, error mapping, and the built client when present. */
 export async function buildApp(
   deps: AppDeps,
@@ -43,7 +50,7 @@ export async function buildApp(
 
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof ZodError) {
-      return reply.code(400).send({ error: 'validation_failed', issues: err.issues });
+      return reply.code(400).send({ error: 'validation_failed', message: describeIssues(err), issues: err.issues });
     }
     if (err instanceof ValidationError) {
       return reply.code(400).send({ error: 'invalid_request', message: (err as Error).message });

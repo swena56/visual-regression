@@ -76,7 +76,7 @@ export function registerRecorderRoutes(app: FastifyInstance, deps: { db: Db; con
       if (body.steps) session.loadSteps(body.steps);
       await session.configure(settings.timezone, settings.locale);
       await session.guardNavigation();
-      await session.run(() => page.goto(new URL(body.startPath, env.baseUrl).href, { waitUntil: 'domcontentloaded' }));
+      await session.open(body.startPath, !body.steps);
       recorder.add(session);
       reply.code(201);
       return present(session);

@@ -7,7 +7,7 @@ import type { Config } from '../config.js';
 import type { Db } from '../db/index.js';
 import { withTx } from '../db/index.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
-import { AuthProfileSchema, ProjectSettings, withDefaults, type AuthProfile } from './schemas.js';
+import { AuthProfileSchema, parseNewSettings, withDefaults, type AuthProfile } from './schemas.js';
 import { parseCurl, CurlParseError } from '../capture/curl.js';
 import { encryptSecret } from '../security/secrets.js';
 import { compileSteps } from '../scripts/builder.js';
@@ -78,7 +78,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
 
   app.post('/api/projects', async (req, reply) => {
     const body = z.object({ name: z.string().trim().min(1).max(80), settings: z.unknown().optional() }).parse(req.body);
-    const settings = withDefaults(body.settings);
+    const settings = parseNewSettings(body.settings);
     const res = await db.query(
       'INSERT INTO projects (name, settings) VALUES ($1, $2) RETURNING id, name, settings, created_at',
       [body.name, JSON.stringify(settings)],
@@ -105,7 +105,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     const current = await db.query('SELECT settings FROM projects WHERE id = $1', [id]);
     if (!current.rows[0]) return notFound();
     // Credentials and step groups are managed through their own routes; keep the stored ones.
-    const body = ProjectSettings.parse(req.body);
+    const body = parseNewSettings(req.body);
     const stored = withDefaults(current.rows[0].settings);
     const settings = { ...body, authProfiles: stored.authProfiles, stepGroups: stored.stepGroups };
     const res = await db.query(

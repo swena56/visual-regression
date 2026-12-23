@@ -217,6 +217,47 @@ describe('web UI', () => {
     await page.waitForFunction((n) => document.body.innerText.includes(`${n} checkpoint`), { timeout: 15_000 }, pendingLatest);
   });
 
+  it('explains mistakes when creating a project, clears them once fixed, and saves repeatability settings', async () => {
+    const press = (label: string) => page.evaluate((l) => {
+      const b = [...document.querySelectorAll('button')].find((x) => x.textContent?.trim().endsWith(l));
+      if (!b) throw new Error(`no button "${l}"`);
+      b.click();
+    }, label);
+    const shows = (text: string) => page.waitForFunction((x) => document.body.innerText.includes(x), { timeout: 15_000 }, text);
+    const fill = async (selector: string, value: string) => {
+      await page.$eval(selector, (el) => { (el as HTMLInputElement).focus(); (el as HTMLInputElement).select(); });
+      await page.keyboard.type(value);
+    };
+    const settings = async () => (await api<any[]>('GET', '/api/projects')).find((p) => p.name === 'Setup check')?.settings;
+
+    await page.goto(`${API}/#/projects`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => document.body.innerText.includes('New project'));
+    await press('New project');
+    await fill('input[placeholder="Project name"]', 'Setup check');
+    await fill('form textarea', 'http://localhost:4040');
+    await press('Create');
+    await shows('Give each environment a name');
+    await fill('form textarea', 'dev=localhost:4040');
+    await press('Create');
+    await shows('needs a full web address');
+    await fill('form textarea', 'dev=http://localhost:4040/');
+    await press('Create');
+    await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Setup check', { timeout: 15_000 });
+    expect(await page.evaluate(() => document.body.innerText)).not.toMatch(/needs a full web address|validation_failed/);
+    const created = await settings();
+    expect(created).toMatchObject({ randomSeed: 42, environments: { dev: { baseUrl: 'http://localhost:4040' } } });
+    expect(created.frozenTime).toMatch(/T12:00:00\.000Z$/);
+
+    await press('Project settings');
+    await page.waitForSelector('input[name="maxMismatchPct"]');
+    await fill('input[name="maxMismatchPct"]', '0.5');
+    await fill('input[name="randomSeed"]', '7');
+    await press('Save settings');
+    await waitFor(async () => (await settings()).randomSeed === 7, 15_000, 'settings were not saved');
+    // Fields that were not touched keep their exact values.
+    expect(await settings()).toMatchObject({ randomSeed: 7, frozenTime: created.frozenTime, comparison: { maxMismatchPct: 0.5, colorThreshold: 0.1 } });
+  });
+
   it('had no uncaught page errors', () => {
     expect((globalThis as any).__uiConsoleErrors).toEqual([]);
   });

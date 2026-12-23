@@ -1,3 +1,4 @@
+import sharp from 'sharp';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -442,6 +443,15 @@ describe('end-to-end: visual builder, sign-in profiles, and script history', () 
   });
 });
 
+/** Creates a builder scenario with these steps, runs it on desktop and waits for the result. */
+async function runSteps(name: string, scriptPath: string, steps: unknown[]) {
+  const scenario = await api('POST', `/api/projects/${projectId}/scenarios`, { name, scriptPath, viewports: ['desktop'], createTemplate: true });
+  expect(scenario.status, JSON.stringify(scenario.body)).toBe(201);
+  const saved = await api('PUT', `/api/scenarios/${scenario.body.id}/steps`, { spec: { name, tags: [], viewports: ['desktop'], steps } });
+  expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+  return waitForRun(await startRun({ scenarioIds: [scenario.body.id] }));
+}
+
 describe('end-to-end: interactive recorder', () => {
   let sessionId: string;
   const rec = (method: string, url: string, body?: unknown) => api(method, url, body);
@@ -479,7 +489,7 @@ describe('end-to-end: interactive recorder', () => {
     const state = await rec('GET', `/api/recorder/sessions/${sessionId}`);
     // Signed out, so the account link leads to the sign-in page; the recorder adds a readiness wait.
     expect(state.body.url).toMatch(/\/login$/);
-    expect(state.body.steps.map((s: any) => s.type)).toEqual(['click', 'waitForReady']);
+    expect(state.body.steps.map((s: any) => s.type)).toEqual(['navigate', 'waitForReady', 'click', 'waitForReady']);
   }, 180_000);
 
   it('records typing into the focused field and coalesces it', async () => {
@@ -532,6 +542,43 @@ describe('end-to-end: interactive recorder', () => {
     expect((await count('input[name="email"]')).body.count).toBe(1);
     expect((await count('[[nope')).body.error).toMatch(/not a valid CSS selector/);
   });
+
+  it('records opening the page, so a recording with only a checkpoint captures that page and not a blank one', async () => {
+    const created = await rec('POST', '/api/recorder/sessions', { projectId, environment: 'demo', viewport: 'desktop', startPath: '/login' });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const recorded = await rec('POST', `/api/recorder/sessions/${created.body.id}/input`, { type: 'checkpoint', key: 'only-checkpoint' });
+    await rec('DELETE', `/api/recorder/sessions/${created.body.id}`);
+    expect(recorded.body.steps).toMatchObject([
+      { type: 'navigate', url: '/login' }, { type: 'waitForReady' }, { type: 'capture', key: 'only-checkpoint' },
+    ]);
+
+    const run = await runSteps('Recorded checkpoint', 'recorded-checkpoint.mjs', recorded.body.steps);
+    expect(run.items[0].status, run.items[0].error ?? '').toBe('done');
+    const [cap] = await capturesOf(run.id);
+    const image = Buffer.from(await (await fetch(`${API}/api/artifacts/${cap.current_sha256}`)).arrayBuffer());
+    const { channels } = await sharp(image).stats();
+    expect(Math.max(...channels.slice(0, 3).map((c) => c.stdev)), 'the captured image is blank').toBeGreaterThan(1);
+  }, 180_000);
+
+  it('fails a capture taken before any page was opened, or on a browser error page', async () => {
+    const capture = { type: 'capture', key: 'nothing', fullPage: false, mask: [] };
+    const unopened = await runSteps('No page', 'no-page.mjs', [capture]);
+    expect(unopened.items[0].status).toBe('script_failure');
+    expect(unopened.items[0].error).toMatch(/"nothing".*no page is open.*Navigate to URL/);
+    expect(await capturesOf(unopened.id)).toHaveLength(0);
+
+    const unreachable = await runSteps('Dead page', 'dead-page.mjs', [{ type: 'navigate', url: 'http://127.0.0.1:9/', optional: true }, capture]);
+    expect(unreachable.items[0].status).toBe('script_failure');
+    expect(unreachable.items[0].error).toMatch(/"nothing".*(did not load|no page is open)/);
+  }, 180_000);
+
+  it('still captures a page that a script builds itself with setContent', async () => {
+    const run = await runSteps('Inline page', 'inline-page.mjs', [
+      { type: 'customJs', code: "await page.setContent('<h1>Built by the script</h1>');" },
+      { type: 'capture', key: 'inline', fullPage: false, mask: [] },
+    ]);
+    expect(run.items[0].status, run.items[0].error ?? '').toBe('done');
+  }, 180_000);
 
   it('closes the browser when the session is removed', async () => {
     const del = await rec('DELETE', `/api/recorder/sessions/${sessionId}`);

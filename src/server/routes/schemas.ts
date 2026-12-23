@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { StepSchema } from '../../shared/steps.js';
+import { ValidationError } from '../services/references.js';
 
 export const ViewportSchema = z.object({
   width: z.number().int().min(160).max(7680),
@@ -76,4 +77,23 @@ export type ProjectSettingsT = z.infer<typeof ProjectSettings>;
 
 export function withDefaults(raw: unknown): ProjectSettingsT {
   return ProjectSettings.parse(raw ?? {});
+}
+
+/**
+ * Settings about to be saved: checks each environment address and drops trailing slashes (steps add their own).
+ * Kept apart from the schema on purpose. The schema also runs on every read, so a stricter rule there would lock
+ * people out of projects saved before the rule existed.
+ */
+export function parseNewSettings(raw: unknown): ProjectSettingsT {
+  const environments = (raw as { environments?: unknown } | null | undefined)?.environments;
+  if (!environments || typeof environments !== 'object') return withDefaults(raw);
+  const checked = Object.fromEntries(Object.entries(environments).map(([name, env]) => {
+    const address = String((env as { baseUrl?: unknown } | null)?.baseUrl ?? '').trim();
+    if (!/^https?:\/\//i.test(address) || !URL.canParse(address)) {
+      throw new ValidationError(`environment "${name}" needs a full web address that starts with http:// or https://, `
+        + `such as http://localhost:3000${address ? ` (got "${address}")` : ''}`);
+    }
+    return [name, { ...(env as object), baseUrl: address.replace(/\/+$/, '') }];
+  }));
+  return withDefaults({ ...(raw as object), environments: checked });
 }

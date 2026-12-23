@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { Config } from '../config.js';
 import type { Db } from '../db/index.js';
 import { withTx } from '../db/index.js';
-import { ProjectSettings, withDefaults } from '../routes/schemas.js';
+import { parseNewSettings, withDefaults } from '../routes/schemas.js';
 import { resolveScriptPath } from '../routes/scenarios.js';
 import { SDK_PACKAGE } from '../scripts/sdkPackage.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
@@ -95,7 +95,7 @@ export async function importProject(
   db: Db, store: ArtifactStore, config: Config, bundleInput: unknown, actor: string,
 ): Promise<{ id: string; scenarios: number; references: number }> {
   const bundle = Bundle.parse(bundleInput);
-  const settings = ProjectSettings.parse({ ...bundle.project.settings, authProfiles: {} });
+  const settings = parseNewSettings({ ...bundle.project.settings, authProfiles: {} });
   for (const s of bundle.scenarios) {
     for (const v of s.viewports) {
       if (!settings.viewports[v]) throw new ValidationError(`scenario "${s.name}" uses viewport "${v}", which the project does not define`);
