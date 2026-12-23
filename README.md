@@ -23,37 +23,54 @@ Remaining work is in [docs/ROADMAP.md](docs/ROADMAP.md). Limits and the reasons 
 - Transactional reference promotion: selective, bulk, and filter-based selection; eligibility preview; stale-review detection; all-or-nothing writes; per-head row locks; a confirmation summary showing current and proposed revisions.
 - Immutable reference revision history (a database trigger rejects `UPDATE` and `DELETE`), rollback that appends a new revision, and an audit log of sensitive operations.
 - Monaco code editor with JavaScript and TypeScript checking, Puppeteer and SDK autocomplete (declarations served by the API), `env.` completion from project variables, format, and find and replace (built in).
-- Visual scenario builder: 19 step types (navigate, click, enter text, select, hover, key press, scroll, waits, sign-in, network mock, mask, assertions, capture, custom JavaScript), drag-and-drop ordering, duplicate, live generated code. Steps compile to a normal ES module; the file records its own step model and a body hash.
+- Visual scenario builder: 19 step types (navigate, click, enter text, select, hover, key press, scroll, waits, sign-in, network mock, mask, assertions, capture, custom JavaScript), drag-and-drop ordering, duplicate, live generated code. Any step except a capture can be marked optional: if it fails (a cookie banner that only sometimes appears, say), the run logs it and continues. Steps compile to a normal ES module; the file records its own step model and a body hash.
 - Custom code is detected, not discarded: a script edited by hand becomes read-only in the builder, with a clear notice and an explicit "start over" action.
 - Reusable sign-in profiles. Passwords are encrypted with AES-256-GCM (key from `SECRET_KEY`), returned only as a flag, and resolved on the server at run time, so they never appear in scripts or API responses.
+- Session sign-in from a pasted cURL command, an alternative to filling a login form: copy a request to your app as cURL from a signed-in browser and paste it into a profile. The server keeps only the cookies, encrypted like passwords, and sets them for the request's host before the scenario runs. Other headers such as `Authorization` are not replayed, because Chromium would send them to every origin. An optional success selector fails the run clearly when the session has expired.
 - Script revision history: every save is kept (append-only, enforced by trigger). View and restore; restoring appends a revision.
 - Network mocking (`mockResponse`) and run-wide masks (`mask`) usable from scripts and the builder.
 - Interactive recorder: "Record on live page" opens a headless browser for the chosen environment and viewport, streams a live view, and records clicks, typing, key presses, scrolling, navigation and checkpoints as builder steps. Mask mode marks elements without clicking them; inspect mode lists the selector candidates for an element, each with its match count, so you can pick a unique one. Each recorded step can be tested on the live page, have its selector edited, or be removed. Steps join the scenario only when you choose "Add to scenario".
 - Recorder limits: sessions live in server memory (a restart ends them), at most `RECORDER_MAX_SESSIONS` run at once (default 2), idle sessions close after 10 minutes, and navigation is limited to the environment's origin.
 - React + Vite + Tailwind client served by the API process; light and dark themes persisted in localStorage.
 
+**Also built** (each has its own section below)
+- Step-by-step debugging of scenario steps and reusable step groups.
+- Access control with API tokens and `viewer`, `editor`, `reviewer` and `admin` roles. Until the first token is created the app runs in open local mode and trusts the reviewer name typed in the UI, so keep it on a private network until then.
+- Dashboard with per-project status, schedules (fixed interval or cron in a time zone), and recent runs.
+- CI runner (`scripts/vr-ci.mjs`), storage retention with a cleanup preview, backup and restore, and project export and import.
+- HTTPS (`npm run cert` for a local certificate), a command palette (`Ctrl+K`), light and dark themes, and UI clean-up prompts built from a capture, optionally analysed by Claude.
+
 **Not built yet** (called out so nothing looks like a silent gap)
-- Reusable step templates, step-by-step debugging, and live screenshot preview while authoring (Phase 2).
-- AI assistance (Phase 5).
-- Authentication, project-level access control, and reviewer/admin roles. The API currently trusts the `X-Reviewer` header, so deploy it on a private network or behind an authenticating proxy.
-- Redis and BullMQ. The queue lives in PostgreSQL for now, which removes an infrastructure dependency. This is a deliberate deviation from the brief; revisit it when workers run on separate machines.
+- Redis and BullMQ. The queue lives in PostgreSQL, which removes an infrastructure dependency. Revisit it when workers run on separate machines.
 - Server-Sent Events. The UI polls every 1.5 to 2 seconds.
 - Process-level sandboxing for scripts. Scripts run as code inside the worker runtime with their own browser process; they are not isolated from the filesystem or network.
-- Schedules, CI/CD integration, notifications, dashboard analytics, storage retention and cleanup previews, backup and restore tooling, project export and import, S3-compatible storage, command palette, and live script previews.
+- User accounts and SSO, notifications, dashboard trends, S3-compatible storage, a second browser engine, and live screenshot preview while authoring. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Quick start (Docker)
 
 ```bash
 cp .env.example .env          # set POSTGRES_PASSWORD and SECRET_KEY
 docker compose up -d --build
-open http://127.0.0.1:8080
+open http://127.0.0.1:8765
 ```
 
 Create your first project in the UI (Projects, then New project) and add an environment whose `baseUrl` is reachable from inside the container.
 
 The Compose file binds the app to `127.0.0.1` on the host. Named volumes `pgdata` and `appdata` hold all state; rebuilding the image does not touch them.
 
-> This environment could not reach a Docker daemon, so the image has not been built or run here. The Dockerfile and Compose file are written but unverified.
+Inside the container, the command-line tools run from the compiled build, so they need no dev dependencies:
+
+```bash
+docker compose exec app npm run token -- create admin admin
+docker compose exec app npm run backup -- /data/backups/2026-12-18
+```
+
+To try it with the demo shop, run it on the host so the container can reach it, and seed from inside the container:
+
+```bash
+DEMO_HOST=0.0.0.0 npm run demo:site
+docker compose exec -e API_URL=http://127.0.0.1:8765 -e DEMO_URL=http://host.docker.internal:4040 app node examples/seed-demo.mjs
+```
 
 ## Local development
 
@@ -64,7 +81,7 @@ npm install                 # downloads Chrome for Testing via Puppeteer
 docker compose up -d postgres
 export DATABASE_URL=postgres://vr:change-me@127.0.0.1:5432/visual_regression
 npm run migrate
-npm run dev                 # API on :8080, Vite on :5173 (proxies /api)
+npm run dev                 # API on :8765, Vite on :5173 (proxies /api)
 npm run demo:site           # demo storefront on :4040
 node examples/seed-demo.mjs # creates the "Demo Shop" project and its scenario
 ```
@@ -78,10 +95,16 @@ Open http://127.0.0.1:5173, go to **Projects → Demo Shop → Run all scenarios
 | `DATABASE_URL` | `postgres://vr:vr@localhost:5432/visual_regression` | PostgreSQL connection |
 | `DATA_DIR` | `./data` | Artifacts (`objects/`) and temp files (`tmp/`) |
 | `SCRIPTS_DIR` | `$DATA_DIR/scripts` | Scenario script files |
-| `HOST` / `PORT` | `127.0.0.1` / `8080` | Listen address |
+| `HOST` / `PORT` | `127.0.0.1` / `8765` | Listen address |
 | `WORKER_CONCURRENCY` | `1` | Browser runs in parallel |
 | `WORKER_ENABLED` | `true` | Set `false` on an API-only process |
 | `CHROMIUM_PATH` | Puppeteer's Chrome | Use a specific browser binary |
+| `TLS_CERT_FILE` / `TLS_KEY_FILE` | unset | PEM certificate and key; when both are set the server speaks HTTPS on `PORT` |
+| `TLS_RELOAD_SECONDS` | `60` | How often to check the certificate files for a renewal |
+| `HTTP_REDIRECT_PORT` | unset | With TLS on, a plain-HTTP port that redirects to HTTPS |
+| `ANTHROPIC_API_KEY` | unset | Turns on **Analyze with Claude** for UI clean-up prompts (or set `AI_ASSIST=true` after `ant auth login`; `AI_ASSIST=false` turns it off) |
+| `AI_DAILY_LIMIT` | `50` | Most Claude analyses per rolling 24 hours, across the server. `0` turns analysis off |
+| `COOKIE_SECURE` | `true` with TLS, else `false` | Adds `Secure` to the sign-in cookie |
 | `CHROMIUM_NO_SANDBOX` | unset | Set `true` in containers without user namespaces |
 | `BROWSER_KEY` | `chromium-pinned` | Identifies the browser build for reference heads. Pin it per deployment |
 | `SECRET_KEY` | unset | Encrypts sign-in profile passwords (AES-256-GCM). Required to save a profile; 16+ characters. Losing it makes stored passwords unrecoverable |
@@ -108,10 +131,10 @@ Project settings (validated on save):
 
 ## Writing scenarios
 
-A scenario is an ES module in `SCRIPTS_DIR` that default-exports `defineScenario`:
+A scenario is an ES module in `SCRIPTS_DIR` that default-exports `defineScenario`. Import the SDK by its package name: at startup the server writes `@visual-regression/sdk` into `SCRIPTS_DIR/node_modules`, pointing at its own `sdk/`, so the import works in any subfolder and after the server moves. Older scripts that import `sdk/index.js` by a relative path keep working; exports rewrite them to the package name on import.
 
 ```js
-import { defineScenario } from '../../sdk/index.js';
+import { defineScenario } from '@visual-regression/sdk';
 
 export default defineScenario({
   name: 'Checkout',
@@ -132,12 +155,36 @@ export default defineScenario({
 - Each `capture` runs stability checks before comparing: consecutive frames must match under the project's stability policy, up to `maxAttempts`.
 - Make the application's data deterministic. The harness provides a seeded `Math.random` and optionally a frozen clock; it does not fabricate server data.
 
+## HTTPS
+
+The server can terminate TLS itself. For local or LAN use, create a self-signed certificate (needs `openssl`, which ships with Git for Windows):
+
+```bash
+npm run cert                       # writes data/tls/cert.pem and data/tls/key.pem for localhost
+npm run cert -- --host vr.lan      # add more host names or IPs; --force replaces an existing pair
+TLS_CERT_FILE=data/tls/cert.pem TLS_KEY_FILE=data/tls/key.pem HTTP_REDIRECT_PORT=8080 npm start
+```
+
+Browsers warn about a self-signed certificate until you trust it. For anything shared, use a real certificate, or keep TLS on a reverse proxy and leave these unset. With TLS on, responses carry `Strict-Transport-Security` and the sign-in cookie is `Secure`.
+
+Renewed certificates are picked up without a restart: the server checks both files every `TLS_RELOAD_SECONDS` (default 60) and reloads at once on `SIGHUP` (`docker compose kill -s HUP app`; not on Windows). A new pair is used only if it parses and the key matches the certificate; otherwise the server keeps serving the current pair and logs why. That makes it safe to point the variables at certbot's `live/` files. There is no built-in ACME client.
+
+## Editing scenario scripts
+
+Open **Projects**, pick a project, then **Open studio** on a scenario. The studio has the visual step builder, a Monaco code editor with revision history, the recorder, and the step debugger. From the Review Queue, **Edit script** (or `e`) opens the studio for the scenario that made the selected capture.
+
+## UI clean-up prompts
+
+In the Review Queue, **UI prompt** (or `u`) turns the selected capture into a prompt for a coding agent. **Quick prompt** is built from the capture details (changed regions, masks, viewport, reviewer comment) with no network call. **Analyze with Claude** sends the screenshot, and the diff image when there is one, to `claude-opus-5-5` from the server, and returns a prioritised list of specific fixes. Only the images and capture details are sent, never environment variables or sign-in passwords. It needs Claude credentials on the server: `ant auth login` plus `AI_ASSIST=true`, or `ANTHROPIC_API_KEY`.
+
+Cost controls: analysis needs the editor, reviewer or admin role (viewers get the quick prompt). Each capture's result is saved, so reopening the dialog shows it again at no cost; **Analyze again** asks Claude for a fresh one. The server allows `AI_DAILY_LIMIT` analyses per rolling 24 hours (default 50), and the dialog shows how many have been used. **Cancel** stops waiting, though a request that already reached Claude still finishes on the server and is saved. Each analysis is recorded in the audit log.
+
 ## Reviewing and promoting
 
 1. Filter the Review Queue by status, review state, viewport, or minimum diff percentage.
-2. Use `j` and `k` to move, `1` to `5` to switch comparison modes, `n` for the next changed region, and `f` for full screen.
-3. Approve (`a`) or reject with a comment (`r`). Reviews are recorded on the capture.
-4. Select captures (`x` or the checkboxes) and press `p`. The dialog previews each change: current revision, proposed image, and eligibility. Ineligible captures (failed, unstable, already promoted, or stale) are listed and excluded.
+2. Use `j` and `k` to move, `1` to `8` to switch comparison modes (`m` cycles them), `0` to fit to screen, `w` or `h` to fit width or height, `9` for 100%, the mouse wheel to zoom at the pointer, `n` and `Shift+N` for changed regions, and `f` for full screen. Press `?` for the full list, `/` to search, and `Ctrl+K` to jump between pages.
+3. Approve (`a`) or reject with a comment (`r`; Enter confirms, Esc cancels). `d` defers a capture and moves on. With guided review on (the default), a decision moves to the next unreviewed capture. Reviews are recorded on the capture.
+4. Select captures (`x`, the checkboxes, or Shift-click for a range) and press `p`. The dialog previews each change: current revision, proposed image, and eligibility. Ineligible captures (failed, unstable, already promoted, or stale) are listed and excluded. `Shift+P` approves and then promotes.
 5. Confirm. Promotion runs in one transaction. If any reference moved since the comparison, nothing is written and the dialog shows exactly which captures conflict.
 
 Reference history is in **Reference Library**. Restoring an earlier revision appends a new revision that points at the old image.
@@ -174,18 +221,18 @@ All routes are under `/api`. Once access control is on (see below), send `Author
 Example: start a run and wait for it.
 
 ```bash
-PROJECT=$(curl -s localhost:8080/api/projects | jq -r '.[0].id')
+PROJECT=$(curl -s localhost:8765/api/projects | jq -r '.[0].id')
 RUN=$(curl -s -X POST -H 'content-type: application/json' -H 'x-reviewer: ci' \
-  -d '{"environment":"staging"}' localhost:8080/api/projects/$PROJECT/runs | jq -r .id)
-until [ "$(curl -s localhost:8080/api/runs/$RUN | jq -r .status)" = completed ]; do sleep 5; done
-curl -s "localhost:8080/api/captures?runId=$RUN&status=visual_change" | jq '.items[] | {key, viewport, mismatch_pct}'
+  -d '{"environment":"staging"}' localhost:8765/api/projects/$PROJECT/runs | jq -r .id)
+until [ "$(curl -s localhost:8765/api/runs/$RUN | jq -r .status)" = completed ]; do sleep 5; done
+curl -s "localhost:8765/api/captures?runId=$RUN&status=visual_change" | jq '.items[] | {key, viewport, mismatch_pct}'
 ```
 
-Authentication is not implemented yet. Expose the API only on a trusted network or behind an authenticating reverse proxy.
+Until the first API token is created the API runs in open local mode with no authentication (see Access control below). Create a token before exposing the server.
 
 ## Access control
 
-Access is by API token, with four roles. The server stays in open local mode until the first token exists; creating one turns enforcement on for every API route.
+People sign in with single sign-on (any OpenID Connect provider) or an API token; CI uses tokens. There are four roles. The server stays in open local mode until the first token exists or single sign-on is configured; either one turns enforcement on for every API route.
 
 | Role | Can |
 |---|---|
@@ -196,15 +243,35 @@ Access is by API token, with four roles. The server stays in open local mode unt
 
 ```bash
 npm run token -- create ci-storefront editor     # prints the token once; store it in your CI secrets
+npm run token -- create contractor viewer --expires-days 30
 npm run token -- list
 npm run token -- revoke ci-storefront
 ```
 
-Tokens are stored as SHA-256 hashes. The last active admin token cannot be revoked. The web UI signs in with a token and keeps it in an HttpOnly cookie (`SameSite=Strict`). Set `COOKIE_SECURE=true` when the app is served over HTTPS. Under access control, the reviewer name comes from the token, and the `X-Reviewer` header is ignored.
+Tokens are stored as SHA-256 hashes. The last active admin token cannot be revoked. A token can expire (`--expires-days`, or **Expires** on the Admin page, which suggests 90 days): after that it signs no one in, and a sign-in cookie never lasts longer than its token. Expired tokens still count as existing, so the server never falls back to open local mode because tokens lapsed. If every admin token has expired, create a new one with `npm run token -- create` on the server. The web UI signs in with a token and keeps it in an HttpOnly cookie (`SameSite=Strict`). `COOKIE_SECURE` defaults to on when the server runs with TLS; set it to `true` yourself when HTTPS ends at a reverse proxy. Under access control, the reviewer name comes from the token or the signed-in user, and the `X-Reviewer` header is ignored. Every sign-in is written to the audit log (`session.sign_in`, with the method and role).
+
+### Single sign-on (OIDC)
+
+Register the app with your identity provider (Microsoft Entra ID, Google Workspace, Okta, Auth0, Keycloak, Authentik, GitLab, or any other OpenID Connect provider) as a confidential web application with the redirect URI `https://<your-host>/api/auth/oidc/callback`, then set:
+
+| Variable | Example | Purpose |
+|---|---|---|
+| `OIDC_ISSUER` | `https://login.example.com/realms/main` | Issuer URL; `/.well-known/openid-configuration` must be under it |
+| `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | | Client credentials from the provider (the secret may be omitted for a public client) |
+| `OIDC_REDIRECT_URL` | `https://vr.example.com/api/auth/oidc/callback` | Exactly as registered |
+| `OIDC_ROLE_CLAIM` | `groups` (default) | ID-token claim with group or role names; add the matching scope with `OIDC_SCOPES` if the provider needs one |
+| `OIDC_ROLE_MAP` | `vr-admins=admin,vr-reviewers=reviewer,engineering=editor,*=viewer` | Claim value to role, first match wins; `*` matches anyone. Users with no match are refused |
+| `OIDC_NAME_CLAIM` | `email` (default) | Name shown in the audit trail |
+| `OIDC_SCOPES` | `openid email profile` (default) | Requested scopes |
+| `OIDC_SESSION_HOURS` | `8` (default) | How long a sign-in lasts |
+
+The sign-in page then shows **Sign in with single sign-on**. The server runs the authorization code flow with PKCE, checks the ID token's signature against the provider's published keys, its issuer, audience, expiry and nonce, and keeps only a hashed session secret (`user_sessions` table). `SECRET_KEY` must be set; it signs the short-lived cookie that carries the sign-in state between the redirect and the callback. The role is taken at sign-in: a group change at the provider applies at the next sign-in. Signing out ends the session here, not at the provider. API tokens keep working alongside single sign-on, for CI and for break-glass admin access.
 
 ## Scheduled runs
 
-On the Dashboard, add a schedule to a project: an environment and an interval (5 minutes to 7 days). The first run starts at the next scheduler tick (within 30 seconds), then every interval. Schedules run only in servers with `WORKER_ENABLED=true`. Pausing a schedule stops it; resuming it waits one full interval rather than running every missed slot. Scheduled runs are attributed to `schedule:<id>` in the audit trail.
+On the Dashboard, add a schedule to a project: an environment and either an interval (5 minutes to 7 days) or a cron expression in a time zone. An interval schedule's first run starts at the next scheduler tick (within 30 seconds), then every interval.
+
+A cron schedule has five fields, `minute hour day-of-month month day-of-week`, evaluated in an IANA time zone (default `UTC`; the form suggests the browser's zone). Fields accept `*`, numbers, ranges, lists, steps and names: `0 6 * * mon-fri` runs at 06:00 on weekdays, `*/30 8-18 * * *` every half hour during the working day, `0 2 1 * *` at 02:00 on the 1st. When both day fields are restricted, either one matching is enough, as in classic cron. A wall-clock time skipped by a daylight-saving jump does not fire that day; one repeated by the jump back fires twice. Expressions that would fire more often than every 5 minutes are refused. The API takes `{"environment": "staging", "cron": "0 6 * * 1-5", "timezone": "Europe/Berlin"}` instead of `intervalMinutes`, and `PATCH /api/schedules/<id>` can switch a schedule between the two kinds. Schedules run only in servers with `WORKER_ENABLED=true`. Pausing a schedule stops it; resuming it waits one full interval rather than running every missed slot. Scheduled runs are attributed to `schedule:<id>` in the audit trail. If a start fails (the environment was removed, the project has no scenarios), the dashboard shows the reason under the schedule until the next successful start.
 
 ## CI
 
@@ -239,23 +306,27 @@ Set `retentionDays` on a project (Projects → Environments, retention and step 
 
 ## Export and import
 
-Projects → **Export** downloads one JSON file with the settings, scripts, capture keys and current reference images. Projects → **Import** creates a new project from such a file, with the references attributed to the importer. Sign-in profiles and their passwords are never exported: re-create them after an import. Scripts already present on disk are not overwritten, and a failed import leaves no partial files.
+Projects → **Export** downloads one JSON file with the settings, scripts, capture keys and current reference images. Projects → **Import** creates a new project from such a file, with the references attributed to the importer. Sign-in profiles and their passwords are never exported: re-create them after an import. Environment variable values are left out too, because they may be secrets: the export keeps the names with empty values, for you to fill in after the import. To copy the values as stored, download `/api/projects/<id>/export?includeEnv=true`. Scripts already present on disk are not overwritten, and a failed import leaves no partial files.
 
 ## Step debugging and groups
 
-- **Debug steps** (scenario builder) loads the steps as they are now, including unsaved edits, into a live browser. Run the next step, run to the end, or skip a step. A failing step stops the sequence and keeps the cursor on it, so you can fix the step and retry. Nothing is written to the scenario.
-- **Save steps as group** keeps a sequence of steps under a name in the project. **Insert group** copies it into any scenario. Inserted copies are independent of the group; capture keys must still be unique within each scenario.
+- **Debug steps** (scenario builder) loads the steps as they are now, including unsaved edits, into a live browser. Run the next step, run to the end, or skip a step. A failing step stops the sequence and keeps the cursor on it, so you can fix the step and retry. Nothing is written to the scenario. Network mocks apply to the debug session's later requests, and custom JavaScript steps run with `page`, `actions`, `env`, `viewport` and `log`; their `capture()` calls are listed but take no images.
+- **Save steps as group** keeps a sequence of steps under a name in the project. **Insert group** copies it into any scenario. Inserted copies are independent of the group. A copied capture step whose key the scenario already uses is renamed on insert (`cart` becomes `cart-2`), and the editor says so. Linking a group whose keys clash shows a warning, because saving would fail.
+- **Check selectors** in the debugger runs the remaining steps on the live page and, before each step, counts what its selectors match. It flags selectors that match nothing, and single-element selectors (click, type, assert, and so on) that match more than one element, where the first match is used. Steps inside a linked group are checked one by one and labelled with the group name and position.
 
 ## Backup and restore
 
-`npm run backup -- <new-directory>` writes everything the app needs: every table as JSON with checksums, the artifact images, the scripts and a manifest. It refuses to overwrite an existing directory. It runs against any reachable PostgreSQL, so `pg_dump` is not required.
+`npm run backup -- <new-directory>` writes everything the app needs: every table as JSON with checksums, the artifact images, the scripts and a manifest. It refuses to overwrite an existing directory. It runs against any reachable PostgreSQL, so `pg_dump` is not required. Tables are read from one consistent snapshot and streamed row by row, so it can run while the app is up and memory use stays flat for large projects.
 
 ```bash
 npm run backup -- ./backups/2026-12-17          # while the app is running
 npm run restore -- ./backups/2026-12-17         # into an empty, migrated database; stop the app first
+
+# Inside the Docker container (no dev dependencies needed):
+docker compose exec app npm run backup -- /data/backups/2026-12-17
 ```
 
-Restore checks each table's checksum and the schema version, and refuses to load into a database that already has projects. The `appdata` volume and the database are backed up by the same command, so they stay consistent with each other. Backups contain sign-in passwords only in encrypted form; keep `SECRET_KEY` with them, or the passwords cannot be used after a restore.
+Restore checks each table's checksum and the schema version, and refuses to load into a database that already has projects. A backup made by an older version of the server restores into a newer one: columns and tables added since then take their defaults or start empty. A backup from a newer server is refused; upgrade first. The `appdata` volume and the database are backed up by the same command, so they stay consistent with each other. Backups contain sign-in passwords only in encrypted form; keep `SECRET_KEY` with them, or the passwords cannot be used after a restore.
 
 The older `pg_dump` route still works:
 
@@ -286,13 +357,26 @@ npm run typecheck
 
 - `tests/compare.test.ts`, `tests/artifacts.test.ts`, `tests/stability.test.ts`: pixel accuracy, dimension handling, ignored regions, artifact integrity and atomicity, unstable classification, and threshold non-relaxation.
 - `tests/references.test.ts`: selective and bulk promotion, all-or-nothing rejection, concurrent promotions of the same head, rollback history, and append-only enforcement.
-- `tests/e2e.test.ts`: starts the real API process and demo site; checks first-run baselines, three consecutive zero-change repeats, the intentional visual change, per-viewport selective promotion, stale-review conflicts, cancellation with browser termination, and script-failure classification.
+- `tests/e2e.test.ts`: starts the real API process and demo site; checks first-run baselines, three consecutive zero-change repeats, the intentional visual change, per-viewport selective promotion, stale-review conflicts, cancellation with browser termination, script-failure classification, the recorder, the step debugger and the selector re-check.
+- `tests/ui.test.ts`: drives the built web UI with Puppeteer: viewer sizing for first-run captures, `j`/`k`, `?`, promote with `p` and Enter, edit-script with `e` (Monaco loads on the Code tab), and the dashboard's pending count. It rebuilds `dist/client` first when the client source is newer.
+- `tests/cron.test.ts`: cron parsing, time zones, and daylight-saving transitions.
+- `tests/phase3.test.ts`: access control and token expiry, interval and cron schedules, retention, backup and restore (including from an older schema), export and import, the CI runner, HTTPS and certificate reload, the UI-prompt cache and daily cap, and the image-size backfill.
+- `tests/oidc.test.ts`: single sign-on against a mock OpenID Connect provider: PKCE, state, nonce, signature, audience and expiry checks, role mapping, open-redirect protection, sign-out and session expiry.
+- `tests/sdkPackage.test.ts`: scripts import `@visual-regression/sdk` from any folder; old relative imports still load.
 
-Not yet covered by automated tests: 20-consecutive-run repeatability across a wide scenario set, browser crash recovery, orphan recovery under a real killed worker, Docker rebuild persistence, and reference retention during cleanup (cleanup does not exist yet).
+Release check, against a running server whose checkpoints all have approved references:
+
+```bash
+node scripts/repeatability.mjs --url http://127.0.0.1:8765 --project "Demo Shop" --env demo --runs 20
+```
+
+It exits 0 only if every run finishes with every capture `passed`. See [docs/VERIFICATION.md](docs/VERIFICATION.md) for the latest results.
+
+Not yet covered by automated tests: browser crash recovery and orphan recovery under a real killed worker.
 
 ## Troubleshooting
 
-- **`script failed to load: Cannot find package ...`**: the scenario imports a path that does not resolve from `SCRIPTS_DIR`. Use the relative path to `sdk/index.js` (`examples/seed-demo.mjs` computes it).
+- **`script failed to load: Cannot find package ...`**: the scenario imports something that does not resolve from `SCRIPTS_DIR`. Import the SDK as `@visual-regression/sdk`; the server installs it into `SCRIPTS_DIR/node_modules` when it starts, so check that the directory is writable. Other npm packages are not available to scripts unless you install them in `SCRIPTS_DIR`.
 - **`readiness timeout` or a waiting-for-selector error in run detail**: the page did not reach the expected state. Check the item's console and request diagnostics, then fix `waitFor`. Do not raise timeouts to hide a broken page.
 - **`unstable`**: the page kept changing between frames. `stability.changingRegions` on the capture shows where. Mask the dynamic element, freeze its source, or wait for the real end state.
 - **Tiny differences on every run**: usually font rendering or a different browser build. Pin `BROWSER_KEY`, use the same Chrome everywhere, and avoid comparing across different OS font stacks.
@@ -309,6 +393,7 @@ src/client/                 React review, runs, projects, and reference UI
 sdk/                        Capture SDK (plain ESM, no runtime dependencies)
 demo-site/                  Deterministic demo storefront (DEMO_VARIANT=2 introduces an intentional change)
 examples/                   Example scenario and seed script
-scripts/                    Build helpers
+src/server/cli/             Command-line tools: backup, restore, retention, token (npm run <tool>)
+scripts/                    Build helpers, CLI launcher, CI runner (vr-ci.mjs), repeatability check, certificate tool
 tests/                      Vitest suites
 ```

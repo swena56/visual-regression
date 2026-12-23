@@ -1,38 +1,50 @@
 # Roadmap: remaining work
 
-Status as of commit `9798d26` (Phases 1–3 built). Items are grouped by what blocks them, not by phase number.
+Status as of 2026-12-18, evening (Phases 1–3 built, release checks and an upgrade rehearsal passed). Items are grouped by what blocks them, not by phase number.
 
-## 1. Verify what has not been run yet (blocking for release)
+## 1. Release checks: done
 
-These are built but not proven in this environment.
+All three passed on 2026-12-18 against an image built from this tree. Results are in [VERIFICATION.md](VERIFICATION.md).
 
-- **Docker image and Compose stack.** The Dockerfile and `docker-compose.yml` were written but never built or started, because no Docker daemon was reachable. Done when: `docker compose up --build` starts Postgres and the app, `/api/health` returns OK, and `npm run backup` / `restore` work inside the container.
-- **Repeatability.** The brief requires the same scenario to pass 20 consecutive runs with zero changes on the demo site. Only three repeated runs have been checked. Done when a script runs the demo scenario 20 times and records zero visual changes and zero unstable captures.
-- **Sign-in screen.** A screenshot was taken, but its layout was not checked by eye.
-- **CI against a passing project.** `vr-ci.mjs` was checked against a first run (exit 1, missing baselines). It has not been checked against a run whose baselines are approved (expected exit 0).
+- **Backup and restore inside the container.** `npm run backup` / `restore` run inside the app container (the tools now compile into the image). Restore into an empty database was checked row for row.
+- **Repeatability.** `scripts/repeatability.mjs` ran the demo scenario 20 times: zero visual changes, zero unstable captures.
+- **CI against a passing project.** `vr-ci.mjs` exits 1 on a first run and 0 once the baselines are approved.
 
 ## 2. Known gaps in shipped features
 
-- **Recorder selectors.** Selectors are generated from the DOM at the moment of recording and checked for uniqueness on that page only. They are not re-validated later, and they can break when markup changes. Next step: a "re-check selectors" action that runs each click/type step and reports non-unique or missing matches.
-- **Debugger skips some step types.** `mockResponse` and `customJs` are skipped with a message. Next step: run mocks as request interception inside the debug session.
-- **Step group inserts can duplicate capture keys.** The copy is independent, but a key already used in the scenario fails validation only when saved. Next step: rename-on-insert, or a clear warning before insert.
-- **Schedules are fixed-interval only.** No cron expressions, no time zones, no per-weekday rules. Each worker instance ticks its own scheduler; the database lock prevents double starts, but there is no leader election or metrics.
-- **Backups load each table into memory.** Fine for the current size, not for very large projects. Next step: stream rows to files with a cursor.
-- **Export includes project environment variables.** They are copied as stored. If any value is a secret, the export file contains it. Next step: mark variables as secret and exclude them.
-- **Restore requires an identical migration list.** Upgrading the schema before restoring is not supported. Next step: a restore path that applies newer migrations.
-- **Access control is token-only.** No user accounts, no SSO, no password login, no audit of who signed in. In open local mode, the reviewer name comes from an unauthenticated header. Next step: OIDC login mapped to roles, and per-user tokens with expiry.
-- **Retention preview does not show per-project breakdown** beyond a sample of 20 runs.
+Done on 2026-12-18:
+
+- ~~Recorder selectors are never re-validated.~~ The debugger's **Check selectors** runs the steps and flags selectors that match nothing or, for single-element steps, more than one element.
+- ~~Step group inserts can duplicate capture keys.~~ Copies rename clashing keys on insert; links that clash show a warning.
+- ~~Export includes project environment variables.~~ Values are left out by default (names are kept); `?includeEnv=true` opts in.
+- ~~Retention preview does not show a per-project breakdown.~~ It now lists runs per project with their date range.
+- ~~Claude analysis has no cost controls.~~ Role check, per-capture cache, and a daily cap (`AI_DAILY_LIMIT`).
+- ~~Schedules are fixed-interval only.~~ Schedules can follow a five-field cron expression in an IANA time zone, with daylight-saving handling.
+- ~~HTTPS certificates are not reloaded after renewal.~~ The files are checked every `TLS_RELOAD_SECONDS` and on SIGHUP; a broken pair is refused and the current one kept.
+- ~~Tokens never expire.~~ Tokens can be created with an expiry (API, Admin page, CLI); session cookies never outlive the token.
+- ~~SDK import path is a fragile relative chain.~~ Scripts import `@visual-regression/sdk`, which the server installs into `SCRIPTS_DIR/node_modules`.
+- ~~Selector check does not look inside linked groups.~~ Each step of a linked group has its selectors counted and is labelled with the group and position.
+- ~~Restore requires an identical migration list.~~ Backups from an older server restore into a newer one; newer columns take their defaults.
+- ~~Access control is token-only.~~ Single sign-on through any OpenID Connect provider (code flow with PKCE, signature and claim checks), roles mapped from a groups claim, sign-ins audited.
+- ~~Backups load each table into memory.~~ Rows stream through a cursor from one database snapshot, one row per line; restore reads and inserts in batches.
+- ~~Debugger skips some step types.~~ `mockResponse` now answers matching requests in the debug session, and `customJs` runs with `page`, `actions`, `env`, `viewport` and `log`. `capture()` calls are acknowledged without taking images.
+
+Still open:
+
+- **No external alerting for schedules.** A failed start shows on the dashboard only. Each worker instance ticks its own scheduler; the database lock prevents double starts, so no leader election is needed.
+- **No local user accounts or passwords.** People sign in through an OIDC provider or with a token. In open local mode (no tokens, no SSO), the reviewer name comes from an unauthenticated header.
+- **No single logout.** Signing out ends the session here, not at the identity provider; group changes apply at the next sign-in.
+- **No ACME client.** The server cannot obtain or renew certificates itself; use certbot or a reverse proxy.
 
 ## 3. Deferred by the brief (not started)
 
-- **AI assistance** (brief Phase 5). Nothing is built. Candidates: drafting a scenario from a URL, explaining a visual diff, proposing a selector fix. Any model call must run on the server, never in the browser, and must not send stored credentials.
+- **AI assistance** (brief Phase 5). Built: UI clean-up prompts from a capture screenshot (Review Queue, `u`). Remaining candidates: drafting a scenario from a URL, explaining a visual diff, proposing a selector fix. Any model call must run on the server, never in the browser, and must not send stored credentials.
 - **Multi-browser and device matrix.** Only the pinned Chromium is used. The `browser_key` column exists for this, but there is no second browser.
 - **Dashboard depth.** Trends over time, flake rates per scenario, and time-to-review are not computed.
 
 ## 4. Suggested order
 
-1. Section 1 in full (Docker, then 20-run repeatability). Nothing else should ship before these pass.
-2. Recorder selector re-validation (section 2), because it protects reviewers from false failures.
-3. OIDC and expiring tokens (section 2), before anyone outside the team uses the app.
-4. The remaining section 2 items as they come up in use.
-5. Section 3 only with an explicit decision from the owner.
+1. Configure single sign-on against the team's identity provider and test one real sign-in (the code is checked against a mock provider only).
+2. One live Claude call to confirm UI-prompt analysis end to end (VERIFICATION.md I-4).
+3. The remaining section 2 items as they come up in use.
+4. Section 3 only with an explicit decision from the owner.
