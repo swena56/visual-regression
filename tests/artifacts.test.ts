@@ -69,4 +69,24 @@ describe('content-addressed artifact store', () => {
     expect(() => store.pathFor('../../etc/passwd')).toThrow();
     await expect(readFile(store.pathFor('a'.repeat(64)))).rejects.toThrow();
   });
+
+  it('deletes cached thumbnails with the object, and prunes thumbnails left without one', async () => {
+    const sharp = (await import('sharp')).default;
+    const png = await sharp({ create: { width: 40, height: 20, channels: 3, background: '#336699' } }).png().toBuffer();
+    const kept = await store.put(png);
+    const png2 = await sharp({ create: { width: 40, height: 20, channels: 3, background: '#993366' } }).png().toBuffer();
+    const gone = await store.put(png2);
+    await store.readThumb(kept.sha256, 16);
+    await store.readThumb(gone.sha256, 16);
+    await store.readThumb(gone.sha256, 32);
+    await store.delete(gone.sha256);
+    const thumbs = (await listFiles(path.join(root, 'thumbs'))).map((f) => path.basename(f));
+    expect(thumbs).toEqual([`${kept.sha256}.webp`]);
+
+    // An orphan from before delete cleaned up thumbnails.
+    const orphan = path.join(root, 'thumbs', '16', `${'f'.repeat(64)}.webp`);
+    await writeFile(orphan, 'x');
+    expect(await store.pruneThumbs()).toBe(1);
+    expect((await listFiles(path.join(root, 'thumbs'))).map((f) => path.basename(f))).toEqual([`${kept.sha256}.webp`]);
+  });
 });

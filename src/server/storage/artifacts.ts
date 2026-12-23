@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, rename, rm, readdir, stat } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, rm, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import sharp from 'sharp';
 
 const SHA_RE = /^[0-9a-f]{64}$/;
 
@@ -24,9 +25,36 @@ export class ArtifactStore {
   private readonly objectsDir: string;
   private readonly tmpDir: string;
 
+  private readonly thumbsDir: string;
+
   constructor(root: string) {
     this.objectsDir = path.join(root, 'objects');
     this.tmpDir = path.join(root, 'tmp');
+    this.thumbsDir = path.join(root, 'thumbs');
+  }
+
+  /**
+   * Scaled-down WebP copy of an object, cached on disk as thumbs/<width>/<sha256>.webp.
+   * Thumbnails are derived data: the original object stays the source of truth, and a missing
+   * or unreadable cache entry is simply regenerated.
+   */
+  async readThumb(sha256: string, width: number): Promise<Buffer> {
+    const cached = path.join(this.thumbsDir, String(width), `${sha256}.webp`);
+    try {
+      return await readFile(cached);
+    } catch {
+      // not cached yet
+    }
+    const original = await this.read(sha256);
+    const thumb = await sharp(original)
+      .resize({ width, withoutEnlargement: true, fit: 'inside' })
+      .webp({ quality: 80 })
+      .toBuffer();
+    await mkdir(path.dirname(cached), { recursive: true });
+    const tmp = `${cached}.${randomUUID()}.part`;
+    await writeFile(tmp, thumb);
+    await rename(tmp, cached);
+    return thumb;
   }
 
   async init(): Promise<void> {
@@ -77,12 +105,46 @@ export class ArtifactStore {
     }
   }
 
-  /** Reads an object and verifies its hash. Throws on corruption. */
-  /** Removes an object file. Callers remove the database row first, so nothing references the file. */
+  /**
+   * Removes an object file and every cached thumbnail of it. Callers remove the database row first,
+   * so nothing references the file.
+   */
   async delete(sha256: string): Promise<void> {
     await rm(this.pathFor(sha256), { force: true });
+    for (const width of await this.thumbWidths()) {
+      await rm(path.join(this.thumbsDir, width, `${sha256}.webp`), { force: true });
+    }
   }
 
+  private async thumbWidths(): Promise<string[]> {
+    try {
+      return (await readdir(this.thumbsDir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name);
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Deletes cached thumbnails whose original object no longer exists (for example, objects removed
+   * before thumbnails were cleaned up on delete). Returns the number of files removed.
+   */
+  async pruneThumbs(): Promise<number> {
+    let removed = 0;
+    for (const width of await this.thumbWidths()) {
+      const dir = path.join(this.thumbsDir, width);
+      for (const f of await readdir(dir)) {
+        const m = /^([0-9a-f]{64})\.webp$/.exec(f);
+        // Stray .part files from an interrupted thumbnail write are removed too.
+        if (!m || !(await this.exists(m[1]))) {
+          await rm(path.join(dir, f), { force: true });
+          removed++;
+        }
+      }
+    }
+    return removed;
+  }
+
+  /** Reads an object and verifies its hash. Throws on corruption. */
   async read(sha256: string): Promise<Buffer> {
     const bytes = await readFile(this.pathFor(sha256));
     if (createHash('sha256').update(bytes).digest('hex') !== sha256) {
