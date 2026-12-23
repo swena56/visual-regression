@@ -20,8 +20,8 @@ Four things hold it back:
 
 | # | Defect | Evidence | Stage |
 |---|---|---|---|
-| D1 | `vr-ci.mjs` exits 0 when the run was **cancelled** | Reproduced | 1 |
-| D2 | `vr-ci.mjs` reads only the first 500 captures, so changes beyond that **pass CI** | Reproduced | 1 |
+| D1 | `vr-ci.mjs` exits 0 when the run was **cancelled**, or took no captures at all | Fixed 2026-12-22 | 1 |
+| D2 | `vr-ci.mjs` reads only the first 500 captures, so changes beyond that **pass CI** | Fixed 2026-12-22 | 1 |
 | D3 | Starting a second worker takes over items the first is still running (`recoverOrphans(…, 0)` in `jobs/worker.ts`) | Reproduced | 1 |
 | D4 | Chromium is not pinned: the Dockerfile installs whatever Debian ships that day, while `BROWSER_KEY` stays the same. A rebuild can change rendering under existing references | Read | 1 |
 | D5 | The `locale` setting only changes a request header. With `de-DE`, the page still sees `en-US` and formats `1,234.5` | Reproduced | 1 |
@@ -54,7 +54,8 @@ Small, and first, because the work exists only on one machine.
 
 The tool's whole value is that green means unchanged.
 
-- [ ] **Server-side verdict (D1, D2).** `GET /runs/:id/verdict` returns pass, fail or incomplete with counts. The CI runner uses it and exits non-zero for anything cancelled, partial or empty.
+- [x] **Server-side verdict (D1, D2).** `GET /api/runs/:id/verdict` returns pass, fail, incomplete or pending with counts. The CI runner uses it and exits non-zero for anything cancelled, partial or empty.
+- [ ] `scripts/repeatability.mjs` still reads only the first 500 captures of a run; page through all of them.
 - [ ] **Missing-checkpoint detection.** If a script stops calling `capture('cart')`, that checkpoint silently disappears today. Compare each run with the known references and report what is missing.
 - [ ] **Real browser pinning (D4).** Pin the base image by digest and the exact Chromium and font versions. Derive the browser key from the actual version. When it changes, offer a guided re-baseline.
 - [ ] **Worker ownership (D3).** Recover only stale heartbeats, and require the matching `worker_id` when finishing an item.

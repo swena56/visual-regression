@@ -9,7 +9,8 @@
 // Exit codes:
 //   0  every capture passed
 //   1  at least one capture needs attention: visual change, missing baseline, unstable, or a failed script
-//   2  usage, network, authorization or server error (the tests did not run to a result)
+//   2  no result: the run was cancelled, did not finish or took no captures, or there was a usage, network,
+//      authorization or server error
 
 const args = parseArgs(process.argv.slice(2));
 const url = (args.url || process.env.VR_URL || '').replace(/\/$/, '');
@@ -57,8 +58,6 @@ if (!url || !args.project || !args.env) {
   fail('usage: vr-ci.mjs --url <server> --project <name> --env <environment> [--tags a,b] [--timeout seconds]');
 }
 
-const NEEDS_ATTENTION = new Set(['visual_change', 'missing_reference', 'unstable', 'script_failure', 'infra_failure']);
-
 try {
   const projects = await api('GET', '/api/projects');
   const project = projects.find((p) => p.name === args.project);
@@ -78,18 +77,15 @@ try {
     await new Promise((r) => setTimeout(r, 3000));
   }
 
-  const captures = (await api('GET', `/api/captures?runId=${started.id}&limit=500`)).items;
-  const counts = {};
-  for (const c of captures) counts[c.status] = (counts[c.status] ?? 0) + 1;
-  const itemFailures = (run.items ?? []).filter((i) => i.status === 'script_failure' || i.status === 'infra_failure');
-
-  console.log(`run ${started.id} ${run.status}: ${captures.length} capture(s)`);
-  for (const [status, n] of Object.entries(counts).sort()) console.log(`  ${status.padEnd(18)} ${n}`);
-  for (const i of itemFailures) console.log(`  ${i.status}: ${i.scenario_name ?? i.scenario_id} [${i.viewport}] ${i.error ?? ''}`);
+  // The server decides, over the whole run. An older server has no verdict route: that is an error, never a pass.
+  const result = await api('GET', `/api/runs/${started.id}/verdict`);
+  const total = Object.values(result.captureCounts).reduce((a, b) => a + b, 0);
+  console.log(`run ${started.id} ${run.status}: ${total} capture(s)`);
+  for (const [status, n] of Object.entries(result.captureCounts)) console.log(`  ${status.padEnd(18)} ${n}`);
+  for (const i of result.failedItems) console.log(`  ${i.status}: ${i.scenario} [${i.viewport}] ${i.error ?? ''}`);
+  console.log(`verdict: ${result.verdict}${result.reasons.length ? ` (${result.reasons.join('; ')})` : ''}`);
   console.log(`details: ${url}/#/runs?id=${started.id}`);
-
-  const problems = captures.filter((c) => NEEDS_ATTENTION.has(c.status)).length + itemFailures.length;
-  process.exit(problems > 0 ? 1 : 0);
+  process.exit(result.verdict === 'pass' ? 0 : result.verdict === 'fail' ? 1 : 2);
 } catch (err) {
   fail(err.message);
 }

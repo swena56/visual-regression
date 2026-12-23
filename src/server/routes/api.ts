@@ -16,6 +16,7 @@ import { SDK_PACKAGE, SDK_PATH } from '../scripts/sdkPackage.js';
 import { registerRecorderRoutes } from './recorder.js';
 import { registerAuthRoutes } from './auth.js';
 import { createRun } from '../services/runs.js';
+import { runVerdict } from '../services/verdict.js';
 import { registerPhase3Routes } from './phase3.js';
 import type { RecorderManager } from '../recorder/session.js';
 import { audit, previewPromotion, promoteCaptures, rollbackReference, ValidationError } from '../services/references.js';
@@ -305,6 +306,12 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       items: items.rows,
       captureCounts: Object.fromEntries(counts.rows.map((r) => [r.status, r.n])),
     };
+  });
+
+  // Pass or fail for the whole run, decided on the server. CI uses this instead of counting captures itself.
+  app.get('/api/runs/:id/verdict', async (req) => {
+    const { id } = req.params as { id: string };
+    return (await runVerdict(db, uuid.parse(id))) ?? notFound();
   });
 
   app.post('/api/runs/:id/cancel', async (req) => {

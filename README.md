@@ -206,6 +206,7 @@ All routes are under `/api`. Once access control is on (see below), send `Author
 | POST | `/projects/:id/runs` | Start a run: `{ environment, scenarioIds?, tags?, viewports?, priority? }` |
 | GET | `/runs?projectId=` | Recent runs |
 | GET | `/runs/:id` | Run with items, diagnostics, and capture counts by status |
+| GET | `/runs/:id/verdict` | `pass`, `fail`, `incomplete` or `pending` for the whole run, with reasons and counts |
 | POST | `/runs/:id/cancel` | Cancel queued items and terminate running browsers |
 | GET | `/captures` | Filtered captures (`projectId`, `runId`, `status`, `reviewStatus`, `viewport`, `minMismatchPct`, `limit`, `offset`) |
 | GET | `/captures/:id` | Capture with diagnostics and comparison configuration |
@@ -283,9 +284,11 @@ VR_TOKEN=$VR_CI_TOKEN node scripts/vr-ci.mjs --url https://vr.example.internal -
 
 | Exit code | Meaning |
 |---|---|
-| 0 | Every capture passed |
+| 0 | Everything ran and every capture passed |
 | 1 | At least one visual change, missing baseline, unstable capture, or failed script |
-| 2 | Usage, network, authorization or server error; the tests did not reach a result |
+| 2 | No result: the run was cancelled, did not finish or took no captures, or there was a usage, network, authorization or server error |
+
+The server decides the result over the whole run (`GET /api/runs/:id/verdict`), so use the `vr-ci.mjs` that matches your server version: against an older server without that route it exits 2.
 
 A missing baseline counts as needing review, so a new capture fails the build until someone approves its reference. A GitHub Actions example:
 
