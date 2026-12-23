@@ -44,7 +44,7 @@ Remaining work is in [docs/ROADMAP.md](docs/ROADMAP.md). Limits and the reasons 
 - Redis and BullMQ. The queue lives in PostgreSQL, which removes an infrastructure dependency. Revisit it when workers run on separate machines.
 - Server-Sent Events. The UI polls every 1.5 to 2 seconds.
 - Process-level sandboxing for scripts. Scripts run as code inside the worker runtime with their own browser process; they are not isolated from the filesystem or network.
-- User accounts and SSO, notifications, dashboard trends, S3-compatible storage, a second browser engine, and live screenshot preview while authoring. See [docs/ROADMAP.md](docs/ROADMAP.md).
+- Local user accounts with passwords (people sign in with SSO or a token), notifications, dashboard trends, S3-compatible storage, a second browser engine, and live screenshot preview while authoring. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Quick start (Docker)
 
@@ -74,7 +74,7 @@ docker compose exec -e API_URL=http://127.0.0.1:8765 -e DEMO_URL=http://host.doc
 
 ## Local development
 
-Requirements: Node.js 20+ and PostgreSQL 13+ (or Docker for the database only).
+Requirements: Node.js 22 (the version the Docker image uses; see `.nvmrc`) and PostgreSQL 13+ (or Docker for the database only).
 
 ```bash
 npm install                 # downloads Chrome for Testing via Puppeteer

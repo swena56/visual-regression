@@ -43,9 +43,10 @@ Small, and first, because the work exists only on one machine.
 - [x] Commit the outstanding work in reviewable pieces (branch `stage-0-safe-work`).
 - [ ] Push to a private remote. Needs the owner to choose one.
 - [ ] CI on every push: typecheck, lint, build, tests, image build, `npm audit`. Run browser tests as a separate job.
-- [ ] Add ESLint (with `no-floating-promises`, which targets the D6 class of bug) and Prettier.
-- [ ] Set a tested Node version. The Dockerfile uses 22; on Node 26, Puppeteer's Chrome download unpacked incompletely.
-- [ ] Correct the README: "Not built yet" still lists SSO.
+- [x] Add ESLint (`npm run lint`) with `no-floating-promises`, which targets the D6 class of bug. Ten React hook dependency warnings remain; the script fails if there are more.
+- [ ] Decide on Prettier. It would rewrite about 86 files in one commit.
+- [x] Set a tested Node version: 22, as in the Dockerfile (`.nvmrc`, `engines`). On Node 26, Puppeteer's Chrome download unpacked incompletely.
+- [x] Correct the README, which still listed SSO as not built.
 
 **Done when** a fresh clone builds and passes in CI, and a failing check blocks merging.
 
@@ -57,7 +58,7 @@ The tool's whole value is that green means unchanged.
 - [ ] **Missing-checkpoint detection.** If a script stops calling `capture('cart')`, that checkpoint silently disappears today. Compare each run with the known references and report what is missing.
 - [ ] **Real browser pinning (D4).** Pin the base image by digest and the exact Chromium and font versions. Derive the browser key from the actual version. When it changes, offer a guided re-baseline.
 - [ ] **Worker ownership (D3).** Recover only stale heartbeats, and require the matching `worker_id` when finishing an item.
-- [ ] **Failure containment (D6).** Handle errors in every timer; test a database restart in the middle of a run.
+- [ ] **Failure containment (D6).** Done: the cancel check handles database errors, with a test. Left: unhandled errors in scenario scripts, and a test that restarts the database mid-run.
 - [ ] **Comparison in worker threads (D7).**
 - [ ] Fix locale emulation (D5), the raw mismatch count (D8) and settings concurrency (D9).
 - [ ] Validate all configuration at startup. A non-numeric `WORKER_CONCURRENCY` currently starts zero workers without an error.
