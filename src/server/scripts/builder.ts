@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { ScenarioStepsSchema, type ScenarioSteps, type Step } from '../../shared/steps.js';
+import { ZodError } from 'zod';
+import { expandGroups, ScenarioStepsSchema, type ScenarioSteps, type Step } from '../../shared/steps.js';
 
 /**
  * Compiles visual steps into a plain ES module and reads them back.
@@ -32,8 +33,12 @@ export function toExpr(value: string): string {
 
 const j = (v: unknown) => JSON.stringify(v);
 
-function compileStep(step: Step, index: number): string {
-  const head = `    // step ${index + 1}: ${step.type}`;
+/** Whether a step runs (and so needs `log` when optional). Disabled steps are written as comments. */
+const runs = (step: Step) => !step.disabled;
+
+/** `label` is the step number shown in comments and logs: "3", or "3.2" for the second step of a linked group. */
+function compileStep(step: Step, label: string): string {
+  const head = `    // step ${label}: ${step.type}${step.note ? ` - ${step.note}` : ''}`;
   let body: string;
   switch (step.type) {
     case 'navigate': {
@@ -77,13 +82,66 @@ function compileStep(step: Step, index: number): string {
       body = `// custom code\n${code}`;
       break;
     }
+    case 'check':
+      // Clicks only when the state differs, so running it twice leaves the box as asked.
+      body = `{\n      const box = await page.waitForSelector(${j(step.selector)}, { visible: true, timeout: 15000 });\n`
+        + `      if ((await box.evaluate((el) => el.checked === true)) !== ${step.checked}) await box.click();\n    }`;
+      break;
+    case 'wait': body = `await new Promise((resolve) => setTimeout(resolve, ${step.ms}));`; break;
+    case 'setCookie': body = `await page.setCookie({ name: ${j(step.name)}, value: ${toExpr(step.value)}, url: baseUrl });`; break;
+    case 'setStorage':
+      body = `await page.evaluate((k, v) => window.${step.storage}Storage.setItem(k, v), ${j(step.key)}, ${toExpr(step.value)});`;
+      break;
+    case 'assertUrl':
+      body = `{\n      const expected = ${toExpr(step.includes)};\n`
+        + `      await page.waitForFunction((s) => location.href.includes(s), { timeout: ${step.timeoutMs} }, expected)\n`
+        + `        .catch(() => { throw new Error(\`assertUrl failed: \${page.url()} does not contain \${expected}\`); });\n    }`;
+      break;
+    case 'useGroup':
+      // Only reached for a disabled group step; enabled ones are expanded by compileBody.
+      body = `// steps of group ${j(step.group)}`;
+      break;
+  }
+  if (!runs(step)) {
+    // Kept in the file (commented out) so the generated code still shows what the step would do.
+    const commented = body.split('\n').map((l) => `// ${l.trimStart()}`).join('\n    ');
+    return `${head} (disabled, skipped)\n    ${commented}`;
+  }
+  if ('optional' in step && step.optional) {
+    // Optional: a failure is logged and the scenario carries on with the next step.
+    const inner = body.split('\n').map((l) => `  ${l}`).join('\n');
+    return `${head} (optional)\n    try {\n      ${inner.trimStart()}\n    } catch (err) {\n      log(${j(`optional step ${label} (${step.type}) skipped: `)} + (err instanceof Error ? err.message : String(err)));\n    }`;
   }
   return `${head}\n    ${body}`;
 }
 
-/** Builds the module body (everything after the header lines). */
-export function compileBody(spec: ScenarioSteps, importPath: string): string {
-  const steps = spec.steps.map(compileStep).join('\n\n');
+/**
+ * Builds the module body (everything after the header lines). Linked groups (useGroup steps) are
+ * written out with the group's current steps; the header's step model keeps only the link.
+ */
+export function compileBody(spec: ScenarioSteps, importPath: string, groups: Record<string, readonly Step[]> = {}): string {
+  const { steps: expanded, problems } = expandGroups(spec.steps, groups);
+  if (problems.length) {
+    throw new ZodError(problems.map((p) => ({ code: 'custom' as const, path: ['steps', p.index, p.field], message: p.message })));
+  }
+  const parts: string[] = [];
+  const counters = new Map<number, number>();
+  spec.steps.forEach((step, index) => {
+    if (step.type !== 'useGroup' || step.disabled) { parts.push(compileStep(step, String(index + 1))); return; }
+    const inner = expanded.filter((e) => e.from?.index === index).map((e) => {
+      const n = (counters.get(index) ?? 0) + 1;
+      counters.set(index, n);
+      return compileStep(e.step, `${index + 1}.${n}`);
+    });
+    parts.push([`    // step ${index + 1}: use group ${j(step.group)}${step.note ? ` - ${step.note}` : ''} (linked: rewritten when the group is saved)`, ...inner].join('\n'));
+  });
+  const running = expanded.map((e) => e.step).filter(runs);
+  const extras: string[] = [];
+  // Custom code may use anything a hand-written script gets; other scripts destructure only what they need.
+  const custom = running.some((st) => st.type === 'customJs');
+  if (custom) extras.push('viewport');
+  if (custom || running.some((st) => 'optional' in st && st.optional)) extras.push('log');
+  const steps = parts.join('\n\n');
   return [
     `import { defineScenario } from ${j(importPath)};`,
     '',
@@ -92,7 +150,7 @@ export function compileBody(spec: ScenarioSteps, importPath: string): string {
     `  name: ${j(spec.name)},`,
     `  tags: ${j(spec.tags)},`,
     `  viewports: ${j(spec.viewports)},`,
-    '  async run({ page, capture, actions, baseUrl, env }) {',
+    `  async run({ page, capture, actions, baseUrl, env${extras.map((x) => `, ${x}`).join('')} }) {`,
     steps || '    // no steps yet',
     '  },',
     '});',
@@ -100,9 +158,9 @@ export function compileBody(spec: ScenarioSteps, importPath: string): string {
   ].join('\n');
 }
 
-export function compileSteps(spec: ScenarioSteps, importPath: string): string {
+export function compileSteps(spec: ScenarioSteps, importPath: string, groups: Record<string, readonly Step[]> = {}): string {
   const parsed = ScenarioStepsSchema.parse(spec);
-  const body = compileBody(parsed, importPath);
+  const body = compileBody(parsed, importPath, groups);
   const model = Buffer.from(j(parsed), 'utf8').toString('base64');
   return `${BUILDER_HEADER}\n// @vr-steps ${model}\n// @vr-body-sha256 ${sha(body)}\n${body}`;
 }
@@ -129,4 +187,128 @@ export function readScript(content: string): ScriptReading {
   } catch {
     return { mode: 'code', reason: 'unreadable-model' };
   }
+}
+
+// ---------- Keeping hand-written code in the builder ----------
+
+/** Names a script's run() receives, all of which a custom JavaScript step can use. */
+const CONTEXT_NAMES = ['page', 'capture', 'actions', 'baseUrl', 'env', 'viewport', 'log'];
+
+function skipQuoted(src: string, i: number): number {
+  const q = src[i];
+  for (i++; i < src.length; i++) {
+    if (src[i] === '\\') { i++; continue; }
+    if (src[i] === q) return i + 1;
+    if (src[i] === '\n') return -1;
+  }
+  return -1;
+}
+
+function skipTemplate(src: string, i: number): number {
+  for (i++; i < src.length; i++) {
+    if (src[i] === '\\') { i++; continue; }
+    if (src[i] === '`') return i + 1;
+    if (src[i] === '$' && src[i + 1] === '{') {
+      const end = skipBlock(src, i + 1);
+      if (end < 0) return -1;
+      i = end - 1;
+    }
+  }
+  return -1;
+}
+
+function skipRegex(src: string, i: number): number {
+  let inClass = false;
+  for (i++; i < src.length; i++) {
+    const c = src[i];
+    if (c === '\\') { i++; continue; }
+    if (c === '\n') return -1;
+    if (c === '[') inClass = true;
+    else if (c === ']') inClass = false;
+    else if (c === '/' && !inClass) {
+      i++;
+      while (/[a-z]/i.test(src[i] ?? '')) i++;
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Given the index of an opening bracket, returns the index just past its matching close, or -1.
+ * Skips strings, template literals (with nested ${...}), comments and regular expression literals.
+ * A small scanner rather than a parser: no parser ships with the server, and scripts are plain modules.
+ */
+export function skipBlock(src: string, i: number): number {
+  const open = src[i];
+  const close = open === '(' ? ')' : open === '[' ? ']' : '}';
+  // The last significant character: a "/" after an operator or opening bracket starts a regex, otherwise it divides.
+  let prev = open;
+  for (i++; i < src.length;) {
+    const c = src[i];
+    if (/\s/.test(c)) { i++; continue; }
+    if (c === '/' && src[i + 1] === '/') { const e = src.indexOf('\n', i); if (e < 0) return -1; i = e; continue; }
+    if (c === '/' && src[i + 1] === '*') { const e = src.indexOf('*/', i + 2); if (e < 0) return -1; i = e + 2; continue; }
+    let next: number;
+    if (c === '"' || c === "'") next = skipQuoted(src, i);
+    else if (c === '`') next = skipTemplate(src, i);
+    else if (c === '/' && /[(,=:[!&|?{};+\-*%<>~^]/.test(prev)) next = skipRegex(src, i);
+    else if (c === '(' || c === '[' || c === '{') next = skipBlock(src, i);
+    else if (c === close) return i + 1;
+    else if (c === ')' || c === ']' || c === '}') return -1;
+    else { prev = c; i++; continue; }
+    if (next < 0) return -1;
+    i = next;
+    prev = 'x';
+  }
+  return -1;
+}
+
+function dedent(code: string): string {
+  const lines = code.replace(/\r\n/g, '\n').split('\n');
+  while (lines.length && !lines[0].trim()) lines.shift();
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  const indent = Math.min(...lines.filter((l) => l.trim()).map((l) => l.match(/^[ \t]*/)![0].length));
+  return lines.map((l) => l.slice(Number.isFinite(indent) ? indent : 0)).join('\n');
+}
+
+/**
+ * Reads the body of a script's `run()` so it can be kept as one custom JavaScript step. Refuses when
+ * the script has code outside run() (helpers, other imports) that the step could not carry.
+ */
+export function extractRunBody(content: string): { code: string } | { error: string } {
+  const m = /\basync\s+run\s*\(|\brun\s*:\s*async\s*(?:function\s*)?\(/.exec(content);
+  if (!m) return { error: 'could not find an async run() function in the script' };
+  const openParen = m.index + m[0].length - 1;
+  const closeParen = skipBlock(content, openParen);
+  if (closeParen < 0) return { error: 'could not read the parameters of run()' };
+  const params = content.slice(openParen + 1, closeParen - 1).trim();
+  let k = closeParen;
+  while (/\s/.test(content[k] ?? '')) k++;
+  if (content.startsWith('=>', k)) { k += 2; while (/\s/.test(content[k] ?? '')) k++; }
+  if (content[k] !== '{') return { error: 'run() has no block body' };
+  const end = skipBlock(content, k);
+  if (end < 0) return { error: 'could not find the end of run() (unbalanced brackets?)' };
+
+  // Anything at the top level besides the SDK import and the defineScenario call would be lost.
+  const outside = (content.slice(0, m.index) + content.slice(end))
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .split('\n')
+    .map((l) => l.replace(/\/\/.*$/, '').trim())
+    .filter(Boolean);
+  const lost = outside.filter((l) =>
+    /^(import|const|let|var|function|async\s+function|class)\b/.test(l) && !/^import\s*\{\s*defineScenario\s*\}\s*from\s/.test(l));
+  if (lost.length) {
+    return { error: `the script has code outside run() that a custom JavaScript step cannot keep: ${lost.slice(0, 3).join(' | ')}` };
+  }
+
+  let code = dedent(content.slice(k + 1, end - 1));
+  const plain = params.startsWith('{') && params.endsWith('}')
+    && params.slice(1, -1).split(',').map((x) => x.trim()).filter(Boolean).every((x) => CONTEXT_NAMES.includes(x));
+  if (params && !plain) {
+    // run(ctx) or a destructuring with renames or defaults: rebuild it from the names the step receives.
+    code = `const __vrContext = { ${CONTEXT_NAMES.join(', ')} };\n{\n  const ${params} = __vrContext;\n${code.split('\n').map((l) => `  ${l}`).join('\n')}\n}`;
+  }
+  if (code.length > 20_000) return { error: 'run() is longer than one custom JavaScript step allows (20,000 characters)' };
+  return { code };
 }

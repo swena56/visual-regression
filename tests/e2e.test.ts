@@ -92,9 +92,7 @@ beforeAll(async () => {
   });
 
   // Seed exactly as examples/seed-demo.mjs does, through the public API.
-  const sdkRel = path.relative(scriptsDir, path.join(repo, 'sdk', 'index.js')).split(path.sep).join('/');
-  const source = await readFile(path.join(repo, 'examples', 'scripts', 'demo-shop.mjs'), 'utf8');
-  await writeFile(path.join(scriptsDir, 'demo-shop.mjs'), source.replaceAll('__SDK__', sdkRel.startsWith('.') ? sdkRel : `./${sdkRel}`));
+  await writeFile(path.join(scriptsDir, 'demo-shop.mjs'), await readFile(path.join(repo, 'examples', 'scripts', 'demo-shop.mjs'), 'utf8'));
   const project = await api('POST', '/api/projects', {
     name: 'Demo Shop',
     settings: {
@@ -184,6 +182,11 @@ describe('end-to-end: browse → baseline → repeat → change → selective pr
     expect(ok.status).toBe(200);
 
     const refs = (await api('GET', '/api/references')).body as any[];
+    // Filtering by scenario returns only that scenario's heads (the builder's checkpoint preview).
+    const scenarioId = refs[0].scenario_id;
+    const own = (await api('GET', `/api/references?scenarioId=${scenarioId}`)).body as any[];
+    expect(own.length).toBe(refs.filter((h) => h.scenario_id === scenarioId).length);
+    expect(own.every((h) => h.scenario_id === scenarioId)).toBe(true);
     const d = refs.find((h) => h.key === 'product-list' && h.viewport === 'desktop');
     const m = refs.find((h) => h.key === 'product-list' && h.viewport === 'mobile');
     expect(d.current_revision).toBe(2);
@@ -307,6 +310,91 @@ describe('end-to-end: visual builder, sign-in profiles, and script history', () 
     expect(caps).toHaveLength(1);
     expect(caps[0].key).toBe('account-visual');
     expect(caps[0].status).toBe('missing_reference');
+    // Masks painted before capture are recorded with their selector, so reviewers can see what was excluded.
+    expect(Array.isArray(caps[0].mask_regions)).toBe(true);
+    for (const m of caps[0].mask_regions) expect(m.selector).toBe('.timestamp');
+  }, 240_000);
+
+  it('restores a signed-in session from a pasted cURL command, without storing the cookie in the clear', async () => {
+    const curl = `curl '${DEMO_URL}/account' \\\n  -H 'accept: text/html' \\\n  -b 'demo_session=ok; other=1'`;
+    const bad = await api('PUT', `/api/projects/${projectId}/auth-profiles/session`, { kind: 'cookies', curl: 'curl https://x.test' });
+    expect(bad.status).toBe(400);
+    expect(JSON.stringify(bad.body)).toMatch(/no cookies/);
+    const prof = await api('PUT', `/api/projects/${projectId}/auth-profiles/session`, {
+      kind: 'cookies', curl, loginUrl: '/account', successSelector: '[data-testid="account-welcome"]',
+    });
+    expect(prof.status, JSON.stringify(prof.body)).toBe(200);
+    expect(prof.body.cookieNames).toEqual(['demo_session', 'other']);
+    const project = await api('GET', `/api/projects/${projectId}`);
+    expect(JSON.stringify(project.body)).not.toContain('demo_session=ok');
+    expect(project.body.settings.authProfiles.session).toMatchObject({ kind: 'cookies', cookieUrl: `${DEMO_URL}/account`, passwordSet: true });
+
+    const created = await api('POST', `/api/projects/${projectId}/scenarios`, {
+      name: 'Session sign-in', scriptPath: 'session-login.mjs', viewports: ['desktop'], createTemplate: true,
+    });
+    const saved = await api('PUT', `/api/scenarios/${created.body.id}/steps`, { spec: {
+      name: 'Session sign-in', tags: [], viewports: ['desktop'], steps: [
+        { type: 'authenticate', profile: 'session' },
+        { type: 'navigate', url: '{{baseUrl}}/account' },
+        { type: 'waitForReady', waitFor: ['[data-testid="account-welcome"]'] },
+        { type: 'capture', key: 'account-session', fullPage: false, mask: [] },
+      ] }, comment: 'session profile' });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    const runId = await startRun({ scenarioIds: [created.body.id] });
+    const run = await waitForRun(runId);
+    expect(run.items[0].status, run.items[0].error ?? '').toBe('done');
+    const caps = await capturesOf(runId);
+    expect(caps.map((c) => c.key)).toEqual(['account-session']);
+  }, 240_000);
+
+  it('skips a failing optional step, logs it, and still captures', async () => {
+    const created = await api('POST', `/api/projects/${projectId}/scenarios`, {
+      name: 'Optional step', scriptPath: 'optional-step.mjs', viewports: ['desktop'], createTemplate: true,
+    });
+    const saved = await api('PUT', `/api/scenarios/${created.body.id}/steps`, { spec: {
+      name: 'Optional step', tags: [], viewports: ['desktop'], steps: [
+        { type: 'navigate', url: '{{baseUrl}}/' },
+        { type: 'waitForSelector', selector: '#no-such-cookie-banner', timeoutMs: 500, optional: true },
+        { type: 'waitForReady', waitFor: ['[data-testid="product-card"]'] },
+        { type: 'capture', key: 'after-optional', fullPage: false, mask: [] },
+      ] }, comment: 'optional step' });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    const runId = await startRun({ scenarioIds: [created.body.id] });
+    const run = await waitForRun(runId);
+    expect(run.items[0].status, run.items[0].error ?? '').toBe('done');
+    expect(JSON.stringify(run.items[0].diagnostics)).toContain('optional step 2 (waitForSelector) skipped');
+    expect((await capturesOf(runId)).map((c) => c.key)).toEqual(['after-optional']);
+  }, 120_000);
+
+  it('records element-relative mask rectangles for an element capture', async () => {
+    const created = await api('POST', `/api/projects/${projectId}/scenarios`, {
+      name: 'Element mask', scriptPath: 'element-mask.mjs', viewports: ['desktop'], createTemplate: true,
+    });
+    const saved = await api('PUT', `/api/scenarios/${created.body.id}/steps`, {
+      spec: { name: 'Element mask', tags: [], viewports: ['desktop'], steps: [
+        { type: 'authenticate', profile: 'demo' },
+        { type: 'waitForReady', waitFor: ['[data-testid="account-welcome"]'] },
+        { type: 'mask', selectors: ['[data-testid="account-welcome"]'] },
+        { type: 'capture', key: 'welcome', fullPage: false, element: '[data-testid="account-welcome"]', mask: [] },
+      ] },
+      comment: '',
+    });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    const runId = await startRun({ scenarioIds: [created.body.id] });
+    const run = await waitForRun(runId, 120_000);
+    expect(run.items[0].status, run.items[0].error ?? '').toBe('done');
+    const caps = await capturesOf(runId);
+    expect(caps).toHaveLength(1);
+    // The mask covers the whole element, so in element coordinates it is the full image.
+    expect(caps[0].mask_regions).toHaveLength(1);
+    const m = caps[0].mask_regions[0];
+    expect(m.x).toBe(0);
+    expect(m.y).toBe(0);
+    // The mask covers the element, so its size matches the element capture's recorded size (stored even without a reference).
+    expect(m.width).toBeGreaterThan(0);
+    expect(m.height).toBeGreaterThan(0);
+    expect(caps[0].width).toBe(m.width);
+    expect(caps[0].height).toBe(m.height);
   }, 240_000);
 
   it('fails a sign-in with the wrong stored password as a script failure, not a visual result', async () => {
@@ -436,6 +524,15 @@ describe('end-to-end: interactive recorder', () => {
     expect(patched.body.steps[idx].selector).toBe('input[name="email"]');
   }, 120_000);
 
+  it('counts selector matches on the live page', async () => {
+    const count = (selector: string) => rec('POST', `/api/recorder/sessions/${sessionId}/count`, { selector });
+    const h1 = await count('h1');
+    expect(h1.body).toMatchObject({ selector: 'h1', count: 1, visible: 1 });
+    expect((await count('[data-testid="no-such-thing"]')).body).toMatchObject({ count: 0, visible: 0 });
+    expect((await count('input[name="email"]')).body.count).toBe(1);
+    expect((await count('[[nope')).body.error).toMatch(/not a valid CSS selector/);
+  });
+
   it('closes the browser when the session is removed', async () => {
     const del = await rec('DELETE', `/api/recorder/sessions/${sessionId}`);
     expect(del.status).toBe(200);
@@ -479,5 +576,225 @@ describe('end-to-end: step debugging', () => {
 
     expect((await api('DELETE', `/api/recorder/sessions/${id}`)).status).toBe(200);
   }, 240_000);
+
+  it('re-checks selectors: reports matches of nothing and of several elements, and stops at a failing step', async () => {
+    const created = await api('POST', '/api/recorder/sessions', {
+      projectId, environment: 'demo', viewport: 'desktop', startPath: '/',
+      steps: [
+        { type: 'waitForReady', waitFor: ['[data-testid="product-card"]'] },
+        { type: 'hover', selector: '[data-testid="product-card"]' },
+        { type: 'mask', selectors: ['.no-such-element'] },
+        { type: 'navigate', url: '/login' },
+        { type: 'type', selector: '#email', text: 'check@example.com' },
+        { type: 'assertVisible', selector: '#gone-after-redesign' },
+        { type: 'click', selector: '[data-testid="login-submit"]' },
+      ],
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const id = created.body.id;
+    const r = await api('POST', `/api/recorder/sessions/${id}/check-selectors`, {});
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const by = (index: number) => r.body.results.filter((c: any) => c.index === index);
+    expect(by(0)[0]).toMatchObject({ expect: 'some', problem: null });
+    expect(by(0)[0].count).toBeGreaterThan(1);
+    expect(by(1)[0].problem).toMatch(/matches \d+ elements; the first one is used/);
+    expect(by(2)[0]).toMatchObject({ count: 0, problem: 'matches nothing on the page' });
+    expect(by(4)[0]).toMatchObject({ count: 1, problem: null });
+    expect(by(5)[0]).toMatchObject({ count: 0, problem: 'matches nothing on the page' });
+    expect(r.body.stoppedAt.index).toBe(5);
+    expect(by(6)).toEqual([]);
+    expect(r.body.cursor).toBe(5);
+    expect((await api('DELETE', `/api/recorder/sessions/${id}`)).status).toBe(200);
+  }, 240_000);
+
+  it('skips disabled steps and lets any selector step be fixed in the debugger', async () => {
+    const created = await api('POST', '/api/recorder/sessions', {
+      projectId, environment: 'demo', viewport: 'desktop', startPath: '/login',
+      steps: [
+        { type: 'assertText', selector: 'h1', text: 'Would fail', disabled: true },
+        { type: 'assertVisible', selector: '#wrong-id' },
+      ],
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const id = created.body.id;
+    const next = () => api('POST', `/api/recorder/sessions/${id}/next`, {});
+    expect((await next()).body).toMatchObject({ ok: true, index: 0, detail: 'disabled, skipped' });
+    const patched = await api('PATCH', `/api/recorder/sessions/${id}/steps/1`, { selector: 'h1' });
+    expect(patched.status, JSON.stringify(patched.body)).toBe(200);
+    expect(patched.body.steps[1].selector).toBe('h1');
+    expect((await next()).body).toMatchObject({ ok: true, index: 1, done: true });
+    expect((await api('DELETE', `/api/recorder/sessions/${id}`)).status).toBe(200);
+  }, 240_000);
+
+  it('counts selectors inside linked step groups during the selector check', async () => {
+    const group = await api('POST', `/api/projects/${projectId}/step-groups`, {
+      name: 'check sign-in form',
+      steps: [
+        { type: 'navigate', url: '/login' },
+        { type: 'type', selector: '#email', text: 'group@example.com' },
+        { type: 'assertVisible', selector: '#missing-in-group', optional: true },
+      ],
+    });
+    expect(group.status, JSON.stringify(group.body)).toBe(201);
+    const created = await api('POST', '/api/recorder/sessions', {
+      projectId, environment: 'demo', viewport: 'desktop', startPath: '/',
+      steps: [{ type: 'useGroup', group: 'check sign-in form' }, { type: 'assertText', selector: 'h1', text: 'Sign in' }],
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const id = created.body.id;
+    const r = await api('POST', `/api/recorder/sessions/${id}/check-selectors`, {});
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.stoppedAt).toBeNull();
+    const inGroup = r.body.results.filter((c: any) => c.group);
+    expect(inGroup).toEqual([
+      expect.objectContaining({ index: 0, selector: '#email', count: 1, problem: null, group: { name: 'check sign-in form', position: 2 } }),
+      expect.objectContaining({ index: 0, selector: '#missing-in-group', problem: 'matches nothing on the page', group: { name: 'check sign-in form', position: 3 } }),
+    ]);
+    expect(r.body.results.find((c: any) => c.index === 1)).toMatchObject({ selector: 'h1', problem: null });
+    expect((await api('DELETE', `/api/recorder/sessions/${id}`)).status).toBe(200);
+  }, 240_000);
+
+  it('runs mock and custom-code steps in the debugger', async () => {
+    const created = await api('POST', '/api/recorder/sessions', {
+      projectId, environment: 'demo', viewport: 'desktop', startPath: '/',
+      steps: [
+        { type: 'mockResponse', urlIncludes: '/api/debug-mocked', status: 200, contentType: 'application/json', body: '{"ok":"mocked"}' },
+        {
+          type: 'customJs',
+          code: [
+            "const body = await page.evaluate(() => fetch('/api/debug-mocked').then((r) => r.text()));",
+            "if (!body.includes('mocked')) throw new Error('mock not applied: ' + body);",
+            "log('body ' + body);",
+            "await capture('custom-shot');",
+          ].join('\n'),
+        },
+        { type: 'customJs', code: "throw new Error('deliberate failure');" },
+      ],
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const id = created.body.id;
+    const next = () => api('POST', `/api/recorder/sessions/${id}/next`, {});
+    const mocked = await next();
+    expect(mocked.body.ok, mocked.body.detail).toBe(true);
+    expect(mocked.body.detail).toMatch(/debug-mocked/);
+    const custom = await next();
+    expect(custom.body.ok, custom.body.detail).toBe(true);
+    expect(custom.body.detail).toMatch(/custom-shot/);
+    expect(custom.body.detail).toMatch(/mocked/);
+    const failing = await next();
+    expect(failing.body.ok).toBe(false);
+    expect(failing.body.detail).toMatch(/deliberate failure/);
+    expect((await api('DELETE', `/api/recorder/sessions/${id}`)).status).toBe(200);
+  }, 240_000);
 });
 
+
+describe('end-to-end: linked step groups, new step types, keeping hand-written code', () => {
+  let linkedId: string;
+
+  it('runs a scenario that links a group and uses cookie, storage, wait and URL steps', async () => {
+    const group = await api('POST', `/api/projects/${projectId}/step-groups`, {
+      name: 'open account',
+      steps: [
+        { type: 'setCookie', name: 'demo_session', value: 'ok' },
+        { type: 'navigate', url: '/account' },
+        { type: 'waitForReady', waitFor: ['[data-testid="account-welcome"]'] },
+        { type: 'assertUrl', includes: '/account' },
+      ],
+    });
+    expect(group.status, JSON.stringify(group.body)).toBe(201);
+
+    const created = await api('POST', `/api/projects/${projectId}/scenarios`, {
+      name: 'Linked group', scriptPath: 'linked-group.mjs', viewports: ['desktop'], createTemplate: true,
+    });
+    linkedId = created.body.id;
+    const spec = {
+      name: 'Linked group', tags: [], viewports: ['desktop'],
+      steps: [
+        { type: 'useGroup', group: 'open account' },
+        { type: 'setStorage', storage: 'local', key: 'tour', value: 'done' },
+        { type: 'wait', ms: 100 },
+        { type: 'mask', selectors: ['.timestamp'] },
+        { type: 'capture', key: 'linked-account', fullPage: false, mask: [] },
+      ],
+    };
+    const saved = await api('PUT', `/api/scenarios/${linkedId}/steps`, { spec });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    const script = await api('GET', `/api/scenarios/${linkedId}/script`);
+    expect(script.body.mode).toBe('visual');
+    expect(script.body.content).toContain('// step 1.2: navigate');
+    expect(script.body.spec.steps[0]).toEqual({ type: 'useGroup', group: 'open account' });
+
+    const runId = await startRun({ scenarioIds: [linkedId] });
+    const run = await waitForRun(runId);
+    expect(run.items[0].status, run.items[0].error ?? '').toBe('done');
+    const caps = await capturesOf(runId);
+    expect(caps.map((c) => c.key)).toEqual(['linked-account']);
+  }, 240_000);
+
+  it('rewrites linked scenarios when the group is saved again, and refuses to delete a linked group', async () => {
+    const before = (await api('GET', `/api/scenarios/${linkedId}/revisions`)).body.length;
+    const updated = await api('POST', `/api/projects/${projectId}/step-groups`, {
+      name: 'open account',
+      steps: [
+        { type: 'setCookie', name: 'demo_session', value: 'ok' },
+        { type: 'navigate', url: '/account' },
+        { type: 'waitForReady', waitFor: ['[data-testid="account-welcome"]'] },
+        { type: 'assertUrl', includes: '/account' },
+        { type: 'wait', ms: 50 },
+      ],
+    });
+    expect(updated.status).toBe(201);
+    expect(updated.body.updated).toEqual(['Linked group']);
+    expect(updated.body.failed).toEqual([]);
+    const script = await api('GET', `/api/scenarios/${linkedId}/script`);
+    expect(script.body.mode).toBe('visual');
+    expect(script.body.content).toContain('// step 1.5: wait');
+    const revisions = (await api('GET', `/api/scenarios/${linkedId}/revisions`)).body;
+    expect(revisions.length).toBe(before + 1);
+    expect(revisions[0].comment).toBe('step group "open account" updated');
+
+    const del = await api('DELETE', `/api/projects/${projectId}/step-groups/${encodeURIComponent('open account')}`);
+    expect(del.status).toBe(400);
+    expect(JSON.stringify(del.body)).toMatch(/linked from Linked group/);
+    const nested = await api('POST', `/api/projects/${projectId}/step-groups`, { name: 'nested', steps: [{ type: 'useGroup', group: 'open account' }] });
+    expect(nested.status).toBe(400);
+  });
+
+  it('keeps a hand-written script in the builder as one custom JavaScript step that still runs', async () => {
+    const created = await api('POST', `/api/projects/${projectId}/scenarios`, {
+      name: 'Hand written', scriptPath: 'hand-written.mjs', viewports: ['desktop'], createTemplate: true,
+    });
+    const id = created.body.id;
+    const current = (await api('GET', `/api/scenarios/${id}/script`)).body.content as string;
+    const sdkImport = current.match(/^import .*$/m)![0];
+    const hand = [
+      sdkImport,
+      'export default defineScenario({',
+      "  name: 'Hand written',",
+      '  async run(ctx) {',
+      "    await ctx.page.goto(`${ctx.baseUrl}/login`, { waitUntil: 'domcontentloaded' });",
+      "    await ctx.actions.waitForReady({ waitFor: ['#email'] });",
+      "    await ctx.capture('hand-login');",
+      '  },',
+      '});',
+      '',
+    ].join('\n');
+    expect((await api('PUT', `/api/scenarios/${id}/script`, { content: hand })).body.mode).toBe('code');
+
+    const kept = await api('POST', `/api/scenarios/${id}/steps/from-code`, {});
+    expect(kept.status, JSON.stringify(kept.body)).toBe(200);
+    expect(kept.body.spec.steps).toHaveLength(1);
+    expect(kept.body.spec.steps[0].type).toBe('customJs');
+    const saved = await api('PUT', `/api/scenarios/${id}/steps`, { spec: kept.body.spec });
+    expect(saved.body.mode).toBe('visual');
+
+    const runId = await startRun({ scenarioIds: [id] });
+    const run = await waitForRun(runId);
+    expect(run.items[0].status, run.items[0].error ?? '').toBe('done');
+    expect((await capturesOf(runId)).map((c) => c.key)).toEqual(['hand-login']);
+
+    // A builder script is refused: there is nothing to convert.
+    expect((await api('POST', `/api/scenarios/${id}/steps/from-code`, {})).status).toBe(400);
+  }, 240_000);
+});

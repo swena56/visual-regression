@@ -2,7 +2,7 @@
 //        npm run retention -- --apply (delete it)
 // Only projects with retentionDays set are affected. Promoted-reference provenance is never deleted.
 import { openCli } from './cli-common.js';
-import { applyRetention, planRetention } from '../src/server/services/retention.js';
+import { applyRetention, planRetention } from '../services/retention.js';
 
 const apply = process.argv.includes('--apply');
 const cli = await openCli();

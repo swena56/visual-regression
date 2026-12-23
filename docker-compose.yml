@@ -26,14 +26,34 @@ services:
       DATABASE_URL: postgres://vr:${POSTGRES_PASSWORD}@postgres:5432/visual_regression
       # Encrypts stored sign-in passwords. Back it up separately from the database; losing it makes stored passwords unrecoverable.
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env (16+ characters)}
-      # Set to true when the app is served over HTTPS, so the sign-in cookie is sent only on HTTPS.
-      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      # Empty means automatic: on when TLS is configured below. Set true when HTTPS ends at a reverse proxy.
+      COOKIE_SECURE: ${COOKIE_SECURE:-}
+      # Serve HTTPS directly: PEM paths inside the container (for example under /data/tls).
+      TLS_CERT_FILE: ${TLS_CERT_FILE:-}
+      TLS_KEY_FILE: ${TLS_KEY_FILE:-}
+      # Seconds between checks for a renewed certificate (also reloaded on SIGHUP).
+      TLS_RELOAD_SECONDS: ${TLS_RELOAD_SECONDS:-60}
+      # Single sign-on (OIDC). Leave OIDC_ISSUER empty to use API tokens only. See README, Access control.
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_REDIRECT_URL: ${OIDC_REDIRECT_URL:-}
+      OIDC_ROLE_CLAIM: ${OIDC_ROLE_CLAIM:-groups}
+      OIDC_ROLE_MAP: ${OIDC_ROLE_MAP:-}
+      OIDC_NAME_CLAIM: ${OIDC_NAME_CLAIM:-email}
+      OIDC_SCOPES: ${OIDC_SCOPES:-openid email profile}
+      OIDC_SESSION_HOURS: ${OIDC_SESSION_HOURS:-8}
+      # Enables "Analyze with Claude" for UI clean-up prompts.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      # Most Claude analyses per rolling 24 hours across the server (results are cached per capture). 0 turns it off.
+      AI_DAILY_LIMIT: ${AI_DAILY_LIMIT:-50}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
       BROWSER_KEY: ${BROWSER_KEY:-chromium-debian-bookworm}
       DEFAULT_TIMEZONE: ${DEFAULT_TIMEZONE:-UTC}
     ports:
-      # Bound to localhost on the host. Put a reverse proxy with authentication in front to expose it.
-      - "127.0.0.1:${APP_PORT:-8080}:8080"
+      # Bound to localhost on the host by default. Set APP_BIND=0.0.0.0 to reach it from the network
+      # (turn on TLS first), or keep it local and put a reverse proxy with authentication in front.
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8765}:8765"
     volumes:
       - appdata:/data
     security_opt:

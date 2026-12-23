@@ -1,6 +1,6 @@
-// Example scenario for the demo storefront. Copy-free: the seed script writes this file into SCRIPTS_DIR
-// with __SDK__ replaced by the correct relative import path.
-import { defineScenario } from '__SDK__';
+// Example scenario for the demo storefront. The seed script copies this file into SCRIPTS_DIR.
+// The server installs the SDK package into SCRIPTS_DIR/node_modules at startup, so the import works anywhere.
+import { defineScenario } from '@visual-regression/sdk';
 
 export default defineScenario({
   name: 'Demo shop: browse and sign in',

@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
+import { createReadStream, createWriteStream } from 'node:fs';
 import { cp, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
 import path from 'node:path';
 import type { Db } from '../db/index.js';
 import { withTx } from '../db/index.js';
@@ -8,6 +11,7 @@ import { withTx } from '../db/index.js';
 export const BACKUP_TABLES = [
   'projects', 'scenarios', 'script_revisions', 'capture_definitions', 'artifacts', 'reference_heads',
   'runs', 'reference_revisions', 'run_items', 'captures', 'audit_events', 'api_tokens', 'schedules',
+  'ui_prompt_cache',
 ] as const;
 
 export interface Manifest {
@@ -18,25 +22,52 @@ export interface Manifest {
   tables: Record<string, { rows: number; sha256: string }>;
 }
 
-const sha = (buf: Buffer | string) => createHash('sha256').update(buf).digest('hex');
+
+const BATCH = 1000;
 
 /**
  * Logical backup: every table as JSON rows, plus the artifact objects and script files. Works with any
- * PostgreSQL the server can reach; no pg_dump needed. Run it while the server is up; it reads a consistent
- * snapshot per table, and the object files are copied after the rows, so a run finishing mid-backup can only
- * add files, never break references.
+ * PostgreSQL the server can reach; no pg_dump needed. Run it while the server is up: all tables are read from
+ * one snapshot, and the object files are copied after the rows, so a run finishing mid-backup can only add
+ * files, never break references. Rows are streamed through a cursor and written one per line (the file is
+ * still a JSON array), so memory use does not grow with the size of a table.
  */
 export async function backupTo(db: Db, dir: string, dirs: { objectsDir: string; scriptsDir: string }): Promise<Manifest> {
   await mkdir(path.join(dir, 'tables'), { recursive: true });
   const tables: Manifest['tables'] = {};
-  for (const table of BACKUP_TABLES) {
-    const r = await db.query(`SELECT row_to_json(t) AS j FROM ${table} t`);
-    const rows = r.rows.map((x) => x.j);
-    const body = JSON.stringify(rows);
-    await writeFile(path.join(dir, 'tables', `${table}.json`), body);
-    tables[table] = { rows: rows.length, sha256: sha(body) };
+  let migrations: string[] = [];
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    for (const table of BACKUP_TABLES) {
+      const out = createWriteStream(path.join(dir, 'tables', `${table}.json`));
+      const hash = createHash('sha256');
+      const write = async (chunk: string) => {
+        hash.update(chunk);
+        if (!out.write(chunk)) await once(out, 'drain');
+      };
+      let rows = 0;
+      await write('[\n');
+      await client.query(`DECLARE backup_rows NO SCROLL CURSOR FOR SELECT row_to_json(t)::text AS j FROM ${table} t`);
+      for (;;) {
+        const batch = await client.query<{ j: string }>(`FETCH ${BATCH} FROM backup_rows`);
+        for (const r of batch.rows) await write(`${rows++ ? ',\n' : ''}${r.j}`);
+        if (batch.rows.length < BATCH) break;
+      }
+      await client.query('CLOSE backup_rows');
+      await write('\n]\n');
+      out.end();
+      await once(out, 'finish');
+      tables[table] = { rows, sha256: hash.digest('hex') };
+    }
+    migrations = (await client.query<{ name: string }>('SELECT name FROM schema_migrations ORDER BY name')).rows.map((m) => m.name);
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
   }
-  const migrations = (await db.query<{ name: string }>('SELECT name FROM schema_migrations ORDER BY name')).rows.map((m) => m.name);
   if (await exists(dirs.objectsDir)) await cp(dirs.objectsDir, path.join(dir, 'objects'), { recursive: true });
   if (await exists(dirs.scriptsDir)) await cp(dirs.scriptsDir, path.join(dir, 'scripts'), { recursive: true });
   const manifest: Manifest = { format: 'vr-backup', version: 1, createdAt: new Date().toISOString(), migrations, tables };
@@ -46,28 +77,49 @@ export async function backupTo(db: Db, dir: string, dirs: { objectsDir: string; 
 
 /**
  * Restores a backup into an empty, migrated database and copies the files back. Refuses to run over existing
- * projects, a different schema version, or any table whose checksum does not match the manifest.
+ * projects, a backup from a newer server (migrations this server lacks), or any table whose checksum does not
+ * match the manifest. A backup from an older server is accepted when its migrations are a prefix of this
+ * server's: columns added since then take their defaults, and tables added since then start empty. This relies
+ * on migrations only adding to the schema, which is the rule for this project's migrations.
  */
 export async function restoreFrom(db: Db, dir: string, dirs: { objectsDir: string; scriptsDir: string }): Promise<Manifest> {
   const manifest = JSON.parse(await readFile(path.join(dir, 'manifest.json'), 'utf8')) as Manifest;
   if (manifest.format !== 'vr-backup' || manifest.version !== 1) throw new Error('not a version 1 backup');
   const current = (await db.query<{ name: string }>('SELECT name FROM schema_migrations ORDER BY name')).rows.map((m) => m.name);
-  if (JSON.stringify(current) !== JSON.stringify(manifest.migrations)) {
-    throw new Error(`schema mismatch: backup has ${manifest.migrations.join(', ')}; this server has ${current.join(', ')}`);
+  const isPrefix = manifest.migrations.length <= current.length && manifest.migrations.every((m, i) => current[i] === m);
+  if (!isPrefix) {
+    const unknown = manifest.migrations.filter((m) => !current.includes(m));
+    throw new Error(unknown.length
+      ? `backup is from a newer server (migrations ${unknown.join(', ')} are unknown here); upgrade this server first`
+      : `schema mismatch: backup has ${manifest.migrations.join(', ')}; this server has ${current.join(', ')}`);
   }
-  const bodies = new Map<string, string>();
-  for (const table of BACKUP_TABLES) {
-    const body = await readFile(path.join(dir, 'tables', `${table}.json`), 'utf8');
-    if (sha(body) !== manifest.tables[table]?.sha256) throw new Error(`checksum mismatch in ${table}`);
-    bodies.set(table, body);
+  // Check every file before touching the database. Tables created by a later migration are absent from older backups.
+  const present = BACKUP_TABLES.filter((table) => manifest.tables[table]);
+  for (const table of present) {
+    if (await fileSha(tableFile(dir, table)) !== manifest.tables[table].sha256) throw new Error(`checksum mismatch in ${table}`);
   }
   await withTx(db, async (tx) => {
     const existing = await tx.query('SELECT count(*)::int AS n FROM projects');
     if (existing.rows[0].n > 0) throw new Error('target database already contains projects; restore needs an empty database');
-    for (const table of BACKUP_TABLES) {
-      const rows = JSON.parse(bodies.get(table)!) as unknown[];
-      if (rows.length === 0) continue;
-      await tx.query(`INSERT INTO ${table} SELECT * FROM json_populate_recordset(NULL::${table}, $1::json)`, [JSON.stringify(rows)]);
+    for (const table of present) {
+      const known = new Set((await tx.query<{ column_name: string }>(
+        `SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1`, [table],
+      )).rows.map((c) => c.column_name));
+      const insert = async (rows: Record<string, unknown>[]) => {
+        if (rows.length === 0) return;
+        // Name the backup's columns, so columns added by newer migrations get their defaults instead of NULL.
+        const names = Object.keys(rows[0]);
+        const missing = names.filter((c) => !known.has(c));
+        if (missing.length) throw new Error(`backup column ${table}.${missing[0]} does not exist on this server`);
+        const cols = names.map((c) => `"${c.replace(/"/g, '""')}"`).join(', ');
+        await tx.query(`INSERT INTO ${table} (${cols}) SELECT ${cols} FROM json_populate_recordset(NULL::${table}, $1::json)`, [JSON.stringify(rows)]);
+      };
+      let batch: Record<string, unknown>[] = [];
+      for await (const row of readRows(tableFile(dir, table))) {
+        batch.push(row);
+        if (batch.length >= BATCH) { await insert(batch); batch = []; }
+      }
+      await insert(batch);
     }
     // Keep the audit id sequence ahead of restored rows.
     await tx.query(`SELECT setval(pg_get_serial_sequence('audit_events', 'id'), COALESCE(max(id), 1), max(id) IS NOT NULL) FROM audit_events`);
@@ -75,6 +127,37 @@ export async function restoreFrom(db: Db, dir: string, dirs: { objectsDir: strin
   if (await exists(path.join(dir, 'objects'))) await copyMissing(path.join(dir, 'objects'), dirs.objectsDir);
   if (await exists(path.join(dir, 'scripts'))) await copyMissing(path.join(dir, 'scripts'), dirs.scriptsDir);
   return manifest;
+}
+
+const tableFile = (dir: string, table: string) => path.join(dir, 'tables', `${table}.json`);
+
+async function fileSha(file: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
+  return hash.digest('hex');
+}
+
+/**
+ * Reads a table file row by row. Files written by this version hold one row per line inside `[` and `]`;
+ * older backups hold the whole array on one line and are parsed in one piece.
+ */
+async function* readRows(file: string): AsyncGenerator<Record<string, unknown>> {
+  const lines = createInterface({ input: createReadStream(file, 'utf8'), crlfDelay: Infinity });
+  let first = true;
+  for await (const raw of lines) {
+    if (first) {
+      first = false;
+      if (raw.trim() !== '[') {
+        lines.close();
+        yield* JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>[];
+        return;
+      }
+      continue;
+    }
+    const line = raw.trim().replace(/,$/, '');
+    if (!line || line === ']') continue;
+    yield JSON.parse(line) as Record<string, unknown>;
+  }
 }
 
 async function exists(p: string): Promise<boolean> {

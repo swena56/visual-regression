@@ -86,7 +86,7 @@ try {
   console.log(`run ${started.id} ${run.status}: ${captures.length} capture(s)`);
   for (const [status, n] of Object.entries(counts).sort()) console.log(`  ${status.padEnd(18)} ${n}`);
   for (const i of itemFailures) console.log(`  ${i.status}: ${i.scenario_name ?? i.scenario_id} [${i.viewport}] ${i.error ?? ''}`);
-  console.log(`details: ${url}/#/runs/${started.id}`);
+  console.log(`details: ${url}/#/runs?id=${started.id}`);
 
   const problems = captures.filter((c) => NEEDS_ATTENTION.has(c.status)).length + itemFailures.length;
   process.exit(problems > 0 ? 1 : 0);

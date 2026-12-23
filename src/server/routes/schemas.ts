@@ -6,14 +6,23 @@ export const ViewportSchema = z.object({
   height: z.number().int().min(160).max(4320),
 });
 
-/** Reusable sign-in profile. The password is stored only as ciphertext (see security/secrets.ts). */
+/**
+ * Reusable sign-in profile.
+ * - `form` (default): fills a login form. `passwordCipher` holds the encrypted password.
+ * - `cookies`: restores a signed-in session from a pasted cURL command. `passwordCipher` holds the
+ *   encrypted cookie list; only the cookie names and the URL are stored in the clear.
+ */
 export const AuthProfileSchema = z.object({
-  loginUrl: z.string().min(1).max(2000),
-  usernameSelector: z.string().min(1).max(500),
-  passwordSelector: z.string().min(1).max(500),
+  kind: z.enum(['form', 'cookies']).default('form'),
+  loginUrl: z.string().min(1).max(2000).default('/login'),
+  usernameSelector: z.string().max(500).default(''),
+  passwordSelector: z.string().max(500).default(''),
   submitSelector: z.string().min(1).max(500).optional(),
   successSelector: z.string().min(1).max(500).optional(),
-  username: z.string().min(1).max(200),
+  username: z.string().max(200).default(''),
+  /** cookies kind: the URL the cURL command requested; cookies are set for its host. */
+  cookieUrl: z.string().max(4000).optional(),
+  cookieNames: z.array(z.string().max(500)).max(300).optional(),
   passwordCipher: z.string().min(1),
 });
 export type AuthProfile = z.infer<typeof AuthProfileSchema>;

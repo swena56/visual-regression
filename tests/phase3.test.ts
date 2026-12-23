@@ -12,7 +12,7 @@ import { generateToken, hashToken } from '../src/server/security/auth.js';
 import { runDueSchedules } from '../src/server/services/schedules.js';
 import { planRetention, applyRetention } from '../src/server/services/retention.js';
 import { backupTo, restoreFrom } from '../src/server/services/backup.js';
-import { artifact, headAt } from './helpers/fixtures.js';
+import { artifact, headAt, seedRun, capture as insertCapture } from './helpers/fixtures.js';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { encryptSecret } from '../src/server/security/secrets.js';
@@ -130,6 +130,43 @@ describe('access control', () => {
     expect(projectId).toBeTruthy();
   });
 
+  it('expires tokens: they stop working, the cookie never outlives them, and expiry never reopens the server', async () => {
+    const r = await app.inject({ method: 'POST', url: '/api/tokens', headers: bearer(ADMIN), payload: { name: 'ci-short', role: 'viewer', expiresInDays: 7 } });
+    expect(r.statusCode, r.body).toBe(201);
+    const short = json(r);
+    const days = (new Date(short.expires_at).getTime() - Date.now()) / 86_400_000;
+    expect(days).toBeGreaterThan(6.9);
+    expect(days).toBeLessThanOrEqual(7);
+    expect((await app.inject({ method: 'GET', url: '/api/projects', headers: bearer(short.token) })).statusCode).toBe(200);
+
+    // A session cookie for a token that expires in an hour lasts at most an hour.
+    await db().query("UPDATE api_tokens SET expires_at = now() + interval '1 hour' WHERE id = $1", [short.id]);
+    const login = await app.inject({ method: 'POST', url: '/api/session', payload: { token: short.token } });
+    const maxAge = Number(/Max-Age=(\d+)/.exec(String(login.headers['set-cookie']))![1]);
+    expect(maxAge).toBeGreaterThan(3500);
+    expect(maxAge).toBeLessThanOrEqual(3600);
+
+    await db().query("UPDATE api_tokens SET expires_at = now() - interval '1 minute' WHERE id = $1", [short.id]);
+    expect((await app.inject({ method: 'GET', url: '/api/projects', headers: bearer(short.token) })).statusCode).toBe(401);
+    const relogin = await app.inject({ method: 'POST', url: '/api/session', payload: { token: short.token } });
+    expect(relogin.statusCode).toBe(401);
+    expect(relogin.body).toMatch(/expired/);
+    const listed = json(await app.inject({ method: 'GET', url: '/api/tokens', headers: bearer(ADMIN) }))
+      .find((t: { id: string }) => t.id === short.id);
+    expect(listed.expired).toBe(true);
+
+    // Every token expired: access control stays on.
+    await db().query("UPDATE api_tokens SET expires_at = now() - interval '1 minute' WHERE expires_at IS NULL");
+    try {
+      expect((await app.inject({ method: 'GET', url: '/api/projects' })).statusCode).toBe(401);
+      expect(json(await app.inject({ method: 'GET', url: '/api/session' })).authRequired).toBe(true);
+    } finally {
+      await db().query("UPDATE api_tokens SET expires_at = NULL WHERE id <> $1", [short.id]);
+    }
+    const bad = await app.inject({ method: 'POST', url: '/api/tokens', headers: bearer(ADMIN), payload: { name: 'too-long', role: 'viewer', expiresInDays: 0 } });
+    expect(bad.statusCode).toBe(400);
+  });
+
 });
 
 describe('schedules', () => {
@@ -171,6 +208,59 @@ describe('schedules', () => {
     const next = await db().query('SELECT next_run_at > now() AS future FROM schedules WHERE id = $1', [sched.id]);
     expect(next.rows[0].future).toBe(true);
     expect(await runDueSchedules(db(), 'test-browser')).toBe(0);
+  });
+
+  it('creates cron schedules in a time zone, fires them, and switches between cron and interval', async () => {
+    const projectId = (await db().query("SELECT id FROM projects WHERE name = 'Access Demo'")).rows[0].id;
+    const bad = await inj({ method: 'POST', url: `/api/projects/${projectId}/schedules`, headers: bearer(ADMIN), payload: { environment: 'staging', cron: '0 6 * *', timezone: 'UTC' } });
+    expect(bad.statusCode).toBe(400);
+    expect(json(bad).message).toMatch(/5 fields/);
+    const badZone = await inj({ method: 'POST', url: `/api/projects/${projectId}/schedules`, headers: bearer(ADMIN), payload: { environment: 'staging', cron: '0 6 * * *', timezone: 'Mars/Olympus' } });
+    expect(json(badZone).message).toMatch(/unknown time zone/);
+    const both = await inj({ method: 'POST', url: `/api/projects/${projectId}/schedules`, headers: bearer(ADMIN), payload: { environment: 'staging', cron: '0 6 * * *', intervalMinutes: 60 } });
+    expect(both.statusCode).toBe(400);
+    const tooOften = await inj({ method: 'POST', url: `/api/projects/${projectId}/schedules`, headers: bearer(ADMIN), payload: { environment: 'staging', cron: '* * * * *' } });
+    expect(json(tooOften).message).toMatch(/more often than every 5 minutes/);
+
+    const created = await inj({ method: 'POST', url: `/api/projects/${projectId}/schedules`, headers: bearer(ADMIN), payload: { environment: 'staging', cron: '30  6 * * 1-5', timezone: 'Europe/Berlin' } });
+    expect(created.statusCode, created.body).toBe(201);
+    const s = json(created);
+    expect(s).toMatchObject({ cron: '30 6 * * 1-5', timezone: 'Europe/Berlin', interval_minutes: null });
+    // The first run waits for a matching time: 06:30 Berlin time on a weekday.
+    const local = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit', weekday: 'short', hourCycle: 'h23' }).format(new Date(s.next_run_at));
+    expect(local).toMatch(/^(Mon|Tue|Wed|Thu|Fri) 06:30$/);
+
+    await db().query("UPDATE schedules SET next_run_at = now() - interval '1 minute' WHERE id = $1", [s.id]);
+    const before = (await db().query('SELECT count(*)::int AS n FROM runs WHERE project_id = $1', [projectId])).rows[0].n;
+    await runDueSchedules(db(), 'test-browser');
+    const after = await db().query('SELECT next_run_at, last_run_id FROM schedules WHERE id = $1', [s.id]);
+    expect(after.rows[0].last_run_id).not.toBeNull();
+    expect((await db().query('SELECT count(*)::int AS n FROM runs WHERE project_id = $1', [projectId])).rows[0].n).toBe(before + 1);
+    expect(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(after.rows[0].next_run_at)).toBe('06:30');
+
+    const toInterval = json(await inj({ method: 'PATCH', url: `/api/schedules/${s.id}`, headers: bearer(ADMIN), payload: { intervalMinutes: 120 } }));
+    expect(toInterval).toMatchObject({ cron: null, interval_minutes: 120 });
+    const toCron = json(await inj({ method: 'PATCH', url: `/api/schedules/${s.id}`, headers: bearer(ADMIN), payload: { cron: '0 0 1 * *', timezone: 'UTC' } }));
+    expect(toCron).toMatchObject({ cron: '0 0 1 * *', interval_minutes: null, timezone: 'UTC' });
+    expect(new Date(toCron.next_run_at).getUTCDate()).toBe(1);
+    await inj({ method: 'DELETE', url: `/api/schedules/${s.id}`, headers: bearer(ADMIN) });
+  });
+
+  it('records why a scheduled start failed, and clears it after a successful start', async () => {
+    const projectId = (await db().query("SELECT id FROM projects WHERE name = 'Access Demo'")).rows[0].id;
+    const s = (await db().query(
+      `INSERT INTO schedules (project_id, environment, interval_minutes, next_run_at, created_by)
+       VALUES ($1, 'removed-env', 60, now() - interval '1 minute', 'test') RETURNING id`, [projectId])).rows[0];
+    await runDueSchedules(db(), 'test-browser');
+    const failed = json(await inj({ method: 'GET', url: '/api/dashboard' })).projects
+      .flatMap((p: { schedules: { id: string }[] }) => p.schedules).find((x: { id: string }) => x.id === s.id);
+    expect(failed.last_error).toMatch(/environment "removed-env" no longer exists/);
+    expect(failed.last_attempt_at).toBeTruthy();
+
+    await db().query("UPDATE schedules SET environment = 'staging', next_run_at = now() - interval '1 minute' WHERE id = $1", [s.id]);
+    await runDueSchedules(db(), 'test-browser');
+    expect((await db().query('SELECT last_error FROM schedules WHERE id = $1', [s.id])).rows[0].last_error).toBeNull();
+    await db().query('DELETE FROM schedules WHERE id = $1', [s.id]);
   });
 
   it('rejects schedules for environments the project does not have', async () => {
@@ -253,6 +343,8 @@ describe('retention', () => {
     expect(planned).not.toContain(promotedRun);
     expect(planned).not.toContain(freshRun);
     expect(plan.artifacts.map((a) => a.sha256)).toContain(orphan.sha256);
+    const preview = json(await inj({ method: 'POST', url: '/api/retention/preview', payload: {} }));
+    expect(preview.projects).toEqual([expect.objectContaining({ project: 'Access Demo', runs: plan.runs.length })]);
 
     await applyRetention(db(), store, 'test');
     const remaining = (await db().query('SELECT id FROM runs WHERE id = ANY($1)', [[oldRun, promotedRun, freshRun]])).rows.map((r) => r.id);
@@ -297,6 +389,40 @@ describe('backup and restore', () => {
       await fresh.stop();
     }
   }, 240_000);
+
+  it('restores a backup from an older server (newer columns get defaults) and refuses one from a newer server', async () => {
+    const { createHash } = await import('node:crypto');
+    const backupDir = path.join(dataDir, 'backup-old');
+    const m = await backupTo(db(), backupDir, { objectsDir: path.join(dataDir, 'objects'), scriptsDir });
+    expect(m.tables.schedules.rows).toBeGreaterThan(0);
+    // Turn it into a backup from before migrations 005-007: no ui_prompt_cache table, no cron/timezone or expires_at.
+    const rewrite = async (table: string, drop: string[]) => {
+      const file = path.join(backupDir, 'tables', `${table}.json`);
+      const rows = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>[];
+      const body = JSON.stringify(rows.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !drop.includes(k)))));
+      await writeFile(file, body);
+      m.tables[table].sha256 = createHash('sha256').update(body).digest('hex');
+    };
+    await rewrite('schedules', ['cron', 'timezone']);
+    await rewrite('api_tokens', ['expires_at']);
+    delete (m.tables as Record<string, unknown>).ui_prompt_cache;
+    const older = m.migrations.filter((n) => n < '005');
+    const fresh = await startTestDatabase();
+    try {
+      const dirs = { objectsDir: path.join(dataDir, 'old-objects'), scriptsDir: path.join(dataDir, 'old-scripts') };
+      await writeFile(path.join(backupDir, 'manifest.json'), JSON.stringify({ ...m, migrations: [...m.migrations, '999_future.sql'] }));
+      await expect(restoreFrom(fresh.db, backupDir, dirs)).rejects.toThrow(/newer server.*999_future/);
+
+      await writeFile(path.join(backupDir, 'manifest.json'), JSON.stringify({ ...m, migrations: older }));
+      await restoreFrom(fresh.db, backupDir, dirs);
+      const a = await db().query('SELECT count(*)::int AS n FROM schedules');
+      const b = await fresh.db.query("SELECT count(*)::int AS n, bool_and(timezone = 'UTC' AND cron IS NULL) AS defaults FROM schedules");
+      expect(b.rows[0]).toEqual({ n: a.rows[0].n, defaults: true });
+      expect((await fresh.db.query('SELECT count(*)::int AS n FROM api_tokens WHERE expires_at IS NOT NULL')).rows[0].n).toBe(0);
+    } finally {
+      await fresh.stop();
+    }
+  }, 240_000);
 });
 
 describe('export and import', () => {
@@ -305,6 +431,11 @@ describe('export and import', () => {
     await db().query(
       `UPDATE projects SET settings = jsonb_set(settings, '{authProfiles}', $2::jsonb) WHERE id = $1`,
       [projectId, JSON.stringify({ demo: { loginUrl: '/login', usernameSelector: '#e', passwordSelector: '#p', username: 'u', passwordCipher: encryptSecret('pw-to-keep-private') } })]);
+
+    await db().query(`UPDATE projects SET settings = jsonb_set(settings, '{env}', $2::jsonb) WHERE id = $1`,
+      [projectId, JSON.stringify({ API_KEY: 'env-secret-value', REGION: 'eu' })]);
+    const withEnv = json(await inj({ method: 'GET', url: `/api/projects/${projectId}/export?includeEnv=true` }));
+    expect(withEnv.project.settings.env).toEqual({ API_KEY: 'env-secret-value', REGION: 'eu' });
 
     const image = Buffer.from('reference-image-bytes-for-export');
     const put = await store.put(image);
@@ -318,6 +449,8 @@ describe('export and import', () => {
     expect(exp.headers['content-disposition']).toMatch(/attachment/);
     const bundle = json(exp);
     expect(exp.body).not.toContain('pw-to-keep-private');
+    expect(exp.body).not.toContain('env-secret-value');
+    expect(bundle.project.settings.env).toEqual({ API_KEY: '', REGION: '' });
     expect(bundle.project.settings.authProfiles).toEqual({});
     expect(bundle.scenarios[0].references[0].sha256).toBe(put.sha256);
 
@@ -398,5 +531,166 @@ describe('CI runner (scripts/vr-ci.mjs)', () => {
     const r = await runCi([], { VR_TOKEN: ADMIN });
     expect(r.code).toBe(2);
     expect(r.out).toMatch(/usage/);
+  });
+});
+
+describe('HTTPS', () => {
+  it('serves the API over TLS with a certificate from npm run cert, and marks the cookie Secure', async () => {
+    const tlsData = await mkdtemp(path.join(os.tmpdir(), 'vr-tls-'));
+    const gen = await new Promise<number>((resolve) => {
+      execFile(process.execPath, ['scripts/cert.mjs'], { env: { ...process.env, DATA_DIR: tlsData } }, (err) => resolve(err ? 1 : 0));
+    });
+    if (gen !== 0) return; // openssl unavailable on this machine; nothing to check
+    const [cert, key] = await Promise.all([readFile(path.join(tlsData, 'tls', 'cert.pem')), readFile(path.join(tlsData, 'tls', 'key.pem'))]);
+    const secure = await buildApp(
+      { db: db(), store, config: { ...cfg, cookieSecure: true }, recorder: new RecorderManager(1) },
+      { https: { cert, key } },
+    );
+    try {
+      await secure.listen({ host: '127.0.0.1', port: 0 });
+      const port = (secure.server.address() as { port: number }).port;
+      const https = await import('node:https');
+      const res = await new Promise<{ status: number; hsts: string | undefined; body: string }>((resolve, reject) => {
+        https.get({ host: '127.0.0.1', port, path: '/api/health', ca: cert, servername: 'localhost' }, (r) => {
+          let body = '';
+          r.on('data', (c) => (body += c));
+          r.on('end', () => resolve({ status: r.statusCode ?? 0, hsts: r.headers['strict-transport-security'] as string | undefined, body }));
+        }).on('error', reject);
+      });
+      expect(res.status).toBe(200);
+      expect(JSON.parse(res.body).ok).toBe(true);
+      expect(res.hsts).toMatch(/max-age=/);
+      const signOut = await secure.inject({ method: 'DELETE', url: '/api/session', headers: ADMIN ? bearer(ADMIN) : {} });
+      expect(String(signOut.headers['set-cookie'])).toMatch(/; Secure/);
+    } finally {
+      await secure.close();
+    }
+  }, 60_000);
+
+  it('picks up a renewed certificate without a restart and ignores a broken one', async () => {
+    const tlsData = await mkdtemp(path.join(os.tmpdir(), 'vr-tls-'));
+    const gen = (force: boolean) => new Promise<number>((resolve) => {
+      execFile(process.execPath, ['scripts/cert.mjs', ...(force ? ['--force'] : [])], { env: { ...process.env, DATA_DIR: tlsData } }, (err) => resolve(err ? 1 : 0));
+    });
+    if (await gen(false) !== 0) return; // openssl unavailable on this machine
+    const certFile = path.join(tlsData, 'tls', 'cert.pem');
+    const keyFile = path.join(tlsData, 'tls', 'key.pem');
+    const [cert, key] = await Promise.all([readFile(certFile), readFile(keyFile)]);
+    const secure = await buildApp({ db: db(), store, config: cfg, recorder: new RecorderManager(1) }, { https: { cert, key } });
+    const { watchCertificates } = await import('../src/server/security/tlsReload.js');
+    const logs: string[] = [];
+    const watcher = watchCertificates(secure.server as never, { certFile, keyFile }, { intervalMs: 3_600_000, log: (m) => logs.push(m) });
+    const tls = await import('node:tls');
+    const served = (port: number) => new Promise<string>((resolve, reject) => {
+      const s = tls.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, servername: 'localhost' }, () => {
+        resolve(s.getPeerCertificate().fingerprint256);
+        s.end();
+      }).on('error', reject);
+    });
+    try {
+      await secure.listen({ host: '127.0.0.1', port: 0 });
+      const port = (secure.server.address() as { port: number }).port;
+      const first = await served(port);
+
+      expect(await gen(true)).toBe(0);
+      expect(await watcher.reload()).toBe(true);
+      const second = await served(port);
+      expect(second).not.toBe(first);
+
+      // A key that does not parse is refused; the server keeps the certificate it has.
+      await writeFile(keyFile, 'not a key');
+      expect(await watcher.reload()).toBe(false);
+      expect(logs.at(-1)).toMatch(/keeping the current one/);
+      expect(await served(port)).toBe(second);
+    } finally {
+      watcher.stop();
+      await secure.close();
+    }
+  }, 60_000);
+});
+
+describe('UI clean-up prompt routes', () => {
+  it('reports whether Claude analysis is available and 404s for an unknown capture', async () => {
+    const status = await inj({ method: 'GET', url: '/api/ai' });
+    expect(status.statusCode).toBe(200);
+    expect(typeof json(status).available).toBe('boolean');
+    const missing = await inj({ method: 'POST', url: '/api/captures/00000000-0000-4000-8000-000000000000/ui-prompt', payload: { mode: 'template' } });
+    expect(missing.statusCode).toBe(404);
+    const bad = await inj({ method: 'POST', url: '/api/captures/00000000-0000-4000-8000-000000000000/ui-prompt', payload: { mode: 'nope' } });
+    expect(bad.statusCode).toBe(400);
+  });
+
+  it('caches Claude results per capture, enforces the daily cap, and keeps viewers to the quick prompt', async () => {
+    const sharp = (await import('sharp')).default;
+    const png = await sharp({ create: { width: 64, height: 48, channels: 3, background: '#abcdef' } }).png().toBuffer();
+    const put = await store.put(png);
+    await db().query('INSERT INTO artifacts (sha256, size_bytes) VALUES ($1, $2) ON CONFLICT DO NOTHING', [put.sha256, put.sizeBytes]);
+    const seed = await seedRun(db(), { checkpoints: ['a', 'b', 'c'] });
+    const ids: string[] = [];
+    for (const key of ['a', 'b', 'c']) {
+      ids.push(await insertCapture(db(), { runId: seed.runId, itemId: seed.itemId, defId: seed.defs[key], status: 'missing_reference', currentSha: put.sha256 }));
+    }
+    let calls = 0;
+    const aiClient = { beta: { messages: { create: async () => {
+      calls++;
+      return { model: 'claude-opus-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: `fix ${calls}` }] };
+    } } } } as any;
+    // The cap counts the whole server's analyses in the last 24 hours, including earlier tests'.
+    const used = (await db().query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM audit_events WHERE action = 'capture.ui_prompt' AND created_at > now() - interval '24 hours'`)).rows[0].n;
+    const aiApp = await buildApp({ db: db(), store, config: { ...cfg, aiDailyLimit: used + 2 }, recorder: new RecorderManager(1), aiClient });
+    try {
+      const call = (id: string, body: unknown, headers: Record<string, string> = ADMIN ? bearer(ADMIN) : {}) =>
+        aiApp.inject({ method: 'POST', url: `/api/captures/${id}/ui-prompt`, payload: body, headers });
+
+      const first = json(await call(ids[0], { mode: 'ai' }));
+      expect(first).toMatchObject({ mode: 'ai', prompt: 'fix 1' });
+      expect(first.cachedAt).toBeUndefined();
+      const again = json(await call(ids[0], { mode: 'ai' }));
+      expect(again).toMatchObject({ mode: 'ai', prompt: 'fix 1' });
+      expect(again.cachedAt).toBeTruthy();
+      expect(calls).toBe(1);
+
+      expect(json(await call(ids[1], { mode: 'ai' }))).toMatchObject({ mode: 'ai', prompt: 'fix 2' });
+      const capped = json(await call(ids[2], { mode: 'ai' }));
+      expect(capped.mode).toBe('template');
+      expect(capped.fallbackReason).toMatch(/daily limit/);
+      expect(calls).toBe(2);
+      // A saved result is still served at the cap.
+      expect(json(await call(ids[0], { mode: 'ai' })).prompt).toBe('fix 1');
+
+      const status = json(await aiApp.inject({ method: 'GET', url: '/api/ai', headers: ADMIN ? bearer(ADMIN) : {} }));
+      expect(status).toMatchObject({ available: true, dailyLimit: used + 2, usedToday: used + 2, allowed: true });
+
+      if (ADMIN) {
+        const viewer = await insertToken('ui-prompt-viewer', 'viewer');
+        expect((await call(ids[2], { mode: 'template' }, bearer(viewer))).statusCode).toBe(200);
+        expect((await call(ids[2], { mode: 'ai' }, bearer(viewer))).statusCode).toBe(403);
+      }
+    } finally {
+      await aiApp.close();
+    }
+  });
+});
+
+describe('image size backfill', () => {
+  it('records width and height for older captures from the PNG header', async () => {
+    const { backfillCaptureDimensions } = await import('../src/server/services/dimensions.js');
+    const sharp = (await import('sharp')).default;
+    const png = await sharp({ create: { width: 33, height: 17, channels: 3, background: '#123456' } }).png().toBuffer();
+    const put = await store.put(png);
+    await db().query('INSERT INTO artifacts (sha256, size_bytes) VALUES ($1, $2) ON CONFLICT DO NOTHING', [put.sha256, put.sizeBytes]);
+    const seed = await seedRun(db(), { checkpoints: ['sized', 'lost'] });
+    const sized = await insertCapture(db(), { runId: seed.runId, itemId: seed.itemId, defId: seed.defs.sized, status: 'missing_reference', currentSha: put.sha256 });
+    // An image whose file is gone is skipped, not retried forever.
+    const lostSha = await artifact(db(), 'lost-image');
+    const lost = await insertCapture(db(), { runId: seed.runId, itemId: seed.itemId, defId: seed.defs.lost, status: 'missing_reference', currentSha: lostSha });
+
+    expect(await backfillCaptureDimensions(db(), store)).toBeGreaterThanOrEqual(1);
+    const rows = (await db().query<{ id: string; width: number | null; height: number | null }>(
+      'SELECT id, width, height FROM captures WHERE id = ANY($1)', [[sized, lost]])).rows;
+    expect(rows.find((r) => r.id === sized)).toMatchObject({ width: 33, height: 17 });
+    expect(rows.find((r) => r.id === lost)).toMatchObject({ width: null, height: null });
+    expect(await backfillCaptureDimensions(db(), store)).toBe(0);
   });
 });

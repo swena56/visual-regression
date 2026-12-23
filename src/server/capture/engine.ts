@@ -87,11 +87,14 @@ function determinismScript(seed: number | undefined, frozenTime: string | undefi
   return seedPart + timePart;
 }
 
+/** Device pixel ratio every capture is taken at. Recorded with each capture so reviewers see the real value. */
+export const DEVICE_SCALE_FACTOR = 1;
+
 export async function configurePage(page: Page, setup: PageSetup): Promise<void> {
   await page.setViewport({
     width: setup.viewport.width,
     height: setup.viewport.height,
-    deviceScaleFactor: 1,
+    deviceScaleFactor: DEVICE_SCALE_FACTOR,
   });
   await page.emulateTimezone(setup.timezone);
   await page.setExtraHTTPHeaders({ 'Accept-Language': setup.locale });
@@ -154,26 +157,35 @@ export async function applyStabilizingStyles(page: Page): Promise<void> {
   });
 }
 
-/** Paints configured masks as solid boxes in document coordinates. */
-export async function applyMasks(page: Page, selectors: string[]): Promise<number> {
-  if (!selectors.length) return 0;
+/** A painted mask in page (document) coordinates, kept with the capture so reviewers can see what was excluded. */
+export interface MaskRect { selector: string; x: number; y: number; width: number; height: number }
+
+/** Paints configured masks as solid boxes and returns the rectangles that were painted. */
+export async function paintMasks(page: Page, selectors: string[]): Promise<MaskRect[]> {
+  if (!selectors.length) return [];
   return page.evaluate((sels, color) => {
     document.querySelectorAll('.vr-mask').forEach((n) => n.remove());
-    let count = 0;
+    const out: { selector: string; x: number; y: number; width: number; height: number }[] = [];
     for (const sel of sels) {
       for (const el of Array.from(document.querySelectorAll(sel))) {
         const r = (el as HTMLElement).getBoundingClientRect();
         if (r.width === 0 || r.height === 0) continue;
         const box = document.createElement('div');
         box.className = 'vr-mask';
+        const x = r.left + window.scrollX, y = r.top + window.scrollY;
         box.style.cssText = `position:absolute;z-index:2147483647;pointer-events:none;background:${color};`
-          + `left:${r.left + window.scrollX}px;top:${r.top + window.scrollY}px;width:${r.width}px;height:${r.height}px;`;
+          + `left:${x}px;top:${y}px;width:${r.width}px;height:${r.height}px;`;
         document.body.appendChild(box);
-        count++;
+        out.push({ selector: sel, x: Math.round(x), y: Math.round(y), width: Math.round(r.width), height: Math.round(r.height) });
       }
     }
-    return count;
+    return out;
   }, selectors, MASK_COLOR);
+}
+
+/** Paints masks and returns how many boxes were painted (the value user scripts see). */
+export async function applyMasks(page: Page, selectors: string[]): Promise<number> {
+  return (await paintMasks(page, selectors)).length;
 }
 
 export async function takeScreenshot(page: Page, opts: CaptureOptions): Promise<Buffer> {

@@ -33,9 +33,11 @@ export function hashToken(token: string): string {
  */
 export function requirementFor(method: string, url: string): Requirement {
   const p = url.split('?')[0];
-  if (p === '/api/health' || p === '/api/session') return 'public';
+  if (p === '/api/health' || p === '/api/session' || p === '/api/auth/oidc/login' || p === '/api/auth/oidc/callback') return 'public';
   if (p.startsWith('/api/tokens') || p.startsWith('/api/retention')) return 'admin';
   if (method === 'GET' || method === 'HEAD') return 'viewer';
+  // Anyone who can read a capture can build the quick prompt; the route itself limits Claude analysis by role.
+  if (/^\/api\/captures\/[^/]+\/ui-prompt$/.test(p)) return 'viewer';
   if (p === '/api/captures/review' || p.startsWith('/api/promotions') || /^\/api\/references\/[^/]+\/rollback$/.test(p)) {
     return 'reviewer';
   }
@@ -52,7 +54,12 @@ export interface Principal {
   role: Role;
   /** True when no tokens exist yet: the server is in open local mode. */
   open: boolean;
+  /** When the token stops working, if it expires. */
+  expiresAt?: Date | null;
 }
+
+/** SQL condition for a token that can sign in: not revoked and not expired. */
+export const TOKEN_USABLE = '(revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()))';
 
 export function readCookie(headers: IncomingHttpHeaders, name: string): string | undefined {
   const raw = headers.cookie;
@@ -65,18 +72,35 @@ export function readCookie(headers: IncomingHttpHeaders, name: string): string |
 }
 
 export async function tokenPrincipal(db: Db, token: string): Promise<Principal | null> {
-  const r = await db.query<{ name: string; role: Role }>(
-    'SELECT name, role FROM api_tokens WHERE token_hash = $1 AND revoked_at IS NULL',
+  const r = await db.query<{ name: string; role: Role; expires_at: Date | null }>(
+    `SELECT name, role, expires_at FROM api_tokens WHERE token_hash = $1 AND ${TOKEN_USABLE}`,
     [hashToken(token)],
   );
   if (!r.rows[0]) return null;
   void db.query('UPDATE api_tokens SET last_used_at = now() WHERE token_hash = $1', [hashToken(token)]).catch(() => undefined);
-  return { actor: r.rows[0].name, role: r.rows[0].role, open: false };
+  return { actor: r.rows[0].name, role: r.rows[0].role, open: false, expiresAt: r.rows[0].expires_at };
 }
 
-/** Resolves who is calling. Returns null when a token is required but missing or invalid. */
-export async function resolvePrincipal(db: Db, headers: IncomingHttpHeaders): Promise<Principal | null> {
-  const any = await db.query('SELECT 1 FROM api_tokens WHERE revoked_at IS NULL LIMIT 1');
+/** Prefix of session secrets created by single sign-on (API tokens start with vrt_). */
+export const SSO_SESSION_PREFIX = 'vrs_';
+
+export function generateSessionSecret(): string {
+  return `${SSO_SESSION_PREFIX}${randomBytes(32).toString('base64url')}`;
+}
+
+async function ssoPrincipal(db: Db, secret: string): Promise<Principal | null> {
+  const r = await db.query<{ actor: string; role: Role; expires_at: Date }>(
+    'SELECT actor, role, expires_at FROM user_sessions WHERE token_hash = $1 AND expires_at > now()', [hashToken(secret)]);
+  return r.rows[0] ? { actor: r.rows[0].actor, role: r.rows[0].role, open: false, expiresAt: r.rows[0].expires_at } : null;
+}
+
+/**
+ * Resolves who is calling. Returns null when sign-in is required but the caller has no valid token or session.
+ * `ssoEnabled` turns access control on even before any API token exists.
+ */
+export async function resolvePrincipal(db: Db, headers: IncomingHttpHeaders, opts: { ssoEnabled?: boolean } = {}): Promise<Principal | null> {
+  // Expired tokens still count: letting every token lapse must not open the server to anyone.
+  const any = opts.ssoEnabled ? { rowCount: 1 } : await db.query('SELECT 1 FROM api_tokens WHERE revoked_at IS NULL LIMIT 1');
   if (any.rowCount === 0) {
     const name = typeof headers['x-reviewer'] === 'string' && headers['x-reviewer'].trim() ? headers['x-reviewer'].trim().slice(0, 80) : 'local-reviewer';
     return { actor: name, role: 'admin', open: true };
@@ -85,5 +109,6 @@ export async function resolvePrincipal(db: Db, headers: IncomingHttpHeaders): Pr
   const bearer = typeof auth === 'string' && auth.startsWith('Bearer ') ? auth.slice(7).trim() : undefined;
   const token = bearer || readCookie(headers, SESSION_COOKIE);
   if (!token) return null;
+  if (token.startsWith(SSO_SESSION_PREFIX)) return ssoPrincipal(db, token);
   return tokenPrincipal(db, token);
 }

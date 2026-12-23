@@ -2,8 +2,10 @@
  * Deterministic demo storefront used by the examples and the end-to-end tests.
  *
  *   DEMO_PORT     listen port (default 4040)
- *   DEMO_VARIANT  "1" (default) or "2". Variant 2 changes the banner colour, the prices, and adds
- *                 a sale badge: an intentional visual regression for demonstrating review.
+ *   DEMO_HOST     listen address (default 127.0.0.1; use 0.0.0.0 so a Docker container can reach it
+ *                 at http://host.docker.internal:4040)
+ *   DEMO_VARIANT  "1" (default) or "2". Variant 2 changes the banner text on the product list:
+ *                 an intentional visual regression for demonstrating review.
  *
  * Login is a plain form that sets a session cookie; /account redirects anonymous visitors.
  */
@@ -14,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
 const port = Number(process.env.DEMO_PORT ?? 4040);
+const host = process.env.DEMO_HOST ?? '127.0.0.1';
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'application/javascript', '.svg': 'image/svg+xml',
 };
@@ -66,6 +69,6 @@ const server = createServer(async (req, res) => {
   }
 });
 
-server.listen(port, '127.0.0.1', () => {
-  console.log(`demo shop listening on http://127.0.0.1:${port} (variant ${process.env.DEMO_VARIANT === '2' ? 2 : 1})`);
+server.listen(port, host, () => {
+  console.log(`demo shop listening on http://${host}:${port} (variant ${process.env.DEMO_VARIANT === '2' ? 2 : 1})`);
 });

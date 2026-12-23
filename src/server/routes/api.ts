@@ -1,6 +1,7 @@
 import { readdir, readFile, rename, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { aiAvailable, generateUiPrompt, UI_PROMPT_MODEL } from '../services/uiPrompt.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Config } from '../config.js';
@@ -8,9 +9,11 @@ import type { Db } from '../db/index.js';
 import { withTx } from '../db/index.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
 import { AuthProfileSchema, ProjectSettings, withDefaults, type AuthProfile } from './schemas.js';
+import { parseCurl, CurlParseError } from '../capture/curl.js';
 import { encryptSecret } from '../security/secrets.js';
 import { compileSteps } from '../scripts/builder.js';
-import { registerScenarioRoutes, resolveScriptPath, sdkImportFor, SDK_PATH } from './scenarios.js';
+import { registerScenarioRoutes, resolveScriptPath } from './scenarios.js';
+import { SDK_PACKAGE, SDK_PATH } from '../scripts/sdkPackage.js';
 import { registerRecorderRoutes } from './recorder.js';
 import { registerAuthRoutes } from './auth.js';
 import { createRun } from '../services/runs.js';
@@ -23,6 +26,7 @@ export interface ApiDeps {
   store: ArtifactStore;
   config: Config;
   recorder: RecorderManager;
+  aiClient?: import('@anthropic-ai/sdk').default;
 }
 
 
@@ -31,7 +35,7 @@ const reviewer = (req: FastifyRequest) => req.actor;
 
 /** A new scenario starts as an empty visual-builder file, so it can be edited in the builder right away. */
 function scenarioTemplate(name: string, viewports: string[], scriptFile: string): string {
-  return compileSteps({ name, tags: [], viewports, steps: [] }, sdkImportFor(scriptFile));
+  return compileSteps({ name, tags: [], viewports, steps: [] }, SDK_PACKAGE);
 }
 
 async function listScripts(dir: string, base = dir): Promise<string[]> {
@@ -54,7 +58,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
   const { db, store, config } = deps;
   registerScenarioRoutes(app, { db, config });
   registerRecorderRoutes(app, { db, config, recorder: deps.recorder });
-  registerAuthRoutes(app, { db, cookieSecure: process.env.COOKIE_SECURE === 'true' });
+  registerAuthRoutes(app, { db, cookieSecure: config.cookieSecure, oidc: config.oidc });
   registerPhase3Routes(app, { db, store, config });
 
   app.get('/api/health', async () => {
@@ -116,21 +120,49 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
   app.put('/api/projects/:id/auth-profiles/:name', async (req) => {
     const { id, name } = req.params as { id: string; name: string };
     uuid.parse(id);
-    const body = AuthProfileSchema.omit({ passwordCipher: true }).extend({
+    const body = AuthProfileSchema.omit({ passwordCipher: true, cookieUrl: true, cookieNames: true }).extend({
       password: z.string().min(1).max(500).optional(),
+      /** cookies kind: a pasted cURL command. Parsed here; only its cookies are kept, encrypted. */
+      curl: z.string().min(1).max(200_000).optional(),
     }).parse(req.body);
     const project = await db.query('SELECT settings FROM projects WHERE id = $1', [id]);
     if (!project.rows[0]) return notFound();
     const settings = withDefaults(project.rows[0].settings);
     const existing = settings.authProfiles[name];
-    if (!body.password && !existing) throw new ValidationError('a password is required for a new profile');
-    let passwordCipher = existing?.passwordCipher;
-    if (body.password) passwordCipher = encryptSecret(body.password);
-    const { password: _omit, ...fields } = body;
-    const profile: AuthProfile = { ...fields, passwordCipher: passwordCipher! };
+    const sameKind = existing && existing.kind === body.kind ? existing : undefined;
+    const { password, curl, ...fields } = body;
+    let profile: AuthProfile;
+    let secretChanged = false;
+    if (body.kind === 'cookies') {
+      if (!curl && !sameKind) throw new ValidationError('paste a cURL command for a new session profile');
+      let cookieUrl = sameKind?.cookieUrl;
+      let cookieNames = sameKind?.cookieNames;
+      let passwordCipher = sameKind?.passwordCipher;
+      if (curl) {
+        let parsed;
+        try { parsed = parseCurl(curl); } catch (e) {
+          if (e instanceof CurlParseError) throw new ValidationError(`cURL command: ${e.message}`);
+          throw e;
+        }
+        cookieUrl = parsed.url;
+        cookieNames = parsed.cookies.map((c) => c.name);
+        passwordCipher = encryptSecret(JSON.stringify(parsed.cookies));
+        secretChanged = true;
+      }
+      profile = { ...fields, usernameSelector: '', passwordSelector: '', username: '', cookieUrl, cookieNames, passwordCipher: passwordCipher! };
+    } else {
+      if (!fields.usernameSelector || !fields.passwordSelector || !fields.username) {
+        throw new ValidationError('a form profile needs the username and password field selectors and a username');
+      }
+      if (!password && !sameKind) throw new ValidationError('a password is required for a new profile');
+      const passwordCipher = password ? encryptSecret(password) : sameKind!.passwordCipher;
+      secretChanged = !!password;
+      profile = { ...fields, passwordCipher };
+    }
     const next = { ...settings, authProfiles: { ...settings.authProfiles, [name]: profile } };
     await db.query('UPDATE projects SET settings = $2, updated_at = now() WHERE id = $1', [id, JSON.stringify(next)]);
-    await withTx(db, (tx) => audit(tx, reviewer(req), 'auth_profile.save', `${id}:${name}`, { passwordChanged: !!body.password }));
+    await withTx(db, (tx) => audit(tx, reviewer(req), 'auth_profile.save', `${id}:${name}`, { kind: profile.kind, secretChanged, passwordChanged: secretChanged }));
+    if (profile.kind === 'cookies') return { ok: true, name, passwordSet: true, cookieUrl: profile.cookieUrl, cookieNames: profile.cookieNames };
     return { ok: true, name, passwordSet: true };
   });
 
@@ -336,9 +368,13 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       `SELECT c.id, c.run_id, c.status, c.review_status, c.review_comment, c.viewport, c.browser_key,
               c.reference_revision, c.current_sha256, c.reference_sha256, c.diff_sha256,
               c.width, c.height, c.reference_width, c.reference_height,
-              c.mismatch_pixels, c.mismatch_pct, c.masked_mismatch_pixels, c.regions, c.duration_ms, c.created_at,
+              c.mismatch_pixels, c.mismatch_pct, c.masked_mismatch_pixels, c.regions, c.mask_regions, c.duration_ms, c.created_at,
               cd.key, s.id AS scenario_id, s.name AS scenario_name, s.tags, p.id AS project_id, p.name AS project_name,
-              i.error AS item_error, c.stability->>'reason' AS unstable_reason
+              i.error AS item_error, c.stability->>'reason' AS unstable_reason,
+              (SELECT h.current_revision FROM reference_heads h
+                WHERE h.capture_definition_id = c.capture_definition_id AND h.viewport = c.viewport AND h.browser_key = c.browser_key) AS head_revision,
+              (SELECT h.current_sha256 FROM reference_heads h
+                WHERE h.capture_definition_id = c.capture_definition_id AND h.viewport = c.viewport AND h.browser_key = c.browser_key) AS head_sha256
          FROM captures c
          JOIN run_items i ON i.id = c.run_item_id
          JOIN capture_definitions cd ON cd.id = c.capture_definition_id
@@ -367,6 +403,81 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     );
     if (!res.rows[0]) return notFound();
     return res.rows[0];
+  });
+
+  // UI clean-up prompt for a capture. mode=ai sends the screenshot to Claude (server-side); mode=template needs no network.
+  // Claude analysis costs money: it needs editor, reviewer or admin, is capped per rolling day across the server,
+  // and each capture's result is cached so reopening the dialog does not call again.
+  const aiUsedToday = async () => (await db.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM audit_events
+      WHERE action = 'capture.ui_prompt' AND created_at > now() - interval '24 hours'`,
+  )).rows[0].n;
+  const aiRoleOk = (role: string) => role !== 'viewer';
+
+  app.get('/api/ai', async (req) => {
+    const used = await aiUsedToday();
+    return {
+      available: (Boolean(deps.aiClient) || aiAvailable()) && config.aiDailyLimit > 0,
+      model: UI_PROMPT_MODEL,
+      dailyLimit: config.aiDailyLimit,
+      usedToday: used,
+      allowed: aiRoleOk(req.role),
+    };
+  });
+
+  app.post('/api/captures/:id/ui-prompt', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    uuid.parse(id);
+    const body = z.object({
+      mode: z.enum(['template', 'ai']).default('template'),
+      /** Ask Claude again even when a cached result exists. */
+      refresh: z.boolean().default(false),
+    }).parse(req.body ?? {});
+    const res = await db.query(
+      `SELECT c.status, c.viewport, c.width, c.height, c.mismatch_pct, c.mismatch_pixels, c.regions, c.mask_regions,
+              c.current_sha256, c.reference_sha256, c.diff_sha256, c.review_comment,
+              cd.key, s.name AS scenario_name, p.name AS project_name, r.environment, r.base_url
+         FROM captures c
+         JOIN runs r ON r.id = c.run_id
+         JOIN capture_definitions cd ON cd.id = c.capture_definition_id
+         JOIN scenarios s ON s.id = cd.scenario_id JOIN projects p ON p.id = s.project_id
+        WHERE c.id = $1`,
+      [id],
+    );
+    if (!res.rows[0]) return notFound();
+    if (body.mode === 'ai') {
+      if (!aiRoleOk(req.role)) {
+        return reply.code(403).send({ error: 'forbidden', message: 'Claude analysis needs the editor, reviewer or admin role' });
+      }
+      if (!body.refresh) {
+        const cached = await db.query<{ prompt: string; model: string; created_at: Date; created_by: string }>(
+          'SELECT prompt, model, created_at, created_by FROM ui_prompt_cache WHERE capture_id = $1', [id],
+        );
+        const c = cached.rows[0];
+        if (c) return { mode: 'ai', prompt: c.prompt, model: c.model, cachedAt: new Date(c.created_at).toISOString(), cachedBy: c.created_by };
+      }
+      const used = await aiUsedToday();
+      if (used >= config.aiDailyLimit) {
+        const result = await generateUiPrompt(res.rows[0], 'template', { store });
+        return {
+          ...result,
+          fallbackReason: config.aiDailyLimit === 0
+            ? 'Claude analysis is turned off on this server (AI_DAILY_LIMIT=0)'
+            : `the server's daily limit of ${config.aiDailyLimit} analyses is used up (AI_DAILY_LIMIT); try again later`,
+        };
+      }
+    }
+    const result = await generateUiPrompt(res.rows[0], body.mode, { store, client: deps.aiClient });
+    if (result.mode === 'ai') {
+      await audit(db, reviewer(req), 'capture.ui_prompt', `capture:${id}`, { model: result.model });
+      await db.query(
+        `INSERT INTO ui_prompt_cache (capture_id, prompt, model, created_by) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (capture_id) DO UPDATE SET prompt = EXCLUDED.prompt, model = EXCLUDED.model,
+           created_by = EXCLUDED.created_by, created_at = now()`,
+        [id, result.prompt, result.model ?? UI_PROMPT_MODEL, reviewer(req)],
+      );
+    }
+    return result;
   });
 
   app.post('/api/captures/review', async (req) => {
@@ -404,16 +515,34 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
   });
 
   app.get('/api/references', async (req) => {
-    const q = z.object({ projectId: uuid.optional() }).parse(req.query);
+    const q = z.object({ projectId: uuid.optional(), scenarioId: uuid.optional() }).parse(req.query);
     const res = await db.query(
       `SELECT h.id, h.viewport, h.browser_key, h.current_revision, h.current_sha256, h.updated_at,
               cd.key, s.id AS scenario_id, s.name AS scenario_name, p.id AS project_id, p.name AS project_name
          FROM reference_heads h
          JOIN capture_definitions cd ON cd.id = h.capture_definition_id
          JOIN scenarios s ON s.id = cd.scenario_id JOIN projects p ON p.id = s.project_id
-        WHERE ($1::uuid IS NULL OR p.id = $1)
+        WHERE ($1::uuid IS NULL OR p.id = $1) AND ($2::uuid IS NULL OR s.id = $2)
         ORDER BY s.name, cd.key, h.viewport`,
-      [q.projectId ?? null],
+      [q.projectId ?? null, q.scenarioId ?? null],
+    );
+    return res.rows;
+  });
+
+  // Checkpoints that appear in runs, with whether any reference exists for them. Covers checkpoints that were never promoted.
+  app.get('/api/references/coverage', async () => {
+    const res = await db.query(
+      `SELECT p.name AS project_name, s.name AS scenario_name, cd.key, c.viewport, c.browser_key,
+              max(c.created_at) AS last_seen,
+              COALESCE(max(h.current_revision), 0) AS current_revision,
+              count(*)::int AS captures
+         FROM captures c
+         JOIN capture_definitions cd ON cd.id = c.capture_definition_id
+         JOIN scenarios s ON s.id = cd.scenario_id JOIN projects p ON p.id = s.project_id
+         LEFT JOIN reference_heads h ON h.capture_definition_id = c.capture_definition_id
+              AND h.viewport = c.viewport AND h.browser_key = c.browser_key
+        GROUP BY p.name, s.name, cd.key, c.viewport, c.browser_key
+        ORDER BY p.name, s.name, cd.key, c.viewport`,
     );
     return res.rows;
   });
@@ -448,6 +577,17 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     const bytes = await store.read(sha256);
     reply.header('Cache-Control', 'private, max-age=31536000, immutable');
     reply.type('image/png');
+    return bytes;
+  });
+
+  // Thumbnails for lists: the Review Queue loads these instead of full-resolution screenshots.
+  app.get('/api/artifacts/:sha256/thumb', async (req, reply) => {
+    const { sha256 } = req.params as { sha256: string };
+    if (!/^[0-9a-f]{64}$/.test(sha256)) return notFound();
+    const { w } = z.object({ w: z.coerce.number().int().min(32).max(512).default(192) }).parse(req.query);
+    const bytes = await store.readThumb(sha256, w);
+    reply.header('Cache-Control', 'private, max-age=31536000, immutable');
+    reply.type('image/webp');
     return bytes;
   });
 

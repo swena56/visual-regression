@@ -1,12 +1,12 @@
 // Creates the "Demo Shop" project, its environment, and example scenario through the public API.
-// Usage: node examples/seed-demo.mjs   (server on API_URL, default http://127.0.0.1:8080)
+// Usage: node examples/seed-demo.mjs   (server on API_URL, default http://127.0.0.1:8765)
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
-const api = process.env.API_URL ?? 'http://127.0.0.1:8080';
+const api = process.env.API_URL ?? 'http://127.0.0.1:8765';
 const scriptsDir = path.resolve(process.env.SCRIPTS_DIR ?? path.join(repo, 'data', 'scripts'));
 const demoUrl = process.env.DEMO_URL ?? 'http://127.0.0.1:4040';
 
@@ -22,11 +22,10 @@ async function call(method, route, body) {
   return data;
 }
 
-// 1. Script file: copy the example into SCRIPTS_DIR, pointing its SDK import at the real location.
+// 1. Script file: copy the example into SCRIPTS_DIR. It imports '@visual-regression/sdk', which the running
+//    server has installed there.
 await mkdir(scriptsDir, { recursive: true });
-const sdkRel = path.relative(scriptsDir, path.join(repo, 'sdk', 'index.js')).split(path.sep).join('/');
-const source = await readFile(path.join(here, 'scripts', 'demo-shop.mjs'), 'utf8');
-await writeFile(path.join(scriptsDir, 'demo-shop.mjs'), source.replaceAll('__SDK__', sdkRel.startsWith('.') ? sdkRel : `./${sdkRel}`));
+await writeFile(path.join(scriptsDir, 'demo-shop.mjs'), await readFile(path.join(here, 'scripts', 'demo-shop.mjs'), 'utf8'));
 
 // 2. Project (idempotent by name).
 const projects = await call('GET', '/api/projects');

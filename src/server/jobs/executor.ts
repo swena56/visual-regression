@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { pngSize } from '../services/dimensions.js';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readFile, stat } from 'node:fs/promises';
@@ -8,13 +9,14 @@ import type { Db } from '../db/index.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
 import { compareImages, type Rect } from '../compare/compare.js';
 import {
-  applyMasks, applyStabilizingStyles, configurePage, launchBrowser, takeScreenshot, waitForReady,
+  paintMasks, type MaskRect, DEVICE_SCALE_FACTOR, applyMasks, applyStabilizingStyles, configurePage, launchBrowser, takeScreenshot, waitForReady,
   type CaptureOptions, type PageSetup,
 } from '../capture/engine.js';
 import { captureStable, DEFAULT_STABILITY, type StabilityPolicy } from '../capture/stability.js';
 import { ProjectSettings } from '../routes/schemas.js';
 import { decryptSecret } from '../security/secrets.js';
 import { signInWithProfile } from '../capture/login.js';
+import { ensureSdkPackage } from '../scripts/sdkPackage.js';
 
 /**
  * Native dynamic import. Kept in its own function so bundlers and test transforms do not rewrite
@@ -96,6 +98,7 @@ export async function executeRunItem(
   // Content hash identifies the exact script revision that produced a capture.
   const scriptRevision = sha(await readFile(scriptFile));
   let mod: { default?: { run?: unknown; viewports?: string[] } };
+  await ensureSdkPackage(config.scriptsDir);
   try {
     // mtime busts the module cache so edits take effect on the next run without a restart.
     mod = await loadScriptModule(`${pathToFileURL(scriptFile).href}?v=${scriptStat.mtimeMs}`);
@@ -275,11 +278,13 @@ async function captureCheckpoint(deps: Deps, a: CheckpointArgs): Promise<void> {
 
   // 2. Readiness, masks and freezing, then bounded stable frame acquisition.
   const masks = [...a.persistentMasks, ...(a.opts.mask ?? [])];
+  let maskRects: MaskRect[] = [];
   const report = await captureStable(
     async () => {
       await waitForReady(a.page, { waitFor: a.opts.waitFor, timeoutMs: a.opts.timeoutMs });
       await applyStabilizingStyles(a.page);
-      await applyMasks(a.page, masks);
+      const painted = await paintMasks(a.page, masks);
+      maskRects = a.opts.element ? await toElementRelative(a.page, a.opts.element, painted) : painted;
     },
     () => takeScreenshot(a.page, a.opts),
     a.policy,
@@ -331,8 +336,8 @@ async function captureCheckpoint(deps: Deps, a: CheckpointArgs): Promise<void> {
        run_id, run_item_id, capture_definition_id, viewport, browser_key, status,
        reference_head_id, reference_revision, reference_sha256, current_sha256, diff_sha256,
        width, height, reference_width, reference_height, mismatch_pixels, mismatch_pct,
-       masked_mismatch_pixels, regions, comparison, stability, duration_ms)
-     SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22
+       masked_mismatch_pixels, regions, comparison, stability, duration_ms, mask_regions)
+     SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23
      `,
     [
       a.item.run_id,
@@ -346,8 +351,8 @@ async function captureCheckpoint(deps: Deps, a: CheckpointArgs): Promise<void> {
       referenceSha,
       currentPut.sha256,
       diffSha,
-      cmp?.current.width ?? null,
-      cmp?.current.height ?? null,
+      cmp?.current.width ?? pngSize(current)?.width ?? null,
+      cmp?.current.height ?? pngSize(current)?.height ?? null,
       cmp?.reference.width ?? null,
       cmp?.reference.height ?? null,
       cmp?.mismatchPixels ?? null,
@@ -360,14 +365,41 @@ async function captureCheckpoint(deps: Deps, a: CheckpointArgs): Promise<void> {
         attempts: report.attempts,
         policy: report.policy,
         reason: report.reason ?? null,
+        deviceScaleFactor: DEVICE_SCALE_FACTOR,
         pairs: report.pairs.map((p) => ({ attempt: p.attempt, pair: p.pair, mismatchPct: p.mismatchPct, dimensionsMatch: p.dimensionsMatch })),
         changingRegions: report.changingRegions,
         scriptRevision: a.scriptRevision,
       }),
       Date.now() - started,
+      // Rectangles are in image coordinates: page coordinates for full-page captures, element-relative for element captures.
+      JSON.stringify(maskRects),
     ],
   );
 }
+
+/**
+ * Element captures are clipped to the element's box, so masks are re-expressed relative to that box and
+ * clipped to it. Document coordinates do not change when the element is scrolled into view, so the offset
+ * is stable. Masks outside the element are dropped; they are not in the image.
+ */
+async function toElementRelative(page: Page, selector: string, rects: MaskRect[]): Promise<MaskRect[]> {
+  const origin = await page.evaluate((sel) => {
+    const el = document.querySelector(sel);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: r.left + window.scrollX, y: r.top + window.scrollY, width: r.width, height: r.height };
+  }, selector);
+  if (!origin) return [];
+  const out: MaskRect[] = [];
+  for (const m of rects) {
+    const x0 = Math.max(0, m.x - origin.x), y0 = Math.max(0, m.y - origin.y);
+    const x1 = Math.min(origin.width, m.x + m.width - origin.x), y1 = Math.min(origin.height, m.y + m.height - origin.y);
+    if (x1 <= x0 || y1 <= y0) continue;
+    out.push({ selector: m.selector, x: Math.round(x0), y: Math.round(y0), width: Math.round(x1 - x0), height: Math.round(y1 - y0) });
+  }
+  return out;
+}
+
 
 async function ensureArtifactRow(db: Db, sha256: string, size: number): Promise<void> {
   await db.query(

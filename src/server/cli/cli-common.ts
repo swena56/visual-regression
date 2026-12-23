@@ -1,6 +1,6 @@
-import { config } from '../src/server/config.js';
-import { createPool, migrate } from '../src/server/db/index.js';
-import { ArtifactStore } from '../src/server/storage/artifacts.js';
+import { config } from '../config.js';
+import { createPool, migrate } from '../db/index.js';
+import { ArtifactStore } from '../storage/artifacts.js';
 
 /** Opens the database and artifact store the same way the server does, for command-line tools. */
 export async function openCli() {

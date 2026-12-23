@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { ensureSdkPackage } from './scripts/sdkPackage.js';
 import path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
@@ -17,11 +18,28 @@ export interface AppDeps {
   store: ArtifactStore;
   config: Config;
   recorder: RecorderManager;
+  /** Claude client for UI-prompt analysis; tests pass a stand-in. Defaults to one built from the environment. */
+  aiClient?: import('@anthropic-ai/sdk').default;
 }
 
 /** Builds the Fastify app: API routes, error mapping, and the built client when present. */
-export async function buildApp(deps: AppDeps, opts: { logger?: boolean } = {}): Promise<FastifyInstance> {
-  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 2 * 1024 * 1024 });
+export async function buildApp(
+  deps: AppDeps,
+  opts: { logger?: boolean; https?: { key: Buffer; cert: Buffer } } = {},
+): Promise<FastifyInstance> {
+  // Scripts import the SDK by package name; make sure SCRIPTS_DIR can resolve it.
+  await ensureSdkPackage(deps.config.scriptsDir);
+  // With TLS the instance wraps an https.Server; routes and hooks are identical, so it is typed as the plain instance.
+  const app = (opts.https
+    ? Fastify({ logger: opts.logger ?? false, bodyLimit: 2 * 1024 * 1024, https: opts.https })
+    : Fastify({ logger: opts.logger ?? false, bodyLimit: 2 * 1024 * 1024 })) as unknown as FastifyInstance;
+
+  if (opts.https) {
+    // Tell browsers to stay on HTTPS for this host.
+    app.addHook('onSend', async (_req, reply) => {
+      reply.header('Strict-Transport-Security', 'max-age=15552000');
+    });
+  }
 
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof ZodError) {
@@ -51,7 +69,7 @@ export async function buildApp(deps: AppDeps, opts: { logger?: boolean } = {}): 
     if (!req.url.startsWith('/api/')) return;
     const required = requirementFor(req.method, req.url);
     if (required === 'public') return;
-    const p = await resolvePrincipal(deps.db, req.headers);
+    const p = await resolvePrincipal(deps.db, req.headers, { ssoEnabled: !!deps.config.oidc });
     if (!p) return reply.code(401).send({ error: 'unauthorized', message: 'sign in with an API token' });
     if (!allows(p.role, required)) return reply.code(403).send({ error: 'forbidden', message: `this action needs the ${required} role` });
     req.actor = p.actor;

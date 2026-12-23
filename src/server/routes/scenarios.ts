@@ -1,25 +1,16 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { SDK_PACKAGE } from '../scripts/sdkPackage.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Config } from '../config.js';
 import { withTx, type Db, type Tx } from '../db/index.js';
 import { audit, ValidationError } from '../services/references.js';
-import { compileSteps, readScript } from '../scripts/builder.js';
-import { ScenarioStepsSchema } from '../../shared/steps.js';
+import { compileSteps, extractRunBody, readScript } from '../scripts/builder.js';
+import { groupsUsed, ScenarioStepsSchema, type Step } from '../../shared/steps.js';
 import { withDefaults } from './schemas.js';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-export const SDK_PATH = path.resolve(here, '../../../sdk/index.js');
-
-/** Relative import from a script to the SDK, so scripts keep working wherever SCRIPTS_DIR is. */
-export function sdkImportFor(scriptFile: string): string {
-  let rel = path.relative(path.dirname(scriptFile), SDK_PATH).split(path.sep).join('/');
-  if (!rel.startsWith('.')) rel = `./${rel}`;
-  return rel;
-}
 
 /** Script paths are relative to SCRIPTS_DIR and must stay inside it. */
 export function resolveScriptPath(scriptsDir: string, rel: string): string {
@@ -112,7 +103,7 @@ export function registerScenarioRoutes(app: FastifyInstance, deps: { db: Db; con
       if (!settings.viewports[v]) throw new ValidationError(`viewport "${v}" is not defined for this project`);
     }
     const file = resolveScriptPath(config.scriptsDir, s.script_path);
-    const content = compileSteps(body.spec, sdkImportFor(file));
+    const content = compileSteps(body.spec, SDK_PACKAGE, settings.stepGroups);
     const result = await saveScript(db, config, s, content, reviewer(req), body.comment || 'visual builder', async (tx) => {
       await tx.query(
         'UPDATE scenarios SET name = $2, tags = $3, viewports = $4, updated_at = now() WHERE id = $1',
@@ -125,8 +116,29 @@ export function registerScenarioRoutes(app: FastifyInstance, deps: { db: Db; con
   app.post('/api/scenarios/:id/steps/compile', async (req) => {
     const s = await loadScenario((req.params as { id: string }).id);
     const body = z.object({ spec: ScenarioStepsSchema }).parse(req.body);
+    const project = await db.query('SELECT settings FROM projects WHERE id = $1', [s.project_id]);
+    const settings = withDefaults(project.rows[0]?.settings);
     const file = resolveScriptPath(config.scriptsDir, s.script_path);
-    return { content: compileSteps(body.spec, sdkImportFor(file)) };
+    return { content: compileSteps(body.spec, SDK_PACKAGE, settings.stepGroups) };
+  });
+
+  // Turns a custom-code script back into a builder spec with its run() body as one custom JavaScript
+  // step. Nothing is saved: the builder shows the spec as unsaved changes.
+  app.post('/api/scenarios/:id/steps/from-code', async (req) => {
+    const s = await loadScenario((req.params as { id: string }).id);
+    const row = await db.query<{ tags: string[]; viewports: string[] }>('SELECT tags, viewports FROM scenarios WHERE id = $1', [s.id]);
+    const content = await readFile(resolveScriptPath(config.scriptsDir, s.script_path), 'utf8');
+    const reading = readScript(content);
+    if (reading.mode === 'visual') throw new ValidationError('this script is already a builder script');
+    const extracted = extractRunBody(content);
+    if ('error' in extracted) throw new ValidationError(`cannot keep this code in the builder: ${extracted.error}. Edit it in the Code tab instead.`);
+    const spec = ScenarioStepsSchema.parse({
+      name: s.name,
+      tags: row.rows[0]?.tags ?? [],
+      viewports: row.rows[0]?.viewports?.length ? row.rows[0].viewports : ['desktop'],
+      steps: [{ type: 'customJs', code: extracted.code, note: 'code kept from the custom-code script' }],
+    });
+    return { spec };
   });
 
   app.get('/api/scenarios/:id/revisions', async (req) => {
@@ -157,4 +169,51 @@ export function registerScenarioRoutes(app: FastifyInstance, deps: { db: Db; con
     const result = await saveScript(db, config, s, old.rows[0].content, reviewer(req), `restored revision ${rev}`);
     return { ok: true, ...result };
   });
+}
+
+/**
+ * Recompiles every builder scenario in a project that links to a step group, so the scripts run the
+ * group's current steps. Each changed script becomes a new revision. Scenarios that no longer compile
+ * (for example a checkpoint key now used twice) are left unchanged and reported.
+ */
+export async function recompileGroupUsers(
+  db: Db, config: Config, projectId: string, group: string, groups: Record<string, readonly Step[]>, actor: string,
+): Promise<{ updated: string[]; failed: { scenario: string; message: string }[] }> {
+  const rows = await db.query<{ id: string; name: string; script_path: string }>(
+    'SELECT id, name, script_path FROM scenarios WHERE project_id = $1 ORDER BY name', [projectId]);
+  const updated: string[] = [];
+  const failed: { scenario: string; message: string }[] = [];
+  for (const row of rows.rows) {
+    let content: string;
+    let file: string;
+    try {
+      file = resolveScriptPath(config.scriptsDir, row.script_path);
+      content = await readFile(file, 'utf8');
+    } catch { continue; }
+    const reading = readScript(content);
+    if (reading.mode !== 'visual' || !groupsUsed(reading.spec.steps).includes(group)) continue;
+    try {
+      const next = compileSteps(reading.spec, SDK_PACKAGE, groups);
+      if (next === content) continue;
+      await saveScript(db, config, row, next, actor, `step group "${group}" updated`);
+      updated.push(row.name);
+    } catch (err) {
+      const message = err instanceof z.ZodError ? err.issues.map((i) => i.message).join('; ') : (err as Error).message;
+      failed.push({ scenario: row.name, message });
+    }
+  }
+  return { updated, failed };
+}
+
+/** Builder scenarios in a project that link to a step group. */
+export async function groupUsers(db: Db, config: Config, projectId: string, group: string): Promise<string[]> {
+  const rows = await db.query<{ name: string; script_path: string }>('SELECT name, script_path FROM scenarios WHERE project_id = $1', [projectId]);
+  const users: string[] = [];
+  for (const row of rows.rows) {
+    try {
+      const reading = readScript(await readFile(resolveScriptPath(config.scriptsDir, row.script_path), 'utf8'));
+      if (reading.mode === 'visual' && groupsUsed(reading.spec.steps).includes(group)) users.push(row.name);
+    } catch { /* missing or unreadable script: not a user */ }
+  }
+  return users;
 }

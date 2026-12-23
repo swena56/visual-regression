@@ -6,7 +6,8 @@ import type { Config } from '../config.js';
 import type { Db } from '../db/index.js';
 import { withTx } from '../db/index.js';
 import { ProjectSettings, withDefaults } from '../routes/schemas.js';
-import { resolveScriptPath, sdkImportFor } from '../routes/scenarios.js';
+import { resolveScriptPath } from '../routes/scenarios.js';
+import { SDK_PACKAGE } from '../scripts/sdkPackage.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
 import { ValidationError } from './references.js';
 
@@ -40,8 +41,12 @@ const sha256 = (s: string | Buffer) => createHash('sha256').update(s).digest('he
 /**
  * Exports a project as one JSON document: settings, scripts, capture keys and the current reference images.
  * Sign-in profiles (and their encrypted passwords) are never exported; re-create them after an import.
+ * Environment variable values can hold secrets, so by default only their names are exported (with empty
+ * values) for the importer to fill in; pass includeEnvValues to copy the values as stored.
  */
-export async function exportProject(db: Db, store: ArtifactStore, config: Config, projectId: string): Promise<ProjectBundle | null> {
+export async function exportProject(
+  db: Db, store: ArtifactStore, config: Config, projectId: string, opts: { includeEnvValues?: boolean } = {},
+): Promise<ProjectBundle | null> {
   const p = await db.query('SELECT name, settings FROM projects WHERE id = $1', [projectId]);
   if (!p.rows[0]) return null;
   const settings = withDefaults(p.rows[0].settings);
@@ -70,7 +75,14 @@ export async function exportProject(db: Db, store: ArtifactStore, config: Config
   return {
     format: BUNDLE_FORMAT,
     version: BUNDLE_VERSION,
-    project: { name: p.rows[0].name, settings: { ...settings, authProfiles: {} } },
+    project: {
+      name: p.rows[0].name,
+      settings: {
+        ...settings,
+        authProfiles: {},
+        env: opts.includeEnvValues ? settings.env : Object.fromEntries(Object.keys(settings.env).map((k) => [k, ''])),
+      },
+    },
     scenarios: out,
   };
 }
@@ -105,8 +117,8 @@ export async function importProject(
         throw new ValidationError(`a script already exists at ${s.scriptPath}; rename it or remove it first`);
       }
       await mkdir(path.dirname(file), { recursive: true });
-      // Builder files import the SDK by a relative path; point it at the new location.
-      const script = s.script.replace(/from "([^"]*sdk\/index\.js)"/, `from "${sdkImportFor(file)}"`);
+      // Older files import the SDK by a relative path that may not fit the new location; use the package name.
+      const script = s.script.replace(/from "([^"]*sdk\/index\.js)"/, `from "${SDK_PACKAGE}"`);
       await writeFile(file, script, { flag: 'wx' });
       written.push(file);
     }

@@ -2,6 +2,7 @@ import type { Db } from '../db/index.js';
 import { withTx } from '../db/index.js';
 import { withDefaults } from '../routes/schemas.js';
 import { createRun } from './runs.js';
+import { nextCronTime, parseCron } from './cron.js';
 
 export interface SchedulerLog { (msg: string): void }
 
@@ -12,7 +13,7 @@ export interface SchedulerLog { (msg: string): void }
 export async function runDueSchedules(db: Db, browserKey: string, log: SchedulerLog = () => undefined): Promise<number> {
   return withTx(db, async (tx) => {
     const due = await tx.query(
-      `SELECT s.id, s.project_id, s.environment, s.interval_minutes, p.settings
+      `SELECT s.id, s.project_id, s.environment, s.interval_minutes, s.cron, s.timezone, p.settings
        FROM schedules s JOIN projects p ON p.id = s.project_id
        WHERE s.enabled AND s.next_run_at <= now()
        ORDER BY s.next_run_at
@@ -22,9 +23,11 @@ export async function runDueSchedules(db: Db, browserKey: string, log: Scheduler
     let started = 0;
     for (const row of due.rows) {
       let runId: string | null = null;
+      let error: string | null = null;
       const settings = withDefaults(row.settings);
       if (!settings.environments[row.environment]) {
-        log(`schedule ${row.id}: environment "${row.environment}" no longer exists; skipped`);
+        error = `environment "${row.environment}" no longer exists`;
+        log(`schedule ${row.id}: ${error}; skipped`);
       } else {
         try {
           const run = await createRun(tx, {
@@ -35,18 +38,33 @@ export async function runDueSchedules(db: Db, browserKey: string, log: Scheduler
           started++;
         } catch (err) {
           // Validation problems (no scenarios, viewports removed) do not break the transaction; log and move on.
-          log(`schedule ${row.id}: ${(err as Error).message}`);
+          error = (err as Error).message;
+          log(`schedule ${row.id}: ${error}`);
         }
       }
       await tx.query(
-        `UPDATE schedules SET next_run_at = now() + (interval_minutes * interval '1 minute'),
-                              last_run_id = COALESCE($2, last_run_id)
+        `UPDATE schedules SET next_run_at = COALESCE($3::timestamptz, now() + (interval_minutes * interval '1 minute')),
+                              last_run_id = COALESCE($2, last_run_id),
+                              last_attempt_at = now(), last_error = $4
          WHERE id = $1`,
-        [row.id, runId],
+        [row.id, runId, nextRunFor(row), error],
       );
     }
     return started;
   });
+}
+
+/**
+ * The next fire time for a cron schedule, or null for an interval schedule (the database adds the interval).
+ * A cron row that no longer parses is pushed a day out rather than retried every tick.
+ */
+export function nextRunFor(row: { cron: string | null; timezone: string }, now = new Date()): Date | null {
+  if (!row.cron) return null;
+  try {
+    return nextCronTime(parseCron(row.cron), row.timezone, now);
+  } catch {
+    return new Date(now.getTime() + 24 * 60 * 60_000);
+  }
 }
 
 /** Ticks the scheduler on an interval. Overlapping ticks are skipped. */

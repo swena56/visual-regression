@@ -3,7 +3,7 @@
 import path from 'node:path';
 import { mkdir, stat } from 'node:fs/promises';
 import { openCli } from './cli-common.js';
-import { backupTo } from '../src/server/services/backup.js';
+import { backupTo } from '../services/backup.js';
 
 const dest = process.argv[2];
 if (!dest) throw new Error('usage: npm run backup -- <destination-directory>');

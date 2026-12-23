@@ -14,10 +14,11 @@
     "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.client.json --noEmit",
     "test": "vitest run",
     "demo:site": "tsx demo-site/serve.ts",
-    "token": "tsx scripts/token.ts",
-    "retention": "tsx scripts/retention.ts",
-    "backup": "tsx scripts/backup.ts",
-    "restore": "tsx scripts/restore.ts"
+    "token": "node scripts/run-cli.mjs token",
+    "cert": "node scripts/cert.mjs",
+    "retention": "node scripts/run-cli.mjs retention",
+    "backup": "node scripts/run-cli.mjs backup",
+    "restore": "node scripts/run-cli.mjs restore"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.22.0",

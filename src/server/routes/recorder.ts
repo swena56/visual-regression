@@ -71,6 +71,7 @@ export function registerRecorderRoutes(app: FastifyInstance, deps: { db: Db; con
         env: { ...settings.env, BASE_URL: env.baseUrl, ENVIRONMENT: body.environment, VIEWPORT: body.viewport },
         viewport: { name: body.viewport, ...vp },
         authProfiles: settings.authProfiles,
+        stepGroups: settings.stepGroups,
       });
       if (body.steps) session.loadSteps(body.steps);
       await session.configure(settings.timezone, settings.locale);
@@ -131,11 +132,27 @@ export function registerRecorderRoutes(app: FastifyInstance, deps: { db: Db; con
     }
   });
 
+  // Counts matches for a selector on the live page (the builder's selector check and picker).
+  app.post('/api/recorder/sessions/:id/count', async (req) => {
+    const { id } = req.params as { id: string };
+    const s = recorder.get(id);
+    const body = z.object({ selector: z.string().trim().min(1).max(500) }).parse(req.body);
+    return { selector: body.selector, url: s.page.url(), ...(await s.countSelector(body.selector)) };
+  });
+
   app.post('/api/recorder/sessions/:id/next', async (req) => {
     const { id } = req.params as { id: string };
     const s = recorder.get(id);
     const body = z.object({ skip: z.boolean().default(false) }).parse(req.body ?? {});
     const result = await s.runNext(body.skip);
+    return { ...result, cursor: s.cursor, steps: s.steps };
+  });
+
+  // Runs the remaining debug steps and reports selectors that match nothing or more than one element.
+  app.post('/api/recorder/sessions/:id/check-selectors', async (req) => {
+    const { id } = req.params as { id: string };
+    const s = recorder.get(id);
+    const result = await s.checkSelectors();
     return { ...result, cursor: s.cursor, steps: s.steps };
   });
 

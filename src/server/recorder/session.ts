@@ -1,13 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import type { Browser, Page } from 'puppeteer';
 import { configurePage, type Viewport } from '../capture/engine.js';
-import { ScenarioStepsSchema, StepSchema, type Step } from '../../shared/steps.js';
+import { ScenarioStepsSchema, selectorTargets, StepSchema, type Step } from '../../shared/steps.js';
 import { focusedSelector, inspect, type ElementInfo } from './selectors.js';
-import { runStep } from './runner.js';
+import { runStep, type NetworkMock, type StepContext } from './runner.js';
 import { ValidationError } from '../services/references.js';
 import type { AuthProfile } from '../routes/schemas.js';
 
 export type RecorderMode = 'act' | 'mask' | 'inspect';
+
+export interface SelectorCheck {
+  index: number; type: string; field: string; selector: string; expect: 'one' | 'some';
+  count: number; visible: number; problem: string | null;
+  /** Set for a step inside a linked group: the group's name and the step's position in it (from 1). */
+  group?: { name: string; position: number };
+}
 
 export interface SessionOptions {
   browser: Browser;
@@ -16,6 +23,7 @@ export interface SessionOptions {
   env: Record<string, string>;
   viewport: Viewport;
   authProfiles?: Record<string, AuthProfile>;
+  stepGroups?: Record<string, Step[]>;
 }
 
 const FRAME_MS = 350;
@@ -182,18 +190,60 @@ export class RecorderSession {
     return this.run(async () => {
       if (this.cursor >= this.steps.length) return { index: this.cursor, ok: true, detail: 'no more steps', done: true };
       const index = this.cursor;
-      if (skip) {
+      if (skip || this.steps[index].disabled) {
         this.cursor++;
-        return { index, ok: true, detail: 'skipped', done: this.cursor >= this.steps.length };
+        return { index, ok: true, detail: skip ? 'skipped' : 'disabled, skipped', done: this.cursor >= this.steps.length };
       }
       try {
-        const detail = await runStep(this.page, this.steps[index], { baseUrl: this.baseUrl, env: this.env, authProfiles: this.o.authProfiles });
+        const detail = await runStep(this.page, this.steps[index], this.stepContext());
         this.cursor++;
         return { index, ok: true, detail, done: this.cursor >= this.steps.length };
       } catch (err) {
+        const step = this.steps[index];
+        if ('optional' in step && step.optional) {
+          // Same as a real run: an optional step's failure is reported and the scenario moves on.
+          this.cursor++;
+          return { index, ok: true, detail: `optional step failed and was skipped: ${(err as Error).message}`, done: this.cursor >= this.steps.length };
+        }
         return { index, ok: false, detail: (err as Error).message, done: false };
       }
     });
+  }
+
+  /**
+   * Re-checks selectors: runs the loaded steps from the cursor to the end, and before each one counts what its
+   * selectors match on the live page (after waiting briefly for them to appear). Stops at a step that fails.
+   * Reports, per selector, whether it matches nothing or (for single-element steps) more than one element.
+   */
+  async checkSelectors(waitMs = 3000): Promise<{ results: SelectorCheck[]; stoppedAt: { index: number; detail: string } | null }> {
+    const results: SelectorCheck[] = [];
+    // Called inside the page queue (from runNext), so it must not queue page work itself.
+    const check = async (index: number, step: Step, group?: SelectorCheck['group']) => {
+      for (const t of selectorTargets(step)) {
+        await this.page.waitForSelector(t.selector, { timeout: waitMs }).catch(() => undefined);
+        const c = await this.countSelectorNow(t.selector);
+        const problem = 'error' in c ? c.error
+          : c.count === 0 ? 'matches nothing on the page'
+          : t.expect === 'one' && c.count > 1 ? `matches ${c.count} elements; the first one is used` : null;
+        results.push({ index, type: step.type, field: t.field, selector: t.selector, expect: t.expect,
+          count: 'error' in c ? 0 : c.count, visible: 'error' in c ? 0 : c.visible, problem, ...(group ? { group } : {}) });
+      }
+    };
+    try {
+      while (this.cursor < this.steps.length) {
+        const index = this.cursor;
+        const step = this.steps[index];
+        if (!step.disabled) await this.run(() => check(index, step));
+        this.groupHook = (name, position, inner) => check(index, inner, { name, position });
+        const r = await this.runNext(false);
+        this.groupHook = undefined;
+        if (!r.ok) return { results, stoppedAt: { index: r.index, detail: r.detail } };
+        if (r.done) break;
+      }
+    } finally {
+      this.groupHook = undefined;
+    }
+    return { results, stoppedAt: null };
   }
 
   /** Adds a step the user chose from inspection results (for example a click with a specific selector). */
@@ -214,8 +264,11 @@ export class RecorderSession {
   async guardNavigation() {
     await this.page.setRequestInterception(true);
     this.page.on('request', (req) => {
+      const mock = this.mocks.find((m) => req.url().includes(m.urlIncludes));
       if (req.isNavigationRequest() && new URL(req.url()).origin !== this.origin) {
         void req.abort('blockedbyclient');
+      } else if (mock) {
+        void req.respond({ status: mock.status, contentType: mock.contentType, body: mock.body }).catch(() => undefined);
       } else {
         void req.continue();
       }
@@ -227,7 +280,7 @@ export class RecorderSession {
   setSelector(index: number, selector: string) {
     const step = this.steps[index];
     if (!step) throw new ValidationError('no such step');
-    if (step.type === 'click' || step.type === 'type') step.selector = selector;
+    if ('selector' in step) step.selector = selector;
     else if (step.type === 'mask') step.selectors = [selector];
     else throw new ValidationError('this step has no selector');
     StepSchema.parse(step);
@@ -238,9 +291,42 @@ export class RecorderSession {
     this.steps.splice(index, 1);
   }
 
-  async testStep(step: Step): Promise<string> {
-    return this.run(() => runStep(this.page, step, { baseUrl: this.baseUrl, env: this.env, authProfiles: this.o.authProfiles }));
+  /** How many elements a selector matches on the live page right now, and how many of those have a size. */
+  async countSelector(selector: string): Promise<{ count: number; visible: number } | { error: string }> {
+    return this.run(() => this.countSelectorNow(selector));
   }
+
+  private countSelectorNow(selector: string): Promise<{ count: number; visible: number } | { error: string }> {
+    // Plain JavaScript string, for the same reason as the inspector source in selectors.ts.
+    const source = `(function (s) {
+      var els;
+      try { els = document.querySelectorAll(s); } catch (e) { return { error: 'not a valid CSS selector' }; }
+      var visible = 0;
+      for (var i = 0; i < els.length; i++) { var r = els[i].getBoundingClientRect(); if (r.width > 0 && r.height > 0) visible++; }
+      return { count: els.length, visible: visible };
+    })(${JSON.stringify(selector)})`;
+    return this.page.evaluate(source) as Promise<{ count: number; visible: number } | { error: string }>;
+  }
+
+  async testStep(step: Step): Promise<string> {
+    return this.run(() => runStep(this.page, step, this.stepContext()));
+  }
+
+  /** Mocks registered by mockResponse steps (or custom code) in this session, matched in order. */
+  readonly mocks: NetworkMock[] = [];
+
+  private stepContext(): StepContext {
+    const v = this.o.viewport;
+    return {
+      baseUrl: this.baseUrl, env: this.env, authProfiles: this.o.authProfiles, stepGroups: this.o.stepGroups,
+      viewport: { name: v.name, width: v.width, height: v.height },
+      addMock: (m) => { this.mocks.push(m); },
+      beforeGroupStep: (group, position, step) => this.groupHook?.(group, position, step) ?? Promise.resolve(),
+    };
+  }
+
+  /** Set only while the selector check runs a step, to count selectors inside linked groups. */
+  private groupHook: StepContext['beforeGroupStep'];
 
   /** Full recorded journey as a builder spec (for insertion into the builder). */
   toSpec(name: string) {

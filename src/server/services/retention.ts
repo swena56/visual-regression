@@ -77,5 +77,7 @@ export async function applyRetention(db: Db, store: ArtifactStore, actor: string
       await store.delete(a.sha256);
     }
   }
+  // Thumbnails of objects deleted by older versions (before delete removed them) are swept here.
+  await store.pruneThumbs();
   return plan;
 }
