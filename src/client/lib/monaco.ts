@@ -1,4 +1,9 @@
-import * as monaco from 'monaco-editor';
+// Only the core editor plus JavaScript (syntax and the TypeScript-based checking) are loaded. The full
+// 'monaco-editor' entry also bundles CSS, HTML, JSON and ~80 tokenizers that scripts never use.
+import 'monaco-editor/esm/vs/editor/edcore.main.js';
+import 'monaco-editor/esm/vs/basic-languages/javascript/javascript.contribution.js';
+import 'monaco-editor/esm/vs/language/typescript/monaco.contribution.js';
+import * as monaco from 'monaco-editor/esm/vs/editor/editor.api.js';
 import editorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
 import tsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker';
 
@@ -8,11 +13,7 @@ import tsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker'
   },
 };
 
-let envNames: string[] = [];
-/** Project environment variable names offered after `env.` in scripts. */
-export function setEnvNames(names: string[]) {
-  envNames = names;
-}
+import { getEnvNames } from './editorEnv';
 
 let configured: Promise<void> | null = null;
 
@@ -40,6 +41,7 @@ export function configureMonaco(): Promise<void> {
       js.addExtraLib(`declare module 'puppeteer' {\n${types.puppeteer}\n}`, 'file:///types/puppeteer.d.ts');
       // Wildcard: scripts import the SDK by a relative path that depends on where they live.
       js.addExtraLib(`declare module '*sdk/index.js' {\n${types.sdk}\n}`, 'file:///types/sdk.d.ts');
+      js.addExtraLib(`declare module '@visual-regression/sdk' {\n${types.sdk}\n}`, 'file:///types/sdk-package.d.ts');
     }
 
     monaco.languages.registerCompletionItemProvider('javascript', {
@@ -53,7 +55,7 @@ export function configureMonaco(): Promise<void> {
         const word = model.getWordUntilPosition(position);
         const range = { startLineNumber: position.lineNumber, endLineNumber: position.lineNumber, startColumn: word.startColumn, endColumn: word.endColumn };
         return {
-          suggestions: envNames.map((n) => ({
+          suggestions: getEnvNames().map((n) => ({
             label: n, kind: monaco.languages.CompletionItemKind.Variable, insertText: n, range,
             detail: 'project environment variable',
           })),

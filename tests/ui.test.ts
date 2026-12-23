@@ -1,0 +1,223 @@
+// Browser tests for the web UI: the real server process serving the built client, driven with Puppeteer.
+// They cover the problems that passed every API test and were only found by using the UI (VERIFICATION.md I-1).
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { mkdir, mkdtemp, readdir, stat } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import puppeteer, { type Browser, type Page } from 'puppeteer';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { startTestDatabase, type TestDatabase } from './helpers/pg.js';
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DEMO_PORT = 4151;
+const API_PORT = 4152;
+const API = `http://127.0.0.1:${API_PORT}`;
+
+let t: TestDatabase;
+let server: ChildProcess | undefined;
+let demo: ChildProcess | undefined;
+let browser: Browser | undefined;
+let page: Page;
+let firstRunId: string;
+
+async function waitFor(check: () => Promise<boolean>, timeoutMs: number, message: string): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try { if (await check()) return; } catch { /* not ready yet */ }
+    if (Date.now() > deadline) throw new Error(message);
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
+async function api<T = any>(method: string, url: string, body?: unknown): Promise<T> {
+  const res = await fetch(`${API}${url}`, {
+    method,
+    headers: { 'x-reviewer': 'ui-test', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`${method} ${url}: ${res.status} ${text}`);
+  return (text ? JSON.parse(text) : null) as T;
+}
+
+const run = (cmd: string, args: string[], env: Record<string, string> = {}) => new Promise<void>((resolve, reject) => {
+  execFile(cmd, args, { cwd: repo, env: { ...process.env, ...env }, maxBuffer: 32 * 1024 * 1024 }, (err, _out, stderr) =>
+    (err ? reject(new Error(`${args.join(' ')} failed: ${stderr || err.message}`)) : resolve()));
+});
+
+async function newestMtime(dir: string): Promise<number> {
+  let newest = 0;
+  for (const e of await readdir(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    newest = Math.max(newest, e.isDirectory() ? await newestMtime(p) : (await stat(p)).mtimeMs);
+  }
+  return newest;
+}
+
+/** The server serves dist/client; rebuild it when it is missing or older than the client source. */
+async function ensureClientBuilt(): Promise<void> {
+  const built = await stat(path.join(repo, 'dist', 'client', 'index.html')).then((s) => s.mtimeMs, () => 0);
+  if (built > (await newestMtime(path.join(repo, 'src', 'client')))) return;
+  await run(process.execPath, [path.join(repo, 'node_modules', 'vite', 'bin', 'vite.js'), 'build']);
+}
+
+/** Which capture the viewer shows: checkpoint title plus viewport (one checkpoint has a capture per viewport). */
+const identity = () => page.$eval('main h2', (el) => {
+  const vp = [...el.closest('header')!.querySelectorAll('dl > div')].find((d) => d.querySelector('dt')?.textContent === 'Viewport');
+  return `${el.textContent} | ${vp?.querySelector('dd')?.textContent?.split(' · ')[0] ?? ''}`;
+}).catch(() => '');
+const identityIs = (want: string) => page.waitForFunction((w) => {
+  const el = document.querySelector('main h2');
+  const vp = el && [...el.closest('header')!.querySelectorAll('dl > div')].find((d) => d.querySelector('dt')?.textContent === 'Viewport');
+  return el && `${el.textContent} | ${vp?.querySelector('dd')?.textContent?.split(' · ')[0] ?? ''}` === w;
+}, { timeout: 15_000 }, want);
+
+/** Text of the element, or '' when it is absent. */
+const textOf = (sel: string) => page.$eval(sel, (el) => (el as HTMLElement).innerText).catch(() => '');
+
+async function openReview(runId = firstRunId): Promise<void> {
+  await page.goto(`${API}/#/review?runId=${runId}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('main h2', { timeout: 30_000 });
+  await page.waitForFunction(() => /\//.test(document.querySelector('main h2')?.textContent ?? ''), { timeout: 30_000 });
+}
+
+beforeAll(async () => {
+  await ensureClientBuilt();
+  t = await startTestDatabase();
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'vr-ui-'));
+  const scriptsDir = path.join(dataDir, 'scripts');
+  await mkdir(scriptsDir, { recursive: true });
+
+  demo = spawn(process.execPath, ['--import', 'tsx', 'demo-site/serve.ts'], {
+    cwd: repo, env: { ...process.env, DEMO_PORT: String(DEMO_PORT) }, stdio: 'ignore',
+  });
+  await waitFor(async () => (await fetch(`http://127.0.0.1:${DEMO_PORT}/`)).ok, 15_000, 'demo site did not start');
+
+  server = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
+    cwd: repo,
+    env: {
+      ...process.env, HOST: '127.0.0.1', PORT: String(API_PORT), DATABASE_URL: t.url, DATA_DIR: dataDir, SCRIPTS_DIR: scriptsDir,
+      BROWSER_KEY: 'chromium-ui', SECRET_KEY: 'ui-test-secret-key-0123456789', WORKER_CONCURRENCY: '2', AI_ASSIST: 'false',
+    },
+    stdio: ['ignore', 'ignore', 'inherit'],
+  });
+  await waitFor(async () => (await fetch(`${API}/api/health`)).ok, 60_000, 'API server did not start');
+
+  await run(process.execPath, ['examples/seed-demo.mjs'], { API_URL: API, SCRIPTS_DIR: scriptsDir, DEMO_URL: `http://127.0.0.1:${DEMO_PORT}` });
+  const project = (await api<any[]>('GET', '/api/projects')).find((p) => p.name === 'Demo Shop');
+  const started = await api<{ id: string }>('POST', `/api/projects/${project.id}/runs`, { environment: 'demo' });
+  firstRunId = started.id;
+  await waitFor(async () => (await api('GET', `/api/runs/${firstRunId}`)).status === 'completed', 240_000, 'first run did not finish');
+
+  browser = await puppeteer.launch({
+    headless: true,
+    executablePath: process.env.CHROMIUM_PATH || undefined,
+    args: process.env.CHROMIUM_NO_SANDBOX === 'true' ? ['--no-sandbox'] : [],
+  });
+  page = await browser.newPage();
+  await page.setViewport({ width: 1440, height: 900 });
+  const consoleErrors: string[] = [];
+  page.on('pageerror', (err) => consoleErrors.push(String(err)));
+  (globalThis as any).__uiConsoleErrors = consoleErrors;
+}, 600_000);
+
+afterAll(async () => {
+  await browser?.close();
+  server?.kill();
+  demo?.kill();
+  await t?.stop();
+});
+
+describe('web UI', () => {
+  it('shows a first-run capture at a sensible size even though no comparison ran', async () => {
+    await openReview();
+    const img = await page.waitForSelector('main img[alt="current"], main img[alt="Current"]', { timeout: 30_000 });
+    await page.waitForFunction((el) => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 1, {}, img);
+    const box = await img!.boundingBox();
+    expect(box).not.toBeNull();
+    // Before the fix the fit maths used 1×1 and zoomed to 1600%.
+    expect(box!.width).toBeGreaterThan(100);
+    expect(box!.width).toBeLessThanOrEqual(1440);
+    expect(await page.$eval('main h2', (el) => (el.closest('header') as HTMLElement).innerText)).toMatch(/viewport\s*(desktop|mobile) · \d+×\d+/i);
+  });
+
+  it('moves between captures with j and k', async () => {
+    await openReview();
+    const first = await identity();
+    await page.keyboard.press('j');
+    await waitFor(async () => (await identity()) !== first, 15_000, 'j did not move to the next capture');
+    await page.keyboard.press('k');
+    await identityIs(first);
+  });
+
+  it('opens the shortcut list with ? without typing ? into its search', async () => {
+    await openReview();
+    await page.keyboard.type('?');
+    await page.waitForSelector('[role="dialog"][aria-label="Keyboard shortcuts"] input');
+    expect(await page.$eval('[role="dialog"][aria-label="Keyboard shortcuts"] input', (el) => (el as HTMLInputElement).value)).toBe('');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('[role="dialog"][aria-label="Keyboard shortcuts"]', { hidden: true });
+  });
+
+  it('promotes with p, a typed comment and Enter, then marks the capture as the current reference', async () => {
+    await openReview();
+    const title = await identity();
+    await page.keyboard.press('p');
+    const input = '[role="dialog"][aria-label="Promote to reference"] input';
+    await page.waitForSelector(input);
+    // The shortcut key must not land in the comment.
+    expect(await page.$eval(input, (el) => (el as HTMLInputElement).value)).toBe('');
+    await page.waitForFunction(() => /ready/.test(document.querySelector('[role="dialog"][aria-label="Promote to reference"]')?.textContent ?? ''));
+    await page.type(input, 'baseline from ui test');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('[role="dialog"][aria-label="Promote to reference"]', { hidden: true, timeout: 30_000 });
+
+    const heads = await api<any[]>('GET', '/api/references');
+    expect(heads.filter((h) => h.current_revision === 1).length).toBeGreaterThanOrEqual(1);
+
+    // Re-open the same capture: it is now the reference, so no "no reference" banner or historical warning.
+    await openReview();
+    // Go to the top of the list first: the viewer may open on any capture, and j/k stop at the ends.
+    for (let i = 0; i < 12; i++) await page.keyboard.press('k');
+    await new Promise((r) => setTimeout(r, 300));
+    for (let i = 0; i < 12 && (await identity()) !== title; i++) {
+      const before = await identity();
+      await page.keyboard.press('j');
+      await waitFor(async () => (await identity()) !== before, 5_000, 'j did not move').catch(() => undefined);
+    }
+    expect(await identity()).toBe(title);
+    await page.waitForFunction(() => /This capture is the current reference \(r1\)/.test(document.querySelector('main h2')?.closest('header')?.textContent ?? ''), { timeout: 15_000 });
+    const header = await page.$eval('main h2', (el) => (el.closest('header') as HTMLElement).innerText);
+    expect(header).not.toMatch(/Historical result/);
+    expect(header).not.toMatch(/No reference has been established/);
+  });
+
+  it('opens the scenario script with e, on the Code tab for a hand-written script', async () => {
+    await openReview();
+    await page.keyboard.press('e');
+    await page.waitForFunction(() => location.hash.startsWith('#/projects?id='), { timeout: 15_000 });
+    // Monaco is loaded on demand when the Code tab opens.
+    await page.waitForSelector('.monaco-editor', { timeout: 60_000 });
+    const active = await page.$$eval('button.bg-blue-600', (els) => els.map((e) => e.textContent?.trim()));
+    expect(active).toContain('code');
+  });
+
+  it('counts pending checkpoints once on the dashboard, not once per run', async () => {
+    const project = (await api<any[]>('GET', '/api/projects')).find((p) => p.name === 'Demo Shop');
+    const second = await api<{ id: string }>('POST', `/api/projects/${project.id}/runs`, { environment: 'demo' });
+    await waitFor(async () => (await api('GET', `/api/runs/${second.id}`)).status === 'completed', 240_000, 'second run did not finish');
+    const pendingLatest = (await api<any>('GET', `/api/captures?runId=${second.id}&limit=100`)).items
+      .filter((c: any) => c.review_status === 'pending' && ['visual_change', 'missing_reference', 'unstable'].includes(c.status)).length;
+    const dash = await api<any>('GET', '/api/dashboard');
+    const row = (dash.projects ?? dash).find((p: any) => p.name === 'Demo Shop');
+    expect(row.pending_review).toBe(pendingLatest);
+
+    await page.goto(`${API}/#/dashboard`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction((n) => document.body.innerText.includes(`${n} checkpoint`), { timeout: 15_000 }, pendingLatest);
+  });
+
+  it('had no uncaught page errors', () => {
+    expect((globalThis as any).__uiConsoleErrors).toEqual([]);
+  });
+});

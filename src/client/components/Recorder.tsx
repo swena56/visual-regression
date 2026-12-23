@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { plural } from '../lib/format';
 import { api, ApiError } from '../lib/api';
+import { useLiveFrame } from '../lib/liveFrame';
+import { confirmDialog } from './Dialogs';
 import type { Step } from '../../shared/steps';
 
 interface Candidate { selector: string; strategy: string; count: number; unique: boolean }
@@ -10,9 +13,14 @@ type Mode = SessionState['mode'];
 const LABEL: Partial<Record<Step['type'], string>> = {
   navigate: 'Navigate', click: 'Click', type: 'Enter text', press: 'Press key', scroll: 'Scroll',
   waitForReady: 'Wait for visual stability', mask: 'Mask', capture: 'Checkpoint',
+  check: 'Check', wait: 'Wait', setCookie: 'Set cookie', setStorage: 'Set storage', assertUrl: 'Assert URL', useGroup: 'Use group',
 };
 
 function describe(step: Step): string {
+  return step.disabled ? `${describeStep(step)} (disabled)` : describeStep(step);
+}
+
+function describeStep(step: Step): string {
   switch (step.type) {
     case 'navigate': return `${LABEL.navigate}: ${step.url}`;
     case 'click': return `${LABEL.click}: ${step.selector}`;
@@ -21,23 +29,40 @@ function describe(step: Step): string {
     case 'scroll': return `${LABEL.scroll}: y=${step.y ?? 0}`;
     case 'mask': return `${LABEL.mask}: ${step.selectors.join(', ')}`;
     case 'capture': return `${LABEL.capture}: ${step.key}`;
-    default: return LABEL[step.type] ?? step.type;
+    case 'useGroup': return `${LABEL.useGroup}: ${step.group}`;
+    case 'assertUrl': return `${LABEL.assertUrl}: ${step.includes}`;
+    case 'wait': return `${LABEL.wait}: ${step.ms} ms`;
+    default: {
+      const label = LABEL[step.type] ?? step.type;
+      return 'selector' in step && step.selector ? `${label}: ${step.selector}` : label;
+    }
   }
 }
 
 /** Interactive recorder: a live screenshot of a headless browser the user drives. Steps are added to the scenario only on "Add to scenario". */
-export function Recorder({ projectId, environments, viewports, onAppend, onClose, debugSteps }: {
+interface SelectorCheck { index: number; type: string; field: string; selector: string; expect: 'one' | 'some'; count: number; visible: number; problem: string | null; group?: { name: string; position: number } }
+
+export function Recorder({ projectId, environments, viewports, onAppend, onClose, debugSteps, runTo, onApply, defaultViewport }: {
   projectId: string; environments: string[]; viewports: string[];
   onAppend: (steps: Step[]) => void; onClose: () => void;
   /** When set, the panel opens in step-debugging mode with these steps loaded; nothing is added to the scenario. */
   debugSteps?: Step[];
+  /** Debugging: after starting, run the steps before this index automatically, then stop. */
+  runTo?: number;
+  /** Debugging: called with the steps changed in the debugger (such as fixed selectors) when the user applies them to the builder. */
+  onApply?: (changes: { index: number; step: Step }[]) => void;
+  defaultViewport?: string;
 }) {
   const [env, setEnv] = useState(environments[0] ?? '');
-  const [viewport, setViewport] = useState(viewports.includes('desktop') ? 'desktop' : (viewports[0] ?? ''));
+  const [viewport, setViewport] = useState(
+    defaultViewport && viewports.includes(defaultViewport) ? defaultViewport : viewports.includes('desktop') ? 'desktop' : (viewports[0] ?? ''));
+  /** The steps as loaded into the debug session, to tell which ones were changed here. */
+  const initialSteps = useRef<string[] | null>(null);
   const [startPath, setStartPath] = useState('/');
   const [session, setSession] = useState<SessionState | null>(null);
-  const [tick, setTick] = useState(0);
-  const [frameOk, setFrameOk] = useState(true);
+  // Set while the session is being deleted, so the frame poller stops first (no request to a session that is gone).
+  const [closing, setClosing] = useState(false);
+  const frame = useLiveFrame(closing ? null : (session?.id ?? null));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<ElementInfo | null>(null);
@@ -45,18 +70,14 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
   const [navText, setNavText] = useState('/');
   const [checkKey, setCheckKey] = useState('');
   const [results, setResults] = useState<Record<number, string>>({});
+  /** Selector re-check findings per step index (from "Check selectors"). */
+  const [selectorChecks, setSelectorChecks] = useState<Record<number, SelectorCheck[]> | null>(null);
+  const [checkSummary, setCheckSummary] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ index: number; value: string } | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const wheelDelta = useRef(0);
   const wheelBusy = useRef(false);
   const sessionRef = useRef<string | null>(null);
-
-  // Screen refresh while a session is live.
-  useEffect(() => {
-    if (!session) return;
-    const t = setInterval(() => setTick((n) => n + 1), 400);
-    return () => clearInterval(t);
-  }, [session]);
 
   // Close the browser session if the panel unmounts without finishing.
   useEffect(() => () => {
@@ -72,8 +93,39 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
         body: { projectId, environment: env, viewport, startPath, ...(debugSteps ? { steps: debugSteps } : {}) },
       });
       sessionRef.current = s.id;
-      setSession(s); setFrameOk(true); setNavText(s.url);
+      initialSteps.current = s.steps.map((x) => JSON.stringify(x));
+      setSession(s); setNavText(s.url);
+      if (debugSteps && runTo && runTo > 0) {
+        // "Run up to here": replay the earlier steps so the chosen step can be tried in context.
+        for (;;) {
+          const r = await runNext(false);
+          if (!r.ok || r.done || r.cursor >= runTo) break;
+        }
+      }
     } catch (e) { fail(e); } finally { setBusy(false); }
+  };
+
+  /** Indices of steps that differ from what was loaded (edited selectors), plus steps added in the debugger. */
+  const changedIdx = session && initialSteps.current
+    ? session.steps.flatMap((st, i) => (JSON.stringify(st) !== initialSteps.current![i] ? [i] : []))
+    : [];
+
+  const applyChanges = async () => {
+    if (!session || !onApply) return;
+    onApply(changedIdx.map((index) => ({ index, step: session.steps[index] })));
+    await cancel();
+  };
+
+  const closeDebugger = async () => {
+    if (onApply && changedIdx.length > 0) {
+      const apply = await confirmDialog({
+        title: `Apply ${plural(changedIdx.length, 'change')} to the builder?`,
+        message: 'Steps were changed in the debugger (for example a fixed selector). Apply them to the builder, or close and discard them.',
+        confirmLabel: 'Apply to builder', cancelLabel: 'Discard',
+      });
+      if (apply) { await applyChanges(); return; }
+    }
+    await cancel();
   };
 
   const act = async (fn: () => Promise<unknown>) => {
@@ -85,6 +137,7 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
     if (!sessionRef.current) return;
     const s = await api<SessionState>(`/api/recorder/sessions/${sessionRef.current}`);
     setSession(s);
+    frame.refreshNow();
   };
 
   const input = (body: Record<string, unknown>) => api<any>(`/api/recorder/sessions/${sessionRef.current}/input`, { body });
@@ -122,15 +175,22 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
   const finish = async () => {
     if (!session) return;
     const steps = session.steps;
-    await api(`/api/recorder/sessions/${session.id}`, { method: 'DELETE' }).catch(() => undefined);
-    sessionRef.current = null;
+    setClosing(true);
+    releaseSession();
     onAppend(steps);
     onClose();
   };
 
-  const cancel = async () => {
-    if (sessionRef.current) await api(`/api/recorder/sessions/${sessionRef.current}`, { method: 'DELETE' }).catch(() => undefined);
+  /** Deletes the browser session in the background: closing the browser can take a while, and the panel should not wait for it. */
+  const releaseSession = () => {
+    const id = sessionRef.current;
     sessionRef.current = null;
+    if (id) void api(`/api/recorder/sessions/${id}`, { method: 'DELETE' }).catch(() => undefined);
+  };
+
+  const cancel = async () => {
+    setClosing(true);
+    releaseSession();
     onClose();
   };
 
@@ -138,9 +198,10 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
 
   /** Runs the next debug step. A failure stops the sequence and keeps the cursor on that step. */
   const runNext = async (skip: boolean) => {
-    const r = await api<{ index: number; ok: boolean; detail: string; done: boolean }>(
+    const r = await api<{ index: number; ok: boolean; detail: string; done: boolean; cursor: number; steps: Step[] }>(
       `/api/recorder/sessions/${sessionRef.current}/next`, { body: { skip } });
-    if (session && r.index < session.steps.length) {
+    // Uses the response's step count: right after start, the `session` in this closure is still null.
+    if (r.index < r.steps.length) {
       setResults((p) => ({ ...p, [r.index]: r.ok ? (skip ? 'skipped' : `ok: ${r.detail}`) : `failed: ${r.detail}` }));
     }
     await refresh();
@@ -159,6 +220,22 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
         const r = await runNext(false);
         if (!r.ok || r.done) break;
       }
+    })().catch(fail).finally(() => setBusy(false));
+  };
+
+  /** Runs the remaining steps and reports, per selector, whether it matches nothing or more than one element. */
+  const checkSelectors = () => {
+    setBusy(true); setError(null); setCheckSummary(null);
+    (async () => {
+      const r = await api<{ results: SelectorCheck[]; stoppedAt: { index: number; detail: string } | null }>(
+        `/api/recorder/sessions/${sessionRef.current}/check-selectors`, { body: {} });
+      const byStep: Record<number, SelectorCheck[]> = {};
+      for (const c of r.results) (byStep[c.index] ??= []).push(c);
+      setSelectorChecks(byStep);
+      if (r.stoppedAt) setResults((p) => ({ ...p, [r.stoppedAt!.index]: `failed: ${r.stoppedAt!.detail}` }));
+      const bad = r.results.filter((c) => c.problem).length;
+      setCheckSummary(`Checked ${r.results.length} selector${r.results.length === 1 ? '' : 's'}: ${bad === 0 ? 'all match as expected' : `${bad} need attention`}${r.stoppedAt ? `. Stopped at step ${r.stoppedAt.index + 1}, which failed` : ''}.`);
+      await refresh();
     })().catch(fail).finally(() => setBusy(false));
   };
 
@@ -208,10 +285,13 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
           </label>
         </div>
         <p className="mt-3 text-sm text-slate-500">The browser stays on the environment's address; links to other sites are blocked.</p>
+        {debugSteps && runTo !== undefined && runTo > 0 && (
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">Steps 1–{runTo} run automatically after the page opens, then the debugger stops at step {runTo + 1}.</p>
+        )}
         {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
         <div className="mt-4 flex justify-end gap-2">
           <button onClick={cancel} className="rounded border border-slate-300 px-3 py-1.5 text-sm dark:border-slate-700">Cancel</button>
-          <button disabled={busy || !env || !viewport} onClick={start} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40">{busy ? 'Starting…' : debugSteps ? 'Start debugging' : 'Start recording'}</button>
+          <button disabled={busy || !env || !viewport} onClick={start} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40">{busy ? 'Starting…' : debugSteps ? (runTo ? `Start and run to step ${runTo + 1}` : 'Start debugging') : 'Start recording'}</button>
         </div>
       </Shell>
     );
@@ -223,7 +303,7 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
   );
 
   return (
-    <Shell title={debugSteps ? 'Debug steps' : 'Record a scenario'} onClose={cancel} wide>
+    <Shell title={debugSteps ? 'Debug steps' : 'Record a scenario'} onClose={debugSteps ? closeDebugger : cancel} wide>
       {debugSteps && (
         <div className="mb-3 flex flex-wrap items-center gap-2 rounded border border-blue-300 bg-blue-50 p-2 text-sm dark:bg-blue-950">
           <span className="mr-auto">
@@ -235,6 +315,10 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
           <button disabled={busy || session.cursor >= session.steps.length} onClick={() => stepOnce(false)} className="rounded bg-blue-600 px-3 py-1 text-white disabled:opacity-40">Run next step</button>
           <button disabled={busy || session.cursor >= session.steps.length} onClick={runAll} className="rounded border border-slate-300 px-3 py-1 disabled:opacity-40 dark:border-slate-700">Run to end</button>
           <button disabled={busy || session.cursor >= session.steps.length} onClick={() => stepOnce(true)} className="rounded border border-slate-300 px-3 py-1 disabled:opacity-40 dark:border-slate-700">Skip step</button>
+          <button disabled={busy || session.cursor >= session.steps.length} onClick={checkSelectors}
+            title="Run the remaining steps and report selectors that match nothing or more than one element"
+            className="rounded border border-slate-300 px-3 py-1 disabled:opacity-40 dark:border-slate-700">Check selectors</button>
+          {checkSummary && <span className="w-full text-xs">{checkSummary}</span>}
         </div>
       )}
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_340px]">
@@ -245,13 +329,15 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
           </div>
           <div className="overflow-auto rounded border border-slate-300 bg-slate-100 dark:border-slate-700 dark:bg-slate-950" style={{ maxHeight: '60vh' }}
             onWheel={onWheel}>
-            {frameOk ? (
-              <img ref={imgRef} key={tick} alt="Live page" onClick={onFrameClick}
-                src={`/api/recorder/sessions/${session.id}/frame?t=${tick}`}
-                onError={() => setFrameOk(false)}
-                className={`block w-full cursor-crosshair ${session.mode === 'mask' ? 'cursor-cell' : ''}`} />
-            ) : (
+            {frame.lost ? (
               <p className="p-6 text-sm text-slate-500">The live view stopped. Close and start a new recording.</p>
+            ) : frame.src ? (
+              <img ref={imgRef} alt="Live page" onClick={onFrameClick} src={frame.src} draggable={false}
+                className={`block w-full select-none ${session.mode === 'mask' ? 'cursor-cell' : 'cursor-crosshair'}`} />
+            ) : (
+              // Keeps the page's shape while the first frame loads, so the panel does not jump.
+              <div className="flex w-full items-center justify-center text-sm text-slate-500"
+                style={{ aspectRatio: `${session.viewport.width} / ${session.viewport.height}` }}>Loading live view…</div>
             )}
           </div>
           <p className="mt-1 text-xs text-slate-500">
@@ -265,7 +351,7 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
               {info.candidates.map((c) => (
                 <div key={c.selector} className="flex items-center gap-2 py-0.5">
                   <code className="min-w-0 flex-1 truncate text-xs">{c.selector}</code>
-                  <span className={`rounded px-1.5 text-[11px] ${c.unique ? 'bg-green-100 text-green-800' : 'bg-amber-100 text-amber-800'}`}>
+                  <span className={`rounded px-1.5 text-[12px] ${c.unique ? 'bg-green-100 text-green-800' : 'bg-amber-100 text-amber-800'}`}>
                     {c.unique ? 'unique' : `${c.count} matches`}
                   </span>
                   {c.unique && <button onClick={() => addFromInspect(c.selector)} disabled={busy} className="text-xs text-blue-600 underline">add click</button>}
@@ -305,6 +391,7 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
                 <div className="flex items-start gap-2">
                   <span className="w-5 text-right text-xs text-slate-500">{i + 1}</span>
                   <span className="min-w-0 flex-1 break-words">{describe(step)}</span>
+                  {debugSteps && changedIdx.includes(i) && <span title="Changed in the debugger" className="rounded bg-amber-100 px-1.5 text-[11px] text-amber-800 dark:bg-amber-950 dark:text-amber-200">changed</span>}
                   <button title="Test on the live page" disabled={busy} onClick={() => testStep(i)} className="text-xs text-blue-600 underline">test</button>
                   {!debugSteps && <button title="Remove" disabled={busy} onClick={() => removeStep(i)} className="text-xs text-red-600">×</button>}
                 </div>
@@ -318,6 +405,11 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
                   <button onClick={() => setEditing({ index: i, value: (step as { selector: string }).selector })} className="mt-1 text-xs text-slate-500 underline">edit selector</button>
                 ) : null}
                 {results[i] && <div className={`mt-1 text-xs ${results[i].startsWith('ok') ? 'text-green-700' : 'text-red-600'}`}>{results[i]}</div>}
+                {selectorChecks?.[i]?.map((c, k) => (
+                  <div key={k} className={`mt-1 break-all text-xs ${c.problem ? 'text-amber-700 dark:text-amber-300' : 'text-green-700'}`}>
+                    {c.group && <span className="text-slate-500">group "{c.group.name}" step {c.group.position}: </span>}<code>{c.selector}</code>: {c.problem ?? (c.count === 1 ? 'unique match' : `${c.count} matches`)}
+                  </div>
+                ))}
               </li>
             ))}
           </ol>
@@ -327,14 +419,19 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
       <div className="mt-4 flex items-center justify-end gap-2">
         {debugSteps ? (
           <>
-            <span className="mr-auto text-xs text-slate-500">Debugging does not change the scenario. Edit steps in the builder, then save.</span>
-            <button onClick={cancel} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white">Close debugger</button>
+            <span className="mr-auto text-xs text-slate-500">
+              {onApply ? 'Selector fixes made here can be applied to the builder. Nothing is saved until you save the builder.' : 'Debugging does not change the scenario. Edit steps in the builder, then save.'}
+            </span>
+            {onApply && changedIdx.length > 0 && (
+              <button onClick={applyChanges} disabled={busy} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40">Apply {plural(changedIdx.length, 'change')} to builder</button>
+            )}
+            <button onClick={closeDebugger} className={`rounded px-3 py-1.5 text-sm ${onApply && changedIdx.length > 0 ? 'border border-slate-300 dark:border-slate-700' : 'bg-blue-600 text-white'}`}>Close debugger</button>
           </>
         ) : (
           <>
             <span className="mr-auto text-xs text-slate-500">Steps are added to the scenario only when you choose Add to scenario.</span>
             <button onClick={cancel} className="rounded border border-slate-300 px-3 py-1.5 text-sm dark:border-slate-700">Discard</button>
-            <button onClick={finish} disabled={session.steps.length === 0 || busy} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40">Add {session.steps.length} step(s) to scenario</button>
+            <button onClick={finish} disabled={session.steps.length === 0 || busy} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40">Add {plural(session.steps.length, 'step')} to scenario</button>
           </>
         )}
       </div>

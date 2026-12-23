@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 export type Theme = 'light' | 'dark' | 'system';
 
@@ -20,6 +20,20 @@ export function useTheme(): [Theme, (t: Theme) => void] {
     return () => mq.removeEventListener('change', onChange);
   }, [theme]);
   return [theme, setTheme];
+}
+
+/** A value kept in localStorage as JSON (layout widths, collapsed panels, filters). Falls back to `initial` when missing or unreadable. */
+export function usePersisted<T extends string | number | boolean>(key: string, initial: T): [T, (v: T) => void] {
+  const [value, setValue] = useState<T>(() => {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return initial;
+    try { return JSON.parse(raw) as T; } catch { return initial; }
+  });
+  const set = useCallback((v: T) => {
+    setValue(v);
+    localStorage.setItem(key, JSON.stringify(v));
+  }, [key]);
+  return [value, set];
 }
 
 /** Hash router: '#/review?runId=…' → { path: 'review', params }. */

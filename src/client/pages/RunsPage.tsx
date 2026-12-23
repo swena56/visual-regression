@@ -1,5 +1,9 @@
 import { useEffect, useState } from 'react';
+import { confirmDialog } from '../components/Dialogs';
 import { api } from '../lib/api';
+import { plural } from '../lib/format';
+
+const FINISHED = new Set(['done', 'script_failure', 'infra_failure', 'cancelled']);
 
 interface RunRow {
   id: string; project_name: string; environment: string; status: string; cancel_requested: boolean;
@@ -22,7 +26,7 @@ const STATUS_STYLE: Record<string, string> = {
 };
 
 export const Badge = ({ status }: { status: string }) => (
-  <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${STATUS_STYLE[status] ?? 'bg-slate-100 text-slate-700'}`}>
+  <span className={`rounded px-1.5 py-0.5 text-[12px] font-medium ${STATUS_STYLE[status] ?? 'bg-slate-100 text-slate-700'}`}>
     {status.replace(/_/g, ' ')}
   </span>
 );
@@ -39,21 +43,24 @@ export function RunsPage({ navigate, runId }: { navigate: (to: string) => void; 
     return () => { alive = false; clearInterval(t); };
   }, []);
 
+  // With no run chosen, show the newest one rather than an empty pane.
+  const shownId = runId ?? runs?.[0]?.id ?? null;
+
   return (
     <div className="flex h-full">
       <section className="w-96 shrink-0 overflow-auto border-r border-slate-200 dark:border-slate-800">
-        <header className="border-b border-slate-200 px-3 py-2 font-semibold dark:border-slate-800">Test runs</header>
+        <header className="flex h-11 items-center justify-between border-b border-slate-200 px-3 font-semibold dark:border-slate-800">Test runs{runs && <span className="text-xs font-normal text-slate-500">{runs.length} shown</span>}</header>
         {error && <p className="p-3 text-red-600">{error}</p>}
         <ul>
           {(runs ?? []).map((r) => (
             <li key={r.id}>
               <button onClick={() => navigate(`/runs?id=${r.id}`)}
-                className={`w-full border-b border-slate-100 px-3 py-2 text-left dark:border-slate-900 ${runId === r.id ? 'bg-blue-50 dark:bg-slate-800' : 'hover:bg-slate-50 dark:hover:bg-slate-900'}`}>
+                className={`w-full border-b border-slate-100 px-3 py-2 text-left dark:border-slate-900 ${shownId === r.id ? 'bg-blue-50 dark:bg-slate-800' : 'hover:bg-slate-50 dark:hover:bg-slate-900'}`}>
                 <div className="flex items-center justify-between">
                   <span className="font-medium">{r.project_name} · {r.environment}</span>
                   <Badge status={r.cancel_requested && r.status !== 'cancelled' ? 'cancelled' : r.status} />
                 </div>
-                <div className="text-xs text-slate-500">{new Date(r.created_at).toLocaleString()} · {r.item_finished}/{r.item_total} items</div>
+                <div className="text-xs text-slate-500">{new Date(r.created_at).toLocaleString()} · {r.item_finished}/{plural(r.item_total, 'item')}</div>
               </button>
             </li>
           ))}
@@ -61,7 +68,8 @@ export function RunsPage({ navigate, runId }: { navigate: (to: string) => void; 
         </ul>
       </section>
       <section className="min-w-0 flex-1 overflow-auto p-4">
-        {runId ? <RunDetailView key={runId} runId={runId} navigate={navigate} /> : <p className="text-slate-500">Select a run to see per-scenario progress and diagnostics.</p>}
+        {shownId ? <RunDetailView key={shownId} runId={shownId} navigate={navigate} />
+          : runs && <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-slate-500"><p className="text-sm font-medium text-slate-700 dark:text-slate-200">No runs yet</p><p>Start a run from a project to see per-scenario progress and diagnostics here.</p><button onClick={() => navigate('/projects')} className="mt-1 rounded-md bg-blue-600 px-3 py-1.5 text-white hover:bg-blue-700">Go to projects</button></div>}
       </section>
     </div>
   );
@@ -82,6 +90,9 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
   if (!run) return <p className="text-slate-500">Loading…</p>;
   const active = run.status === 'queued' || run.status === 'running';
   const counts = Object.entries(run.captureCounts);
+  const finished = run.items.filter((i) => FINISHED.has(i.status)).length;
+  const total = run.items.length;
+  const pct = total ? Math.round((finished / total) * 100) : 0;
 
   return (
     <div className="space-y-4">
@@ -90,43 +101,51 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
           <h1 className="text-lg font-semibold">{run.project_name} · {run.environment}</h1>
           <div className="mono text-xs text-slate-500">{run.base_url} · started by {run.requested_by}</div>
           <div className="mt-1 flex items-center gap-2"><Badge status={run.cancel_requested && run.status !== 'cancelled' ? 'cancelled' : run.status} />
-            <span className="text-xs text-slate-500">{run.item_finished}/{run.item_total} items finished</span></div>
+            <span className="text-xs text-slate-500">{finished} of {plural(total, 'item')} finished</span></div>
+          {active && (
+            <div className="mt-2 h-1.5 w-72 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+              <div className="h-full rounded-full bg-blue-600 transition-[width] duration-500" style={{ width: `${pct}%` }} />
+            </div>
+          )}
         </div>
         <div className="flex gap-2">
-          <button onClick={() => navigate(`/review?runId=${run.id}`)} className="rounded border border-slate-300 px-3 py-1.5 dark:border-slate-700">Open in review</button>
-          <button disabled={!active || run.cancel_requested}
-            onClick={() => window.confirm('Cancel this run? Running browsers will be terminated.') && api(`/api/runs/${run.id}/cancel`, { body: {} }).then(() => setError(null)).catch((e) => setError(e.message))}
-            className="rounded bg-red-600 px-3 py-1.5 text-white disabled:opacity-40">Cancel run</button>
+          <button onClick={() => navigate(`/review?runId=${run.id}`)} disabled={counts.length === 0} className="rounded border border-slate-300 px-3 py-1.5 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800">Open in review</button>
+          {active && <button disabled={run.cancel_requested}
+            onClick={async () => (await confirmDialog({ title: 'Cancel this run?', message: 'Running browsers are terminated. Captures already taken are kept.', confirmLabel: 'Cancel run', cancelLabel: 'Keep running', danger: true })) && api(`/api/runs/${run.id}/cancel`, { body: {} }).then(() => setError(null)).catch((e) => setError(e.message))}
+            className="rounded bg-red-600 px-3 py-1.5 text-white disabled:opacity-40">{run.cancel_requested ? 'Cancelling…' : 'Cancel run'}</button>}
         </div>
       </div>
       {error && <p className="text-sm text-red-600">{error}</p>}
       <div className="flex flex-wrap gap-2 text-xs">
-        {counts.length === 0 && <span className="text-slate-500">No captures recorded yet.</span>}
+        {counts.length === 0 && <span className="text-slate-500">{active ? 'No captures recorded yet.' : 'This run recorded no captures.'}</span>}
         {counts.map(([k, n]) => <span key={k} className="rounded border border-slate-300 px-2 py-1 dark:border-slate-700"><Badge status={k} /> {n}</span>)}
       </div>
+      <div className="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800">
       <table className="w-full text-left text-sm">
-        <thead className="text-xs uppercase text-slate-500">
-          <tr><th className="py-1">Scenario</th><th>Viewport</th><th>Status</th><th>Captures</th><th>Attempts</th><th>Detail</th></tr>
+        <thead className="bg-slate-50 text-xs text-slate-500 dark:bg-slate-900">
+          <tr><th className="px-3 py-2 font-medium">Scenario</th><th className="px-3 py-2 font-medium">Viewport</th><th className="px-3 py-2 font-medium">Status</th><th className="px-3 py-2 font-medium">Captures</th><th className="px-3 py-2 font-medium">Attempts</th><th className="px-3 py-2 font-medium">Detail</th></tr>
         </thead>
         <tbody>
           {run.items.map((i) => (
             <tr key={i.id} className="border-t border-slate-200 align-top dark:border-slate-800">
-              <td className="py-2 font-medium">{i.scenario_name}</td>
-              <td>{i.viewport}</td>
-              <td><Badge status={i.status} /></td>
-              <td>{i.capture_count}</td>
-              <td>{i.attempts}</td>
-              <td className="max-w-md text-xs text-slate-600 dark:text-slate-300">
+              <td className="px-3 py-2.5 font-medium">{i.scenario_name}</td>
+              <td className="px-3 py-2.5">{i.viewport}</td>
+              <td className="px-3 py-2.5"><Badge status={i.status} /></td>
+              <td className="px-3 py-2.5">{i.capture_count}</td>
+              <td className="px-3 py-2.5">{i.attempts}</td>
+              <td className="max-w-md px-3 py-2.5 text-xs text-slate-600 dark:text-slate-300">
                 {i.error && <div className="text-red-600">{i.error}</div>}
+                {i.status === 'done' && i.capture_count === 0 && <div className="text-amber-700 dark:text-amber-300">Finished without capturing anything. Add a checkpoint step to the scenario.</div>}
                 {i.diagnostics?.pageErrors?.map((e, k) => <div key={k} className="mono">page error: {e}</div>)}
                 {i.diagnostics?.consoleErrors?.slice(0, 5).map((e, k) => <div key={k} className="mono">console: {e}</div>)}
                 {i.diagnostics?.failedRequests?.slice(0, 5).map((e, k) => <div key={k} className="mono">request: {e}</div>)}
-                {i.diagnostics?.browserVersion && <div className="text-slate-400">{i.diagnostics.browserVersion}</div>}
+                {i.diagnostics?.browserVersion && <div className="text-slate-500">{i.diagnostics.browserVersion}</div>}
               </td>
             </tr>
           ))}
         </tbody>
       </table>
+      </div>
     </div>
   );
 }

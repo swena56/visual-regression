@@ -12,8 +12,9 @@ export function reviewerName(): string {
   return localStorage.getItem('vr.reviewer') || 'local-reviewer';
 }
 
-export async function api<T = any>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function api<T = any>(path: string, opts: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
   const res = await fetch(path, {
+    signal: opts.signal,
     method: opts.method ?? (opts.body === undefined ? 'GET' : 'POST'),
     headers: {
       Accept: 'application/json',
@@ -29,3 +30,5 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
 }
 
 export const artifactUrl = (sha: string | null | undefined) => (sha ? `/api/artifacts/${sha}` : null);
+/** Scaled WebP copy for lists and thumbnails; the full image is fetched only when a capture is opened. */
+export const thumbUrl = (sha: string | null | undefined, width = 192) => (sha ? `/api/artifacts/${sha}/thumb?w=${width}` : null);

@@ -1,4 +1,6 @@
 import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react';
+import { confirmDialog } from '../components/Dialogs';
+import { plural } from '../lib/format';
 import { api, ApiError } from '../lib/api';
 import type { ScenarioRef } from '../components/ScenarioStudio';
 
@@ -22,9 +24,12 @@ interface Settings {
 type Scenario = ScenarioRef;
 interface ProjectDetail { id: string; name: string; settings: Settings; scenarios: Scenario[] }
 
-export function ProjectsPage({ navigate }: { navigate: (to: string) => void }) {
+export function ProjectsPage({ navigate, initialProjectId = null, initialScenarioId = null }: {
+  navigate: (to: string) => void; initialProjectId?: string | null; initialScenarioId?: string | null;
+}) {
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(initialProjectId);
+  useEffect(() => { if (initialProjectId) setSelected(initialProjectId); }, [initialProjectId]);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
@@ -71,7 +76,7 @@ export function ProjectsPage({ navigate }: { navigate: (to: string) => void }) {
                 className={`w-full px-3 py-2 text-left ${selected === p.id ? 'bg-blue-50 dark:bg-slate-800' : 'hover:bg-slate-100 dark:hover:bg-slate-900'}`}
               >
                 <div className="font-medium">{p.name}</div>
-                <div className="text-xs text-slate-500">{p.scenario_count} scenario(s) · {Object.keys(p.settings.environments).join(', ') || 'no environments'}</div>
+                <div className="text-xs text-slate-500">{plural(p.scenario_count, 'scenario')} · {Object.keys(p.settings.environments).join(', ') || 'no environments'}</div>
               </button>
             </li>
           ))}
@@ -81,7 +86,8 @@ export function ProjectsPage({ navigate }: { navigate: (to: string) => void }) {
       <section className="min-w-0 flex-1 overflow-auto p-4">
         {error && <div className="mb-3 rounded border border-red-300 bg-red-50 p-2 text-red-800 dark:bg-red-950 dark:text-red-200">{error}</div>}
         {selected ? (
-          <ProjectView key={selected} projectId={selected} navigate={navigate} onError={setError} />
+          <ProjectView key={selected} projectId={selected} navigate={navigate} onError={setError}
+            openScenarioId={selected === initialProjectId ? initialScenarioId : null} />
         ) : (
           <p className="text-slate-500">Create a project to get started. Each project has environments, viewports, comparison and stability defaults, and scenarios.</p>
         )}
@@ -118,7 +124,9 @@ function CreateProject({ onCreated, onError }: { onCreated: (id: string) => void
   );
 }
 
-function ProjectView({ projectId, navigate, onError }: { projectId: string; navigate: (to: string) => void; onError: (m: string) => void }) {
+function ProjectView({ projectId, navigate, onError, openScenarioId }: {
+  projectId: string; navigate: (to: string) => void; onError: (m: string) => void; openScenarioId?: string | null;
+}) {
   const [project, setProject] = useState<ProjectDetail | null>(null);
   const [editing, setEditing] = useState<Scenario | null>(null);
   const [showAdd, setShowAdd] = useState(false);
@@ -132,6 +140,12 @@ function ProjectView({ projectId, navigate, onError }: { projectId: string; navi
     setViewports((cur) => (cur.length ? cur : Object.keys(p.settings.viewports)));
   }).catch((e) => onError(e.message));
   useEffect(() => { load(); }, [projectId]);
+  // A link such as #/projects?id=…&scenario=… (from the Review page) opens that scenario's studio once the project loads.
+  useEffect(() => {
+    if (!project || !openScenarioId) return;
+    const s = project.scenarios.find((x) => x.id === openScenarioId);
+    if (s) setEditing(s);
+  }, [project?.id, openScenarioId]);
 
   if (!project) return <p className="text-slate-500">Loading…</p>;
 
@@ -154,7 +168,7 @@ function ProjectView({ projectId, navigate, onError }: { projectId: string; navi
       <div>
         <div className="flex items-center gap-3">
           <h1 className="text-xl font-semibold">{project.name}</h1>
-          <a href={`/api/projects/${projectId}/export`} className="text-xs text-blue-600 underline" title="Download settings, scripts and current references. Sign-in passwords are not included.">Export</a>
+          <a href={`/api/projects/${projectId}/export`} className="text-xs text-blue-600 underline" title="Download settings, scripts and current references. Sign-in profiles and environment variable values are not included (variable names are).">Export</a>
         </div>
         <div className="mt-1 flex flex-wrap gap-2 text-xs text-slate-500">
           <span>Timezone {project.settings.timezone}</span>
@@ -234,7 +248,7 @@ function ProjectView({ projectId, navigate, onError }: { projectId: string; navi
         <Suspense fallback={null}><ScenarioStudio
           scenario={editing}
           project={{ projectId: project.id, environments: project.settings.environments, viewports: project.settings.viewports, authProfiles: project.settings.authProfiles ?? {}, env: project.settings.env ?? {}, stepGroups: project.settings.stepGroups ?? {} }}
-          onClose={() => setEditing(null)}
+          onClose={() => { setEditing(null); if (openScenarioId) navigate(`/projects?id=${projectId}`); }}
           onChanged={load}
           onError={onError}
         /></Suspense>
@@ -320,7 +334,7 @@ function ProjectSettingsPanel({ project, onSaved, onError }: { project: ProjectD
   };
 
   const deleteGroup = async (name: string) => {
-    if (!confirm(`Delete the step group "${name}"?`)) return;
+    if (!(await confirmDialog({ title: `Delete the step group "${name}"?`, message: 'Scenarios that already use its steps keep their copies.', confirmLabel: 'Delete group', danger: true }))) return;
     try { await api(`/api/projects/${project.id}/step-groups/${encodeURIComponent(name)}`, { method: 'DELETE' }); onSaved(); } catch (err) { onError(String(err)); }
   };
 

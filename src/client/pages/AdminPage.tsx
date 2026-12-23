@@ -1,11 +1,19 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { confirmDialog } from '../components/Dialogs';
+import { plural } from '../lib/format';
 import { api, ApiError } from '../lib/api';
 
-interface Token { id: string; name: string; role: string; created_by: string; created_at: string; last_used_at: string | null; revoked_at: string | null }
-interface RetentionPreview { runs: number; artifacts: number; bytes: number; sampleRuns: { id: string; project: string; finishedAt: string }[] }
+interface Token { id: string; name: string; role: string; created_by: string; created_at: string; last_used_at: string | null; revoked_at: string | null; expires_at: string | null; expired: boolean }
+interface RetentionPreview {
+  runs: number; artifacts: number; bytes: number;
+  projects: { project: string; runs: number; oldest: string; newest: string }[];
+  sampleRuns: { id: string; project: string; finishedAt: string }[];
+}
 const ROLES = ['viewer', 'editor', 'reviewer', 'admin'] as const;
 const msg = (e: unknown) => (e instanceof ApiError ? (e.body?.message ?? e.message) : String(e));
 const when = (s: string | null) => (s ? new Date(s).toLocaleString() : '—');
+
+const EXPIRY: [string, string][] = [['30', '30 days'], ['90', '90 days'], ['365', '1 year'], ['', 'never']];
 
 /** Administrators only: API tokens and retention cleanup. The server enforces the role; this page just uses it. */
 export function AdminPage({ onError }: { onError: (m: string) => void }) {
@@ -13,6 +21,7 @@ export function AdminPage({ onError }: { onError: (m: string) => void }) {
   const [created, setCreated] = useState<{ name: string; token: string } | null>(null);
   const [name, setName] = useState('');
   const [role, setRole] = useState<(typeof ROLES)[number]>('editor');
+  const [expires, setExpires] = useState('90');
   const [preview, setPreview] = useState<RetentionPreview | null>(null);
 
   const load = () => api<Token[]>('/api/tokens').then(setTokens).catch((e) => onError(msg(e)));
@@ -21,7 +30,8 @@ export function AdminPage({ onError }: { onError: (m: string) => void }) {
   const create = async (e: FormEvent) => {
     e.preventDefault();
     try {
-      const r = await api<Token & { token: string }>('/api/tokens', { body: { name: name.trim(), role } });
+      const body = { name: name.trim(), role, ...(expires ? { expiresInDays: Number(expires) } : {}) };
+      const r = await api<Token & { token: string }>('/api/tokens', { body });
       setCreated({ name: r.name, token: r.token });
       setName('');
       await load();
@@ -29,7 +39,7 @@ export function AdminPage({ onError }: { onError: (m: string) => void }) {
   };
 
   const revoke = async (t: Token) => {
-    if (!confirm(`Revoke the token "${t.name}"? Anything using it stops working immediately.`)) return;
+    if (!(await confirmDialog({ title: `Revoke the token "${t.name}"?`, message: 'Anything using it stops working immediately.', confirmLabel: 'Revoke token', danger: true }))) return;
     try { await api(`/api/tokens/${t.id}`, { method: 'DELETE' }); await load(); } catch (err) { onError(msg(err)); }
   };
 
@@ -39,7 +49,7 @@ export function AdminPage({ onError }: { onError: (m: string) => void }) {
 
   const retentionApply = async () => {
     if (!preview) return;
-    if (!confirm(`Delete ${preview.runs} run(s) and ${preview.artifacts} image(s)? This cannot be undone. Promoted-reference history is kept.`)) return;
+    if (!(await confirmDialog({ title: `Delete ${plural(preview.runs, 'run')} and ${plural(preview.artifacts, 'image')}?`, message: 'This cannot be undone. Promoted-reference history is kept.', confirmLabel: 'Delete', danger: true }))) return;
     try {
       await api('/api/retention/apply', { body: {} });
       setPreview(null);
@@ -48,7 +58,7 @@ export function AdminPage({ onError }: { onError: (m: string) => void }) {
   };
 
   return (
-    <div className="space-y-8">
+    <div className="h-full space-y-8 overflow-auto p-6">
       <h1 className="text-xl font-semibold">Access and retention</h1>
 
       <section className="space-y-3">
@@ -68,6 +78,12 @@ export function AdminPage({ onError }: { onError: (m: string) => void }) {
               {ROLES.map((r) => <option key={r}>{r}</option>)}
             </select>
           </label>
+          <label className="text-sm">Expires
+            <select value={expires} onChange={(e) => setExpires(e.target.value)}
+              className="ml-2 rounded border border-slate-300 bg-transparent px-2 py-1 dark:border-slate-700 dark:bg-slate-900">
+              {EXPIRY.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+            </select>
+          </label>
           <button disabled={!name.trim()} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40">Create token</button>
         </form>
         {created && (
@@ -79,8 +95,8 @@ export function AdminPage({ onError }: { onError: (m: string) => void }) {
         )}
         <div className="overflow-auto rounded-lg border border-slate-200 dark:border-slate-800">
           <table className="w-full text-sm">
-            <thead className="text-left text-xs text-slate-500">
-              <tr><th className="px-3 py-2">Name</th><th className="px-3 py-2">Role</th><th className="px-3 py-2">Created by</th><th className="px-3 py-2">Created</th><th className="px-3 py-2">Last used</th><th className="px-3 py-2">Status</th><th /></tr>
+            <thead className="bg-slate-50 text-left text-xs text-slate-500 dark:bg-slate-900">
+              <tr><th className="px-3 py-2">Name</th><th className="px-3 py-2">Role</th><th className="px-3 py-2">Created by</th><th className="px-3 py-2">Created</th><th className="px-3 py-2">Last used</th><th className="px-3 py-2">Expires</th><th className="px-3 py-2">Status</th><th /></tr>
             </thead>
             <tbody>
               {(tokens ?? []).map((t) => (
@@ -90,10 +106,16 @@ export function AdminPage({ onError }: { onError: (m: string) => void }) {
                   <td className="px-3 py-2 text-slate-500">{t.created_by}</td>
                   <td className="px-3 py-2 text-slate-500">{when(t.created_at)}</td>
                   <td className="px-3 py-2 text-slate-500">{when(t.last_used_at)}</td>
-                  <td className="px-3 py-2">{t.revoked_at ? <span className="text-red-600">revoked</span> : 'active'}</td>
+                  <td className="px-3 py-2 text-slate-500">{t.expires_at ? when(t.expires_at) : 'never'}</td>
+                  <td className="px-3 py-2">{t.revoked_at ? <span className="text-red-600">revoked</span> : t.expired ? <span className="text-amber-700 dark:text-amber-300">expired</span> : 'active'}</td>
                   <td className="px-3 py-2 text-right">{!t.revoked_at && <button onClick={() => revoke(t)} className="text-xs text-red-600 underline">revoke</button>}</td>
                 </tr>
               ))}
+              {tokens?.length === 0 && (
+                <tr className="border-t border-slate-200 dark:border-slate-800">
+                  <td colSpan={8} className="px-3 py-6 text-center text-slate-500">No tokens yet. The app runs in open local mode until the first token is created.</td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
@@ -115,11 +137,16 @@ export function AdminPage({ onError }: { onError: (m: string) => void }) {
           <div className="text-sm">
             {preview.runs + preview.artifacts === 0
               ? <span className="text-slate-500">Nothing to clean up.</span>
-              : <span>Would delete {preview.runs} run(s) and {preview.artifacts} image(s), about {(preview.bytes / 1e6).toFixed(1)} MB.</span>}
-            {preview.sampleRuns.length > 0 && (
-              <ul className="mt-1 list-disc pl-5 text-xs text-slate-500">
-                {preview.sampleRuns.map((r) => <li key={r.id}>{r.project}: finished {when(r.finishedAt)}</li>)}
-              </ul>
+              : <span>Would delete {plural(preview.runs, 'run')} and {plural(preview.artifacts, 'image')}, about {(preview.bytes / 1e6).toFixed(1)} MB.</span>}
+            {preview.projects.length > 0 && (
+              <table className="mt-2 text-left text-xs">
+                <thead className="text-slate-500"><tr><th className="pr-4 font-medium">Project</th><th className="pr-4 font-medium">Runs</th><th className="font-medium">Finished between</th></tr></thead>
+                <tbody>
+                  {preview.projects.map((p) => (
+                    <tr key={p.project}><td className="pr-4">{p.project}</td><td className="pr-4">{p.runs}</td><td className="text-slate-500">{when(p.oldest)} – {when(p.newest)}</td></tr>
+                  ))}
+                </tbody>
+              </table>
             )}
           </div>
         )}
