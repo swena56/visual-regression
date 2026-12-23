@@ -55,8 +55,14 @@ async function main(): Promise<void> {
     await db.end();
     process.exit(0);
   };
-  process.once('SIGTERM', shutdown);
-  process.once('SIGINT', shutdown);
+  const onSignal = () => {
+    shutdown().catch((err) => {
+      console.error('shutdown failed', err);
+      process.exit(1);
+    });
+  };
+  process.once('SIGTERM', onSignal);
+  process.once('SIGINT', onSignal);
 }
 
 /** Reads the TLS certificate and key when both are configured. One without the other is a configuration error. */

@@ -74,7 +74,7 @@ export async function executeRunItem(
   signal: AbortSignal,
   onHeartbeat: () => void,
 ): Promise<ExecutionResult> {
-  const { db, store, config } = deps;
+  const { db, config } = deps;
 
   const runRes = await db.query<{ project_id: string; base_url: string; environment: string; settings: unknown; script_path: string; scenario_name: string }>(
     `SELECT r.project_id, r.base_url, r.environment, p.settings, s.script_path, s.name AS scenario_name

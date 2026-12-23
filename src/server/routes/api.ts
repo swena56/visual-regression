@@ -1,6 +1,5 @@
-import { readdir, readFile, rename, writeFile, mkdir } from 'node:fs/promises';
+import { readdir, readFile, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { aiAvailable, generateUiPrompt, UI_PROMPT_MODEL } from '../services/uiPrompt.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -34,7 +33,7 @@ const uuid = z.string().uuid();
 const reviewer = (req: FastifyRequest) => req.actor;
 
 /** A new scenario starts as an empty visual-builder file, so it can be edited in the builder right away. */
-function scenarioTemplate(name: string, viewports: string[], scriptFile: string): string {
+function scenarioTemplate(name: string, viewports: string[]): string {
   return compileSteps({ name, tags: [], viewports, steps: [] }, SDK_PACKAGE);
 }
 
@@ -209,7 +208,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     if (body.createTemplate) {
       await mkdir(path.dirname(file), { recursive: true });
       try {
-        await writeFile(file, scenarioTemplate(body.name, body.viewports, file), { flag: 'wx' });
+        await writeFile(file, scenarioTemplate(body.name, body.viewports), { flag: 'wx' });
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'EEXIST') throw new ValidationError('a script already exists at that path');
         throw err;

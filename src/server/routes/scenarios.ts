@@ -102,7 +102,6 @@ export function registerScenarioRoutes(app: FastifyInstance, deps: { db: Db; con
     for (const v of body.spec.viewports) {
       if (!settings.viewports[v]) throw new ValidationError(`viewport "${v}" is not defined for this project`);
     }
-    const file = resolveScriptPath(config.scriptsDir, s.script_path);
     const content = compileSteps(body.spec, SDK_PACKAGE, settings.stepGroups);
     const result = await saveScript(db, config, s, content, reviewer(req), body.comment || 'visual builder', async (tx) => {
       await tx.query(
@@ -118,7 +117,6 @@ export function registerScenarioRoutes(app: FastifyInstance, deps: { db: Db; con
     const body = z.object({ spec: ScenarioStepsSchema }).parse(req.body);
     const project = await db.query('SELECT settings FROM projects WHERE id = $1', [s.project_id]);
     const settings = withDefaults(project.rows[0]?.settings);
-    const file = resolveScriptPath(config.scriptsDir, s.script_path);
     return { content: compileSteps(body.spec, SDK_PACKAGE, settings.stepGroups) };
   });
 

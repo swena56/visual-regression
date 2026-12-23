@@ -210,7 +210,7 @@ export function ReviewPage({ initialRunId, navigate }: { initialRunId: string | 
     }).catch((e: Error) => setError(e.message));
   }, [runId, quick, viewport, minPct, offset]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { void load(); }, [load]);
 
   // Load advanced details for the active capture. A response for a capture the user has already left is ignored.
   useEffect(() => {
@@ -396,13 +396,13 @@ export function ReviewPage({ initialRunId, navigate }: { initialRunId: string | 
       setNotice(`${decision === 'approved' ? 'Approved' : 'Rejected'} ${plural(ids.length, 'capture')}`);
       advance(new Set(ids));
       setSelected(new Set());
-      load();
+      void load();
     } catch (e) { setError((e as Error).message); }
   };
   const reject = async () => {
     if (!targetIds.length) return;
     const comment = await promptDialog({ title: `Reject ${plural(targetIds.length, 'capture')}?`, message: 'Rejected changes stay out of the references. The comment is stored with the review.', label: 'Why is this change unexpected?', placeholder: 'e.g. button lost its border', multiline: true, confirmLabel: 'Reject change', danger: true });
-    if (comment !== null) decide('rejected', comment);
+    if (comment !== null) void decide('rejected', comment);
   };
 
   const openPromote = (approveFirst: boolean) => {
@@ -451,8 +451,8 @@ export function ReviewPage({ initialRunId, navigate }: { initialRunId: string | 
       if (k === 'j' || k === 'ArrowDown') { e.preventDefault(); moveActive(1, e.shiftKey); }
       else if (k === 'k' || k === 'ArrowUp') { e.preventDefault(); moveActive(-1, e.shiftKey); }
       else if (k === 'x' && activeId) { toggleOne(activeId); anchorRef.current = activeId; }
-      else if (k === 'a') decide('approved');
-      else if (k === 'r') reject();
+      else if (k === 'a') void decide('approved');
+      else if (k === 'r') void reject();
       else if (k === 'd') deferNext();
       else if (k === 'p') openPromote(false);
       else if (k === 'P') openPromote(true);
@@ -814,7 +814,7 @@ export function ReviewPage({ initialRunId, navigate }: { initialRunId: string | 
             setSelected(new Set());
             setNotice(`Promoted ${plural(n, 'reference')}`);
             advance(new Set(ids));
-            load();
+            void load();
           }} />
       )}
       {help && <ShortcutHelp onClose={() => setHelp(false)} />}
@@ -1004,7 +1004,7 @@ function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opacity, sp
       <>
         <div className="flex min-w-0" style={{ flex: `0 0 calc(${paneSplit}% - 4px)` }}>{pane(0, 'Reference', refUrl, refW, refH)}</div>
         <div role="separator" aria-orientation="vertical" aria-label="Resize comparison panels" title="Drag to resize the panels"
-          onPointerDown={(e) => {
+          onPointerDown={() => {
             const box = rootRef.current?.getBoundingClientRect();
             if (!box) return;
             const move = (ev: PointerEvent) => onPaneSplit(Math.min(80, Math.max(20, ((ev.clientX - box.left) / box.width) * 100)));
@@ -1172,7 +1172,7 @@ function PromoteDialog({ captureIds, approveFirst, onClose, onDone }: {
       if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
       if (e.target instanceof HTMLButtonElement) return;
       e.preventDefault();
-      if (canConfirm) confirmRef.current();
+      if (canConfirm) void confirmRef.current();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

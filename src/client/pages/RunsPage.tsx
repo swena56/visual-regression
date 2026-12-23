@@ -38,7 +38,7 @@ export function RunsPage({ navigate, runId }: { navigate: (to: string) => void; 
   useEffect(() => {
     let alive = true;
     const tick = () => api<RunRow[]>('/api/runs').then((r) => alive && setRuns(r)).catch((e) => alive && setError(e.message));
-    tick();
+    void tick();
     const t = setInterval(tick, 2000);
     return () => { alive = false; clearInterval(t); };
   }, []);
@@ -81,8 +81,8 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
   useEffect(() => {
     let alive = true;
     const tick = () => api<RunDetail>(`/api/runs/${runId}`).then((r) => alive && setRun(r)).catch((e) => alive && setError(e.message));
-    tick();
-    const t = setInterval(() => { if (run?.status !== 'completed' && run?.status !== 'cancelled') tick(); }, 1500);
+    void tick();
+    const t = setInterval(() => { if (run?.status !== 'completed' && run?.status !== 'cancelled') void tick(); }, 1500);
     return () => { alive = false; clearInterval(t); };
   }, [runId, run?.status]);
 

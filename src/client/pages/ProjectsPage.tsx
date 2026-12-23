@@ -37,7 +37,7 @@ export function ProjectsPage({ navigate, initialProjectId = null, initialScenari
     setProjects(p);
     setSelected((cur) => cur ?? p[0]?.id ?? null);
   }).catch((e) => setError(String(e.message)));
-  useEffect(() => { load(); }, []);
+  useEffect(() => { void load(); }, []);
 
   return (
     <div className="flex h-full">
@@ -54,7 +54,7 @@ export function ProjectsPage({ navigate, initialProjectId = null, initialScenari
                 try {
                   const created = await api<{ id: string }>('/api/projects/import', { body: JSON.parse(await file.text()) });
                   setSelected(created.id);
-                  load();
+                  void load();
                 } catch (err) {
                   setError(err instanceof ApiError ? (err.body?.message ?? err.message) : String(err));
                 }
@@ -66,7 +66,7 @@ export function ProjectsPage({ navigate, initialProjectId = null, initialScenari
           </div>
         </header>
         {creating && (
-          <CreateProject onCreated={(id) => { setCreating(false); setSelected(id); load(); }} onError={setError} />
+          <CreateProject onCreated={(id) => { setCreating(false); setSelected(id); void load(); }} onError={setError} />
         )}
         <ul className="flex-1 overflow-auto">
           {(projects ?? []).map((p) => (
@@ -139,7 +139,7 @@ function ProjectView({ projectId, navigate, onError, openScenarioId }: {
     setEnv((cur) => cur || Object.keys(p.settings.environments)[0] || '');
     setViewports((cur) => (cur.length ? cur : Object.keys(p.settings.viewports)));
   }).catch((e) => onError(e.message));
-  useEffect(() => { load(); }, [projectId]);
+  useEffect(() => { void load(); }, [projectId]);
   // A link such as #/projects?id=…&scenario=… (from the Review page) opens that scenario's studio once the project loads.
   useEffect(() => {
     if (!project || !openScenarioId) return;
@@ -221,7 +221,7 @@ function ProjectView({ projectId, navigate, onError, openScenarioId }: {
           </button>
         </div>
         {showAdd && <AddScenario projectId={projectId} viewportNames={Object.keys(project.settings.viewports)}
-          onAdded={() => { setShowAdd(false); load(); }} onError={onError} />}
+          onAdded={() => { setShowAdd(false); void load(); }} onError={onError} />}
         {project.scenarios.length === 0 && <p className="text-slate-500">No scenarios. Add one; a script template is created for you.</p>}
         <table className="w-full text-left text-sm">
           <thead className="text-xs uppercase text-slate-500">

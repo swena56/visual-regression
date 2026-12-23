@@ -30,7 +30,7 @@ export function UiPromptDialog({ captureId, title, screenshotSha, onClose }: {
     setCopied(false);
     try {
       setResult(await api<UiPromptResult>(`/api/captures/${captureId}/ui-prompt`, { body: { mode, refresh }, signal: ctrl.signal }));
-      if (mode === 'ai') loadAi();
+      if (mode === 'ai') void loadAi();
     } catch (e) {
       if (ctrl.signal.aborted) return;
       setError(e instanceof ApiError ? (e.body?.message ?? e.message) : String(e));
@@ -47,8 +47,8 @@ export function UiPromptDialog({ captureId, title, screenshotSha, onClose }: {
   };
 
   useEffect(() => {
-    loadAi();
-    run('template');
+    void loadAi();
+    void run('template');
     return () => abortRef.current?.abort();
   }, [captureId]);
 
