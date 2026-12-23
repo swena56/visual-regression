@@ -258,6 +258,53 @@ describe('web UI', () => {
     expect(await settings()).toMatchObject({ randomSeed: 7, frozenTime: created.frozenTime, comparison: { maxMismatchPct: 0.5, colorThreshold: 0.1 } });
   });
 
+  it('goes from a pasted list of pages to approved references that pass on the next run', async () => {
+    const project = await api<any>('POST', '/api/projects', {
+      name: 'Pasted pages', settings: { environments: { demo: { baseUrl: `http://127.0.0.1:${DEMO_PORT}` } }, frozenTime: '2026-01-01T00:00:00.000Z', randomSeed: 42 },
+    });
+    const button = (label: string) => page.waitForFunction((l) => [...document.querySelectorAll('button')]
+      .find((b) => !b.disabled && b.textContent?.trim().startsWith(l)), { timeout: 60_000 }, label);
+    const press = async (label: string) => (await button(label)).evaluate((b) => (b as HTMLButtonElement).click());
+    const shows = (text: string) => page.waitForFunction((x) => document.body.innerText.includes(x), { timeout: 60_000 }, text);
+    const paste = async (text: string) => {
+      await page.$eval('textarea[name="pages"]', (el) => { (el as HTMLTextAreaElement).focus(); (el as HTMLTextAreaElement).select(); });
+      await page.keyboard.type(text);
+    };
+
+    // An empty project shows the form straight away.
+    await page.goto(`${API}/#/projects?id=${project.id}`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('textarea[name="pages"]');
+    await paste('/, Shop front\nhttp://elsewhere.test/x');
+    await shows('not part of any');
+    await shows('Fix 1 line first');
+    await paste('/, Shop front\n/login');
+    await shows('2 pages × 2 sizes = 4 screenshots');
+    await press('Add pages and run');
+    await button('Review 4 new screenshots');
+    await press('Review 4 new screenshots');
+    await shows('applies to 4 selected');
+    await press('Promote to reference');
+    await page.waitForSelector('[role="dialog"]');
+    await page.keyboard.press('Enter');
+    await shows('Promoted 4 references');
+
+    const again = await api<{ id: string }>('POST', `/api/projects/${project.id}/runs`, { environment: 'demo' });
+    await waitFor(async () => (await api('GET', `/api/runs/${again.id}`)).status === 'completed', 120_000, 'second run did not finish');
+    expect(await api('GET', `/api/runs/${again.id}/verdict`)).toMatchObject({ verdict: 'pass', captureCounts: { passed: 4 } });
+
+    // A mistyped page is pointed out before anyone approves it.
+    const typo = await api<any>('POST', `/api/projects/${project.id}/pages`, { pages: [{ path: '/no-such-page' }], viewports: ['desktop'], environment: 'demo' });
+    await page.goto(`${API}/#/runs?id=${typo.runId}`, { waitUntil: 'domcontentloaded' });
+    await shows('1 item opened an error page');
+
+    // The form now says these pages are covered.
+    await page.goto(`${API}/#/projects?id=${project.id}`, { waitUntil: 'domcontentloaded' });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await press('Add pages');
+    await page.waitForSelector('textarea[name="pages"]');
+    await shows('already in “Shop front”, will be skipped');
+  });
+
   it('had no uncaught page errors', () => {
     expect((globalThis as any).__uiConsoleErrors).toEqual([]);
   });

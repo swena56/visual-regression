@@ -131,6 +131,18 @@ Environments, `frozenTime`, `randomSeed`, `maxMismatchPct` and `retentionDays` c
 
 `maxMismatchPct` defaults to `0`, so any changed pixel is a visual change. Raise it only deliberately, per project, and record why.
 
+## Adding pages
+
+To capture pages as they are, open the project and choose **Add pages** (an empty project shows the form straight away). Paste one path or address per line, with an optional name after a comma:
+
+```
+/
+/products, Product list
+/account
+```
+
+Pick the screen sizes, full page or visible area, an optional sign-in profile, and selectors to hide. **Add pages and run** creates one scenario per page and starts a run of just those. When it finishes, **Review new screenshots** opens them all selected, ready to promote. If any line has a problem, nothing is created. If the server answers a page with an error such as 404, the run says so; check the address before approving that screenshot. Pages the project already captures in a builder scenario are skipped; pages opened by hand-written scripts are not detected. Each page becomes a normal scenario, so you can add clicks or waits later in the studio.
+
 ## Writing scenarios
 
 A scenario is an ES module in `SCRIPTS_DIR` that default-exports `defineScenario`. Import the SDK by its package name: at startup the server writes `@visual-regression/sdk` into `SCRIPTS_DIR/node_modules`, pointing at its own `sdk/`, so the import works in any subfolder and after the server moves. Older scripts that import `sdk/index.js` by a relative path keep working; exports rewrite them to the package name on import.
@@ -204,6 +216,8 @@ All routes are under `/api`. Once access control is on (see below), send `Author
 | PUT | `/projects/:id/settings` | Replace settings (validated) |
 | GET | `/scripts` | Script files under `SCRIPTS_DIR` |
 | POST | `/projects/:id/scenarios` | Register a scenario (`createTemplate: true` writes a starter script) |
+| GET | `/projects/:id/pages` | Pages the project's builder scenarios already capture |
+| POST | `/projects/:id/pages` | Add pages and start a run: `{ pages: [{ path, name? }], viewports, environment, fullPage?, profile?, hide? }`. All or nothing |
 | PATCH | `/scenarios/:id` | Rename, retag, or change viewports |
 | GET / PUT | `/scenarios/:id/script` | Read or atomically replace the script file |
 | POST | `/projects/:id/runs` | Start a run: `{ environment, scenarioIds?, tags?, viewports?, priority? }` |

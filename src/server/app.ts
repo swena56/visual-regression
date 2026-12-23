@@ -10,6 +10,7 @@ import type { ArtifactStore } from './storage/artifacts.js';
 import type { RecorderManager } from './recorder/session.js';
 import { registerApi } from './routes/api.js';
 import { ConflictError, ValidationError } from './services/references.js';
+import { PageListError } from './services/pages.js';
 import { SecretsUnavailableError } from './security/secrets.js';
 import { allows, requirementFor, resolvePrincipal } from './security/auth.js';
 
@@ -51,6 +52,9 @@ export async function buildApp(
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof ZodError) {
       return reply.code(400).send({ error: 'validation_failed', message: describeIssues(err), issues: err.issues });
+    }
+    if (err instanceof PageListError) {
+      return reply.code(400).send({ error: 'invalid_pages', message: err.message, pages: err.pages });
     }
     if (err instanceof ValidationError) {
       return reply.code(400).send({ error: 'invalid_request', message: (err as Error).message });

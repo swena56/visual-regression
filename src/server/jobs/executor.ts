@@ -46,6 +46,8 @@ export interface Diagnostics {
   browserVersion?: string;
   consoleErrors: string[];
   failedRequests: string[];
+  /** Pages the script opened that the server answered with an error (404, 500, ...). They are still captured. */
+  pageHttpErrors?: string[];
   pageErrors: string[];
   logs: string[];
   stepTimings?: Record<string, number>;
@@ -150,6 +152,11 @@ export async function executeRunItem(
     const page: Page = await context.newPage();
     page.on('console', (msg) => { if (msg.type() === 'error') diagnostics.consoleErrors.push(msg.text()); });
     page.on('pageerror', (err) => diagnostics.pageErrors.push(String(err)));
+    page.on('response', (res) => {
+      const req = res.request();
+      if (res.status() < 400 || !req.isNavigationRequest() || req.frame() !== page.mainFrame()) return;
+      (diagnostics.pageHttpErrors ??= []).push(`${res.status()} ${res.url().replace(/[?#].*$/, '')}`);
+    });
     page.on('requestfailed', (req) => diagnostics.failedRequests.push(`${req.method()} ${req.url()} ${req.failure()?.errorText ?? ''}`));
     await configurePage(page, setup);
 

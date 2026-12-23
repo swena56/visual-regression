@@ -6,7 +6,7 @@ import { focusedSelector, inspect, type ElementInfo } from './selectors.js';
 import { runStep, type NetworkMock, type StepContext } from './runner.js';
 import { ValidationError } from '../services/references.js';
 import type { AuthProfile } from '../routes/schemas.js';
-import { openUrl, stepUrl } from './urls.js';
+import { openUrl, stepUrl } from '../../shared/urls.js';
 
 export type RecorderMode = 'act' | 'mask' | 'inspect';
 

@@ -3,6 +3,7 @@ import { confirmDialog } from '../components/Dialogs';
 import { plural } from '../lib/format';
 import { api, ApiError } from '../lib/api';
 import type { ScenarioRef } from '../components/ScenarioStudio';
+import { AddPages } from '../components/AddPages';
 
 // The studio pulls in Monaco (large); load it only when a scenario is opened.
 const ScenarioStudio = lazy(() => import('../components/ScenarioStudio').then((m) => ({ default: m.ScenarioStudio })));
@@ -144,6 +145,8 @@ function ProjectView({ projectId, navigate, onError, openScenarioId }: {
   const [project, setProject] = useState<ProjectDetail | null>(null);
   const [editing, setEditing] = useState<Scenario | null>(null);
   const [showAdd, setShowAdd] = useState(false);
+  /** Null until the user opens or closes the form: an empty project shows it from the start. */
+  const [pagesOpen, setPagesOpen] = useState<boolean | null>(null);
   const [env, setEnv] = useState('');
   const [viewports, setViewports] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -162,6 +165,7 @@ function ProjectView({ projectId, navigate, onError, openScenarioId }: {
   }, [project?.id, openScenarioId]);
 
   if (!project) return <p className="text-slate-500">Loading…</p>;
+  const showPages = pagesOpen ?? project.scenarios.length === 0;
 
   const startRun = async (scenarioIds?: string[]) => {
     setBusy(true);
@@ -231,13 +235,21 @@ function ProjectView({ projectId, navigate, onError, openScenarioId }: {
       <section>
         <div className="mb-2 flex items-center justify-between">
           <h2 className="font-semibold">Scenarios</h2>
-          <button onClick={() => setShowAdd((s) => !s)} className="rounded border border-slate-300 px-2 py-1 text-xs dark:border-slate-700">
-            {showAdd ? 'Close' : 'Add scenario'}
-          </button>
+          <div className="flex gap-2">
+            <button onClick={() => setShowAdd((s) => !s)} className="rounded border border-slate-300 px-2 py-1 text-xs dark:border-slate-700">
+              {showAdd ? 'Close' : 'Add scenario'}
+            </button>
+            <button onClick={() => setPagesOpen(!showPages)} aria-expanded={showPages}
+              className={`rounded px-2 py-1 text-xs ${showPages ? 'border border-slate-300 dark:border-slate-700' : 'bg-blue-600 text-white'}`}>
+              {showPages ? 'Close pages' : 'Add pages'}
+            </button>
+          </div>
         </div>
+        {showPages && <AddPages projectId={projectId} environments={project.settings.environments} viewports={Object.keys(project.settings.viewports)}
+          profiles={Object.keys(project.settings.authProfiles ?? {})} onAdded={(runId) => navigate(`/runs?id=${runId}`)} />}
         {showAdd && <AddScenario projectId={projectId} viewportNames={Object.keys(project.settings.viewports)}
           onAdded={() => { setShowAdd(false); void load(); }} onError={onError} />}
-        {project.scenarios.length === 0 && <p className="text-slate-500">No scenarios. Add one; a script template is created for you.</p>}
+        {project.scenarios.length === 0 && <p className="text-slate-500">No scenarios yet. Add pages above to capture them as they are, or add a scenario to click, type or sign in first.</p>}
         <table className="w-full text-left text-sm">
           <thead className="text-xs uppercase text-slate-500">
             <tr><th className="py-1">Name</th><th>Script</th><th>Tags</th><th>Viewports</th><th /></tr>

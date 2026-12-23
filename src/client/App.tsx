@@ -169,7 +169,7 @@ export function App() {
           {active === 'projects' && <ProjectsPage navigate={navigate} initialProjectId={params.get('id')} initialScenarioId={params.get('scenario')} />}
           {active === 'admin' && isAdmin && <AdminPage onError={onError} />}
           {active === 'runs' && <RunsPage navigate={navigate} runId={params.get('id')} />}
-          {active === 'review' && <ReviewPage initialRunId={params.get('runId')} navigate={navigate} />}
+          {active === 'review' && <ReviewPage initialRunId={params.get('runId')} selectNew={params.get('new') === '1'} navigate={navigate} />}
           {active === 'references' && <ReferencesPage navigate={navigate} />}
         </div>
       </main>

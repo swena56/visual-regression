@@ -10,6 +10,8 @@ import { audit, ValidationError } from '../services/references.js';
 import { compileSteps, extractRunBody, readScript } from '../scripts/builder.js';
 import { groupsUsed, ScenarioStepsSchema, type Step } from '../../shared/steps.js';
 import { withDefaults } from './schemas.js';
+import { addPages, coveredPages } from '../services/pages.js';
+import { MAX_PAGES } from '../../shared/pages.js';
 
 
 /** Script paths are relative to SCRIPTS_DIR and must stay inside it. */
@@ -75,6 +77,27 @@ export function registerScenarioRoutes(app: FastifyInstance, deps: { db: Db; con
     if (!res.rows[0]) throw Object.assign(new Error('not found'), { statusCode: 404 });
     return res.rows[0];
   };
+
+  // Pages the project already captures, so the "Add pages" form can say what it will skip.
+  app.get('/api/projects/:id/pages', async (req) => coveredPages(db, config, uuid.parse((req.params as { id: string }).id)));
+
+  // One scenario per page plus a first run of them, or nothing at all when any entry has a problem.
+  app.post('/api/projects/:id/pages', async (req, reply) => {
+    const id = uuid.parse((req.params as { id: string }).id);
+    const selector = z.string().trim().min(1).max(500);
+    const body = z.object({
+      pages: z.array(z.object({ path: z.string().max(4000), name: z.string().max(500).optional() })).min(1).max(MAX_PAGES),
+      viewports: z.array(z.string().min(1)).min(1).max(20).transform((v) => [...new Set(v)]),
+      fullPage: z.boolean().default(true),
+      profile: z.string().min(1).max(80).optional(),
+      hide: z.array(selector).max(20).default([]),
+      environment: z.string().min(1),
+    }).parse(req.body);
+    const result = await addPages(db, config, id, body, req.actor);
+    if (!result) throw Object.assign(new Error('not found'), { statusCode: 404 });
+    reply.code(result.created.length ? 201 : 200);
+    return result;
+  });
 
   app.get('/api/scenarios/:id/script', async (req) => {
     const s = await loadScenario((req.params as { id: string }).id);

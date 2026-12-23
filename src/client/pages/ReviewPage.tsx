@@ -155,7 +155,11 @@ type Entry =
   | { kind: 'group'; key: string; group: Group; top: number; h: number }
   | { kind: 'row'; key: string; row: CaptureRow; top: number; h: number };
 
-export function ReviewPage({ initialRunId, navigate }: { initialRunId: string | null; navigate: (to: string) => void }) {
+export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
+  initialRunId: string | null; navigate: (to: string) => void;
+  /** Opened from a run's "Review new screenshots": show the captures without a reference, all selected, ready to promote. */
+  selectNew?: boolean;
+}) {
   // Opens the scenario studio (script editor) on the Projects page for the scenario that produced a capture.
   const openScript = (r: CaptureRow) => navigate(`/projects?id=${r.project_id}&scenario=${r.scenario_id}`);
   const [runId, setRunId] = useState<string | null>(initialRunId);
@@ -211,6 +215,15 @@ export function ReviewPage({ initialRunId, navigate }: { initialRunId: string | 
   }, [runId, quick, viewport, minPct, offset]);
 
   useEffect(() => { void load(); }, [load]);
+
+  const newPending = useRef(selectNew);
+  useEffect(() => { if (newPending.current) setQuick('missing'); }, [setQuick]);
+  useEffect(() => {
+    // Wait for the filtered list: the first response may still hold every capture of the run.
+    if (!newPending.current || quick !== 'missing' || !rows.length || rows.some((r) => r.status !== 'missing_reference' || r.run_id !== runId)) return;
+    newPending.current = false;
+    setSelected(new Set(rows.filter((r) => !ineligibleReason(r)).map((r) => r.id)));
+  }, [rows, quick, runId]);
 
   // Load advanced details for the active capture. A response for a capture the user has already left is ignored.
   useEffect(() => {

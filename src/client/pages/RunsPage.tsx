@@ -11,7 +11,7 @@ interface RunRow {
 }
 interface RunItem {
   id: string; scenario_name: string; viewport: string; status: string; attempts: number; error: string | null;
-  capture_count: number; diagnostics: { consoleErrors?: string[]; failedRequests?: string[]; pageErrors?: string[]; browserVersion?: string };
+  capture_count: number; diagnostics: { consoleErrors?: string[]; failedRequests?: string[]; pageHttpErrors?: string[]; pageErrors?: string[]; browserVersion?: string };
 }
 interface RunDetail extends RunRow { items: RunItem[]; captureCounts: Record<string, number>; base_url: string; requested_by: string }
 
@@ -90,6 +90,9 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
   if (!run) return <p className="text-slate-500">Loading…</p>;
   const active = run.status === 'queued' || run.status === 'running';
   const counts = Object.entries(run.captureCounts);
+  const errorPages = run.items.filter((i) => i.diagnostics?.pageHttpErrors?.length).length;
+  /** Captures without a reference: the first run of a page. */
+  const newShots = run.captureCounts.missing_reference ?? 0;
   const finished = run.items.filter((i) => FINISHED.has(i.status)).length;
   const total = run.items.length;
   const pct = total ? Math.round((finished / total) * 100) : 0;
@@ -109,6 +112,9 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
           )}
         </div>
         <div className="flex gap-2">
+          {run.status === 'completed' && newShots > 0 && (
+            <button onClick={() => navigate(`/review?runId=${run.id}&new=1`)} className="rounded bg-blue-600 px-3 py-1.5 text-white">Review {plural(newShots, 'new screenshot')}</button>
+          )}
           <button onClick={() => navigate(`/review?runId=${run.id}`)} disabled={counts.length === 0} className="rounded border border-slate-300 px-3 py-1.5 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800">Open in review</button>
           {active && <button disabled={run.cancel_requested}
             onClick={async () => (await confirmDialog({ title: 'Cancel this run?', message: 'Running browsers are terminated. Captures already taken are kept.', confirmLabel: 'Cancel run', cancelLabel: 'Keep running', danger: true })) && api(`/api/runs/${run.id}/cancel`, { body: {} }).then(() => setError(null)).catch((e) => setError(e.message))}
@@ -116,6 +122,11 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
         </div>
       </div>
       {error && <p className="text-sm text-red-600">{error}</p>}
+      {errorPages > 0 && (
+        <p role="status" className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+          {plural(errorPages, 'item')} opened an error page, such as “not found”. See the details below before approving.
+        </p>
+      )}
       <div className="flex flex-wrap gap-2 text-xs">
         {counts.length === 0 && <span className="text-slate-500">{active ? 'No captures recorded yet.' : 'This run recorded no captures.'}</span>}
         {counts.map(([k, n]) => <span key={k} className="rounded border border-slate-300 px-2 py-1 dark:border-slate-700"><Badge status={k} /> {n}</span>)}
@@ -136,6 +147,7 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
               <td className="max-w-md px-3 py-2.5 text-xs text-slate-600 dark:text-slate-300">
                 {i.error && <div className="text-red-600">{i.error}</div>}
                 {i.status === 'done' && i.capture_count === 0 && <div className="text-amber-700 dark:text-amber-300">Finished without capturing anything. Add a checkpoint step to the scenario.</div>}
+                {i.diagnostics?.pageHttpErrors?.map((e, k) => <div key={k} className="text-amber-700 dark:text-amber-300">The server answered with an error page: {e}. Check the address before approving this screenshot.</div>)}
                 {i.diagnostics?.pageErrors?.map((e, k) => <div key={k} className="mono">page error: {e}</div>)}
                 {i.diagnostics?.consoleErrors?.slice(0, 5).map((e, k) => <div key={k} className="mono">console: {e}</div>)}
                 {i.diagnostics?.failedRequests?.slice(0, 5).map((e, k) => <div key={k} className="mono">request: {e}</div>)}

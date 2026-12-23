@@ -572,6 +572,14 @@ describe('end-to-end: interactive recorder', () => {
     expect(unreachable.items[0].error).toMatch(/"nothing".*(did not load|no page is open)/);
   }, 180_000);
 
+  it('reports a page the server answered with an error, but still captures it', async () => {
+    const run = await runSteps('Mistyped page', 'mistyped-page.mjs', [
+      { type: 'navigate', url: '/no-such-page?token=private' }, { type: 'capture', key: 'mistyped', fullPage: true, mask: [] },
+    ]);
+    expect(run.items[0].status, run.items[0].error ?? '').toBe('done');
+    expect(run.items[0].diagnostics.pageHttpErrors).toEqual([`404 ${DEMO_URL}/no-such-page`]);
+  }, 180_000);
+
   it('still captures a page that a script builds itself with setContent', async () => {
     const run = await runSteps('Inline page', 'inline-page.mjs', [
       { type: 'customJs', code: "await page.setContent('<h1>Built by the script</h1>');" },

@@ -36,6 +36,7 @@ Four things hold it back:
 | D14 | A recording did not include opening the page, so its checkpoints captured a **blank image** that passed forever once approved | Fixed 2026-12-22 | 1 |
 | D15 | A capture on an empty tab or a browser error page counted as a normal result | Fixed 2026-12-22 | 1 |
 | D16 | Setup mistakes showed only `validation_failed`, and addresses without `http://` were accepted | Fixed 2026-12-22 | 4 |
+| D17 | Script revisions record the author from the `X-Reviewer` header (`routes/scenarios.ts`) instead of the signed-in user, so the name can be faked | Read | 2 |
 
 ## Stage 0: Make the work safe
 
@@ -99,7 +100,7 @@ The largest product gap compared with commercial tools.
 
 ## Stage 4: Review experience
 
-- [ ] **Add pages**: paste a list of paths, choose viewports, and get one scenario per page plus a first run. Design first.
+- [x] **Add pages**: paste a list of paths, choose viewports, and get one scenario per page plus a first run.
 - [ ] **Diffs for images of different sizes.** A page that grows by one pixel now reports 100% changed with no diff image, which is common for full-page captures. Align the images and show what was inserted.
 - [ ] **Group identical changes**, so one header change across 80 captures is one decision.
 - [ ] **Ignore regions drawn on the image**, saved to the checkpoint, plus per-checkpoint thresholds.
