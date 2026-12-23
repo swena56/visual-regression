@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { promptDialog } from '../components/Dialogs';
+import { confirmDialog, promptDialog } from '../components/Dialogs';
 import { plural } from '../lib/format';
 import { api, ApiError, artifactUrl, thumbUrl } from '../lib/api';
 import { usePersisted } from '../lib/prefs';
@@ -7,7 +7,7 @@ import { Icon } from '../components/Icon';
 
 interface Head {
   id: string; viewport: string; browser_key: string; current_revision: number; current_sha256: string | null;
-  updated_at: string; key: string; scenario_name: string; project_name: string; project_id: string;
+  updated_at: string; retired_at: string | null; retired_by: string | null; key: string; scenario_name: string; project_name: string; project_id: string;
 }
 interface CoverageRow {
   project_name: string; scenario_name: string; key: string; viewport: string; browser_key: string;
@@ -135,6 +135,21 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
     }
   };
 
+  const setRetired = async (h: Head, retired: boolean) => {
+    if (retired) {
+      const ok = await confirmDialog({ title: `Retire ${checkpointLabel(h)} (${h.viewport})?`, message: 'Runs will no longer expect this page. The image and its history are kept, and it comes back by itself if a run captures it again.', confirmLabel: 'Retire' });
+      if (!ok) return;
+    }
+    try {
+      await api('/api/references/retirement', { body: { headIds: [h.id], retired } });
+      setError(null);
+      setNotice(retired ? `Retired ${checkpointLabel(h)} (${h.viewport}).` : `${checkpointLabel(h)} (${h.viewport}) is expected in runs again.`);
+      load();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
   const togglePick = (rev: number) => setPick((cur) => {
     if (cur.includes(rev)) return cur.filter((x) => x !== rev);
     return [...cur, rev].slice(-2);
@@ -255,7 +270,7 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
                           <div className="truncate text-[12px] text-slate-500" title={h.scenario_name}>{h.scenario_name}</div>
                           <div className="flex items-center justify-between gap-2 text-[12px] text-slate-500">
                             <span className="min-w-0 truncate" title={h.browser_key}>{h.viewport}{browsers.length > 1 ? ` · ${h.browser_key}` : ''}</span>
-                            <span className="mono shrink-0">r{h.current_revision}</span>
+                            <span className="mono shrink-0">{h.retired_at ? 'retired · ' : ''}r{h.current_revision}</span>
                           </div>
                         </button>
                       </li>
@@ -275,7 +290,7 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
                           <td className="pr-2">{h.project_name}</td>
                           <td className="pr-2">{h.viewport}</td>
                           <td className="pr-2">{h.browser_key}</td>
-                          <td className="mono pr-2">{h.current_revision === 0 ? <span className="text-amber-700 dark:text-amber-300">none</span> : `r${h.current_revision}`}</td>
+                          <td className="mono pr-2">{h.current_revision === 0 ? <span className="text-amber-700 dark:text-amber-300">none</span> : `r${h.current_revision}`}{h.retired_at && <span className="text-slate-500"> retired</span>}</td>
                           <td className="text-slate-500">{new Date(h.updated_at).toLocaleString()}</td>
                         </tr>
                       ))}
@@ -295,6 +310,12 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
               <h2 className="truncate text-sm font-semibold">{checkpointLabel(selected)}</h2>
               <p className="text-xs text-slate-500">{selected.project_name} · {selected.viewport} · {selected.browser_key}</p>
               <p className="mt-1 text-xs">{selected.current_revision === 0 ? <span className="text-amber-700 dark:text-amber-300">No reference yet</span> : <>Current: <span className="mono font-semibold">r{selected.current_revision}</span></>}</p>
+              {selected.current_revision > 0 && (
+                <p className="mt-1 text-xs">
+                  {selected.retired_at && <span className="text-slate-500">Retired by {selected.retired_by} on {new Date(selected.retired_at).toLocaleDateString()}. </span>}
+                  <button onClick={() => setRetired(selected, !selected.retired_at)} className="text-blue-600 dark:text-blue-400">{selected.retired_at ? 'Expect it in runs again' : 'Retire this page'}</button>
+                </p>
+              )}
             </div>
             <button onClick={() => setSelectedId(null)} aria-label="Close details" className="text-slate-500"><Icon name="close" size={16} /></button>
           </div>

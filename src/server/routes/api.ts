@@ -19,7 +19,7 @@ import { createRun } from '../services/runs.js';
 import { runVerdict } from '../services/verdict.js';
 import { registerPhase3Routes } from './phase3.js';
 import type { RecorderManager } from '../recorder/session.js';
-import { audit, previewPromotion, promoteCaptures, rollbackReference, ValidationError } from '../services/references.js';
+import { audit, previewPromotion, promoteCaptures, rollbackReference, ValidationError, setRetired } from '../services/references.js';
 
 export interface ApiDeps {
   db: Db;
@@ -523,7 +523,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
   app.get('/api/references', async (req) => {
     const q = z.object({ projectId: uuid.optional(), scenarioId: uuid.optional() }).parse(req.query);
     const res = await db.query(
-      `SELECT h.id, h.viewport, h.browser_key, h.current_revision, h.current_sha256, h.updated_at,
+      `SELECT h.id, h.viewport, h.browser_key, h.current_revision, h.current_sha256, h.updated_at, h.retired_at, h.retired_by,
               cd.key, s.id AS scenario_id, s.name AS scenario_name, p.id AS project_id, p.name AS project_name
          FROM reference_heads h
          JOIN capture_definitions cd ON cd.id = h.capture_definition_id
@@ -563,6 +563,16 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       [headId],
     );
     return res.rows;
+  });
+
+  // Retire pages that were removed on purpose, or bring them back.
+  app.post('/api/references/retirement', async (req) => {
+    const body = z.object({
+      headIds: z.array(uuid).min(1).max(1000),
+      retired: z.boolean(),
+      comment: z.string().max(2000).default(''),
+    }).parse(req.body);
+    return setRetired(db, { ...body, reviewer: req.actor });
   });
 
   app.post('/api/references/:headId/rollback', async (req) => {

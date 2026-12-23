@@ -60,7 +60,7 @@ The tool's whole value is that green means unchanged.
 
 - [x] **Server-side verdict (D1, D2).** `GET /api/runs/:id/verdict` returns pass, fail, incomplete or pending with counts. The CI runner uses it and exits non-zero for anything cancelled, partial or empty.
 - [ ] `scripts/repeatability.mjs` still reads only the first 500 captures of a run; page through all of them.
-- [ ] **Missing-checkpoint detection.** If a script stops calling `capture('cart')`, that checkpoint silently disappears today. Compare each run with the known references and report what is missing.
+- [x] **Missing-checkpoint detection.** A run that does not capture an approved page of its scenarios is incomplete and names it. Pages removed on purpose can be retired. Still open: the dashboard does not show it, and a run filtered by tag does not notice a scenario that lost the tag.
 - [ ] **Real browser pinning (D4).** Pin the base image by digest and the exact Chromium and font versions. Derive the browser key from the actual version. When it changes, offer a guided re-baseline.
 - [ ] **Worker ownership (D3).** Recover only stale heartbeats, and require the matching `worker_id` when finishing an item.
 - [ ] **Failure containment (D6).** Done: the cancel check handles database errors, with a test. Left: unhandled errors in scenario scripts, and a test that restarts the database mid-run.

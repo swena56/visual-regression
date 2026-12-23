@@ -28,7 +28,7 @@ export function hashToken(token: string): string {
  * Role model:
  *  - viewer:   read everything (runs, captures, references, artifacts, dashboard)
  *  - editor:   scenarios, scripts, settings, runs, schedules, recorder, export
- *  - reviewer: approve/reject captures, promote and roll back references
+ *  - reviewer: approve/reject captures, promote, roll back and retire references
  *  - admin:    everything above, plus tokens and retention
  */
 export function requirementFor(method: string, url: string): Requirement {
@@ -38,7 +38,7 @@ export function requirementFor(method: string, url: string): Requirement {
   if (method === 'GET' || method === 'HEAD') return 'viewer';
   // Anyone who can read a capture can build the quick prompt; the route itself limits Claude analysis by role.
   if (/^\/api\/captures\/[^/]+\/ui-prompt$/.test(p)) return 'viewer';
-  if (p === '/api/captures/review' || p.startsWith('/api/promotions') || /^\/api\/references\/[^/]+\/rollback$/.test(p)) {
+  if (p === '/api/captures/review' || p.startsWith('/api/promotions') || p === '/api/references/retirement' || /^\/api\/references\/[^/]+\/rollback$/.test(p)) {
     return 'reviewer';
   }
   return 'editor';

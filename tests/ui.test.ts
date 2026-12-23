@@ -292,6 +292,29 @@ describe('web UI', () => {
     await waitFor(async () => (await api('GET', `/api/runs/${again.id}`)).status === 'completed', 120_000, 'second run did not finish');
     expect(await api('GET', `/api/runs/${again.id}/verdict`)).toMatchObject({ verdict: 'pass', captureCounts: { passed: 4 } });
 
+    // Taking a screen size off a scenario leaves its approved page unchecked: the run says so until it is retired.
+    const front = (await api<any>('GET', `/api/projects/${project.id}`)).scenarios.find((x: any) => x.name === 'Shop front');
+    const captureFront = async (viewports: string[]) => {
+      await api('PATCH', `/api/scenarios/${front.id}`, { viewports });
+      const r = await api<{ id: string }>('POST', `/api/projects/${project.id}/runs`, { environment: 'demo', scenarioIds: [front.id] });
+      await waitFor(async () => (await api('GET', `/api/runs/${r.id}`)).status === 'completed', 60_000, 'run did not finish');
+      return r.id;
+    };
+    const verdictOf = async (id: string) => (await api<any>('GET', `/api/runs/${id}/verdict`)).verdict;
+    const partial = await captureFront(['desktop']);
+    expect(await verdictOf(partial)).toBe('incomplete');
+    await page.goto(`${API}/#/runs?id=${partial}`, { waitUntil: 'domcontentloaded' });
+    await shows('1 approved page was not captured');
+    await page.click('button[aria-label="Retire Shop front shop-front mobile"]');
+    await page.waitForSelector('[role="dialog"], [role="alertdialog"]');
+    await page.evaluate(() => [...document.querySelectorAll('[role="dialog"] button, [role="alertdialog"] button')]
+      .find((b) => b.textContent?.trim() === 'Retire')!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await page.waitForFunction(() => !document.body.innerText.includes('not captured'), { timeout: 15_000 });
+    expect(await verdictOf(partial)).toBe('pass');
+    // Captured again, it is expected again.
+    expect(await verdictOf(await captureFront(['desktop', 'mobile']))).toBe('pass');
+    expect(await verdictOf(await captureFront(['desktop']))).toBe('incomplete');
+
     // A mistyped page is pointed out before anyone approves it.
     const typo = await api<any>('POST', `/api/projects/${project.id}/pages`, { pages: [{ path: '/no-such-page' }], viewports: ['desktop'], environment: 'demo' });
     await page.goto(`${API}/#/runs?id=${typo.runId}`, { waitUntil: 'domcontentloaded' });

@@ -9,8 +9,8 @@
 // Exit codes:
 //   0  every capture passed
 //   1  at least one capture needs attention: visual change, missing baseline, unstable, or a failed script
-//   2  no result: the run was cancelled, did not finish or took no captures, or there was a usage, network,
-//      authorization or server error
+//   2  no result: the run was cancelled, did not finish, took no captures or skipped an approved page, or there was
+//      a usage, network, authorization or server error
 
 const args = parseArgs(process.argv.slice(2));
 const url = (args.url || process.env.VR_URL || '').replace(/\/$/, '');
@@ -83,6 +83,8 @@ try {
   console.log(`run ${started.id} ${run.status}: ${total} capture(s)`);
   for (const [status, n] of Object.entries(result.captureCounts)) console.log(`  ${status.padEnd(18)} ${n}`);
   for (const i of result.failedItems) console.log(`  ${i.status}: ${i.scenario} [${i.viewport}] ${i.error ?? ''}`);
+  for (const m of result.missingReferences ?? []) console.log(`  not captured: ${m.scenario} / ${m.key} [${m.viewport}]`);
+  if (result.missingReferences?.length) console.log('  If these pages were removed on purpose, retire them on the run page (details link below).');
   console.log(`verdict: ${result.verdict}${result.reasons.length ? ` (${result.reasons.join('; ')})` : ''}`);
   console.log(`details: ${url}/#/runs?id=${started.id}`);
   process.exit(result.verdict === 'pass' ? 0 : result.verdict === 'fail' ? 1 : 2);

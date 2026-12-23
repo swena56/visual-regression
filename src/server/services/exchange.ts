@@ -59,7 +59,7 @@ export async function exportProject(
     const caps = (await db.query(
       `SELECT d.key, h.viewport, h.browser_key, h.current_sha256
        FROM capture_definitions d
-       LEFT JOIN reference_heads h ON h.capture_definition_id = d.id AND h.current_sha256 IS NOT NULL
+       LEFT JOIN reference_heads h ON h.capture_definition_id = d.id AND h.current_sha256 IS NOT NULL AND h.retired_at IS NULL
        WHERE d.scenario_id = $1 ORDER BY d.key, h.viewport, h.browser_key`, [s.id])).rows;
     const references: ProjectBundle['scenarios'][number]['references'] = [];
     for (const c of caps) {

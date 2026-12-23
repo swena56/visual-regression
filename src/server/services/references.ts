@@ -246,3 +246,23 @@ export async function audit(tx: Tx | PoolClient | Db, actor: string, action: str
   await tx.query('INSERT INTO audit_events (actor, action, target, details) VALUES ($1, $2, $3, $4)',
     [actor, action, target, JSON.stringify(details)]);
 }
+
+/**
+ * Retires references, so runs are no longer expected to capture them, or brings them back. Images and history are
+ * kept either way. All or nothing. A retired page that is captured again comes back by itself (see the executor).
+ */
+export async function setRetired(db: Db, req: { headIds: string[]; retired: boolean; reviewer: string; comment: string }): Promise<{ changed: number }> {
+  return withTx(db, async (tx) => {
+    const ids = [...new Set(req.headIds)];
+    const heads = (await tx.query<{ id: string; retired_at: Date | null }>(
+      'SELECT id, retired_at FROM reference_heads WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE', [ids])).rows;
+    if (heads.length !== ids.length) throw new ValidationError('some of these references no longer exist; reload and try again');
+    const changing = heads.filter((h) => (h.retired_at !== null) !== req.retired).map((h) => h.id);
+    if (changing.length === 0) return { changed: 0 };
+    await tx.query(
+      `UPDATE reference_heads SET retired_at = CASE WHEN $2 THEN now() END, retired_by = CASE WHEN $2 THEN $3 END WHERE id = ANY($1::uuid[])`,
+      [changing, req.retired, req.reviewer]);
+    for (const id of changing) await audit(tx, req.reviewer, req.retired ? 'reference.retire' : 'reference.unretire', id, { comment: req.comment });
+    return { changed: changing.length };
+  });
+}

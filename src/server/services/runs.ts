@@ -44,9 +44,9 @@ export async function createRun(q: Queryable, r: RunRequest): Promise<{ id: stri
   if (items.length === 0) throw new ValidationError('no scenario/viewport combinations match this run');
 
   const run = await q.query(
-    `INSERT INTO runs (project_id, environment, base_url, status, requested_by, priority)
-     VALUES ($1, $2, $3, 'queued', $4, $5) RETURNING id`,
-    [r.projectId, r.environment, env.baseUrl, r.requestedBy, r.priority],
+    `INSERT INTO runs (project_id, environment, base_url, status, requested_by, priority, requested_viewports)
+     VALUES ($1, $2, $3, 'queued', $4, $5, $6) RETURNING id`,
+    [r.projectId, r.environment, env.baseUrl, r.requestedBy, r.priority, r.viewports ?? null],
   );
   const runId = run.rows[0].id as string;
   for (const it of items) {

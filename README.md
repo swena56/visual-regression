@@ -232,6 +232,7 @@ All routes are under `/api`. Once access control is on (see below), send `Author
 | POST | `/promotions` | `{ items: [{ captureId, expectedRevision }], comment }`. Returns 409 on conflict and writes nothing |
 | GET | `/references?projectId=` | Reference heads |
 | GET | `/references/:headId/revisions` | Full revision history |
+| POST | `/references/retirement` | `{ headIds, retired, comment? }`: retire pages removed on purpose, or bring them back (reviewer role) |
 | POST | `/references/:headId/rollback` | `{ toRevision, expectedRevision, comment }` |
 | GET | `/artifacts/:sha256` | Image bytes, integrity-checked |
 | GET | `/audit` | Recent audit events |
@@ -304,6 +305,8 @@ VR_TOKEN=$VR_CI_TOKEN node scripts/vr-ci.mjs --url https://vr.example.internal -
 | 0 | Everything ran and every capture passed |
 | 1 | At least one visual change, missing baseline, unstable capture, or failed script |
 | 2 | No result: the run was cancelled, did not finish or took no captures, or there was a usage, network, authorization or server error |
+
+**Missing pages.** A run that finishes without capturing an approved page of the scenarios it ran is `incomplete` (exit code 2), and the output names each page. This catches a deleted capture step or a screen size taken off a scenario. If the page was removed on purpose, choose **Retire** on the run page or in the Reference Library: its image and history are kept, and it comes back by itself if a run captures it again. A run limited to some scenarios, tags or viewports only answers for those. A scenario that loses its tag is not noticed by a run filtered on that tag, so run the whole project regularly.
 
 The server decides the result over the whole run (`GET /api/runs/:id/verdict`), so use the `vr-ci.mjs` that matches your server version: against an older server without that route it exits 2.
 

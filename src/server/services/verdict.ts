@@ -2,7 +2,7 @@ import type { Db } from '../db/index.js';
 
 /**
  * - `pending`:    the run is still queued or running.
- * - `incomplete`: the run ended without checking everything it set out to check, so it proves nothing.
+ * - `incomplete`: the run ended without checking everything it should have, so it proves nothing.
  * - `fail`:       everything ran, and something needs attention.
  * - `pass`:       everything ran, at least one capture was taken, and every capture passed.
  */
@@ -15,6 +15,34 @@ export interface RunVerdict {
   captureCounts: Record<string, number>;
   itemCounts: Record<string, number>;
   failedItems: { scenario: string; viewport: string; status: string; error: string | null }[];
+  /** Approved references this run should have captured and did not. */
+  missingReferences: MissingReference[];
+}
+
+export interface MissingReference { headId: string; scenario: string; key: string; viewport: string }
+
+/**
+ * Approved references of the scenarios in a run that it did not capture, for example because a capture step or a
+ * screen size was removed. Left out: retired references, viewports the run was not asked for, other browsers,
+ * references first approved after the run was created, and scenario runs that failed or never finished, which are
+ * reported on their own.
+ */
+async function missingReferences(db: Db, runId: string): Promise<MissingReference[]> {
+  return (await db.query<MissingReference>(
+    `SELECT h.id AS "headId", s.name AS scenario, d.key, h.viewport
+       FROM runs r
+       JOIN scenarios s ON s.id IN (SELECT scenario_id FROM run_items WHERE run_id = r.id)
+       JOIN capture_definitions d ON d.scenario_id = s.id
+       JOIN reference_heads h ON h.capture_definition_id = d.id
+      WHERE r.id = $1 AND h.current_revision > 0 AND h.retired_at IS NULL
+        AND (r.requested_viewports IS NULL OR h.viewport = ANY(r.requested_viewports))
+        AND h.browser_key IN (SELECT browser_key FROM run_items WHERE run_id = r.id)
+        AND EXISTS (SELECT 1 FROM reference_revisions v WHERE v.head_id = h.id AND v.revision = 1 AND v.created_at <= r.created_at)
+        AND NOT EXISTS (SELECT 1 FROM captures c WHERE c.run_id = r.id AND c.capture_definition_id = d.id
+                           AND c.viewport = h.viewport AND c.browser_key = h.browser_key)
+        AND NOT EXISTS (SELECT 1 FROM run_items i WHERE i.run_id = r.id AND i.scenario_id = s.id
+                           AND i.viewport = h.viewport AND i.status <> 'done')
+      ORDER BY s.name, d.key, h.viewport`, [runId])).rows;
 }
 
 /**
@@ -40,7 +68,10 @@ export async function runVerdict(db: Db, runId: string): Promise<RunVerdict | nu
     itemCounts,
     failedItems: items.filter((i) => i.status === 'script_failure' || i.status === 'infra_failure'),
   };
-  if (run.status === 'queued' || run.status === 'running') return { verdict: 'pending', reasons: ['the run has not finished'], ...base };
+  if (run.status === 'queued' || run.status === 'running') {
+    return { verdict: 'pending', reasons: ['the run has not finished'], ...base, missingReferences: [] };
+  }
+  const missing = await missingReferences(db, runId);
 
   const problems = [
     ...captures.filter((c) => c.status !== 'passed').map((c) => `${c.n} capture(s): ${c.status}`),
@@ -52,6 +83,7 @@ export async function runVerdict(db: Db, runId: string): Promise<RunVerdict | nu
   if (unfinished > 0) gaps.push(`${unfinished} of ${items.length} scenario run(s) did not finish`);
   // A failed script explains a run without captures; otherwise an empty run checked nothing.
   if (captures.length === 0 && base.failedItems.length === 0) gaps.push('the run took no captures');
+  if (missing.length > 0) gaps.push(`${missing.length} approved page(s) were not captured`);
 
-  return { verdict: gaps.length ? 'incomplete' : problems.length ? 'fail' : 'pass', reasons: [...gaps, ...problems], ...base };
+  return { verdict: gaps.length ? 'incomplete' : problems.length ? 'fail' : 'pass', reasons: [...gaps, ...problems], ...base, missingReferences: missing };
 }

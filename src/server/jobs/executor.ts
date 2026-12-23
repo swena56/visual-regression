@@ -324,6 +324,8 @@ async function captureCheckpoint(deps: Deps, a: CheckpointArgs): Promise<void> {
     [captureDefinitionId, a.viewportName, a.item.browser_key],
   );
   const headRow = head.rows[0];
+  // A retired page that is captured again is in use again, so its next disappearance must be reported.
+  if (headRow) await db.query('UPDATE reference_heads SET retired_at = NULL, retired_by = NULL WHERE id = $1 AND retired_at IS NOT NULL', [headRow.id]);
 
   let status: string;
   let referenceSha: string | null = null;

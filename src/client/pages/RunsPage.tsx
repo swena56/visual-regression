@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { confirmDialog } from '../components/Dialogs';
 import { api } from '../lib/api';
 import { plural } from '../lib/format';
@@ -13,6 +13,7 @@ interface RunItem {
   id: string; scenario_name: string; viewport: string; status: string; attempts: number; error: string | null;
   capture_count: number; diagnostics: { consoleErrors?: string[]; failedRequests?: string[]; pageHttpErrors?: string[]; pageErrors?: string[]; browserVersion?: string };
 }
+interface MissingReference { headId: string; scenario: string; key: string; viewport: string }
 interface RunDetail extends RunRow { items: RunItem[]; captureCounts: Record<string, number>; base_url: string; requested_by: string }
 
 const STATUS_STYLE: Record<string, string> = {
@@ -86,6 +87,26 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
     return () => { alive = false; clearInterval(t); };
   }, [runId, run?.status]);
 
+  // Approved pages this run should have captured. Asked for once the run is over; the server decides.
+  const [missing, setMissing] = useState<MissingReference[]>([]);
+  const [retireError, setRetireError] = useState<string | null>(null);
+  const loadMissing = useCallback(() => api<{ missingReferences?: MissingReference[] }>(`/api/runs/${runId}/verdict`)
+    .then((v) => setMissing(v.missingReferences ?? [])).catch((e: Error) => setRetireError(e.message)), [runId]);
+  const over = run?.id === runId && (run.status === 'completed' || run.status === 'cancelled');
+  useEffect(() => { setMissing([]); setRetireError(null); if (over) void loadMissing(); }, [over, loadMissing]);
+
+  const retire = async (refs: MissingReference[]) => {
+    const what = refs.length === 1 ? `${refs[0].scenario} · ${refs[0].key} (${refs[0].viewport})` : `these ${refs.length} pages`;
+    if (!(await confirmDialog({ title: `Retire ${what}?`, message: 'Runs will no longer expect it. The reference image and its history are kept, and you can bring it back in the Reference Library.', confirmLabel: 'Retire' }))) return;
+    setRetireError(null);
+    try {
+      await api('/api/references/retirement', { body: { headIds: refs.map((m) => m.headId), retired: true } });
+      await loadMissing();
+    } catch (e) {
+      setRetireError((e as Error).message);
+    }
+  };
+
   if (error) return <p className="text-red-600">{error}</p>;
   if (!run) return <p className="text-slate-500">Loading…</p>;
   const active = run.status === 'queued' || run.status === 'running';
@@ -122,6 +143,23 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
         </div>
       </div>
       {error && <p className="text-sm text-red-600">{error}</p>}
+      {retireError && <p role="alert" className="text-sm text-red-600">{retireError}</p>}
+      {missing.length > 0 && (
+        <section aria-label="Pages not captured" className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+          <div className="flex items-start justify-between gap-3">
+            <p><b>Incomplete: {plural(missing.length, 'approved page was', 'approved pages were')} not captured.</b> If a capture step or screen size was removed by mistake, put it back. If the page is gone on purpose, retire it.</p>
+            {missing.length > 1 && <button onClick={() => retire(missing)} className="shrink-0 rounded border border-amber-400 px-2 py-1 text-xs dark:border-amber-700">Retire all {missing.length}</button>}
+          </div>
+          <ul className="mt-2 max-h-60 space-y-1 overflow-auto">
+            {missing.map((m) => (
+              <li key={m.headId} className="flex items-center justify-between gap-3 border-t border-amber-200 pt-1 dark:border-amber-900">
+                <span>{m.scenario} · <span className="mono">{m.key}</span> · {m.viewport}</span>
+                <button onClick={() => retire([m])} aria-label={`Retire ${m.scenario} ${m.key} ${m.viewport}`} className="shrink-0 text-xs underline">Retire</button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {errorPages > 0 && (
         <p role="status" className="rounded border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
           {plural(errorPages, 'item')} opened an error page, such as “not found”. See the details below before approving.
