@@ -3,4 +3,6 @@ dist/
 data/
 *.log
 .env
+.env.*
+!.env.example
 coverage/
