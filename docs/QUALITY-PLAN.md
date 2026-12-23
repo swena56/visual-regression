@@ -12,7 +12,7 @@ Four things hold it back:
 1. **A green result cannot always be trusted.** CI can pass without having checked everything.
 2. **An editor effectively has server access**, because scripts run inside the server process.
 3. **It does not know about Git.** There is one baseline per checkpoint, so parallel branches conflict.
-4. **The project has no delivery process**: no remote, CI, lint, releases or license, and most recent work is uncommitted.
+4. **The project has no delivery process**: no remote, CI, lint, releases or license.
 
 ### Defects found
 
@@ -36,11 +36,12 @@ Four things hold it back:
 
 ## Stage 0: Make the work safe
 
-Small, and first, because the current work exists only in one working tree.
+Small, and first, because the work exists only on one machine.
 
-- [ ] Ignore `.env.*` except `.env.example`, in both `.gitignore` and `.dockerignore`. `.env.bak-20261218` is currently untracked but **not ignored**, so `git add -A` would commit it.
-- [ ] Add `.gitattributes` (`* text=auto eol=lf`); the working tree has mixed line endings.
-- [ ] Commit the outstanding work (61 changed files plus new ones) in reviewable pieces, and push to a private remote.
+- [x] Ignore `.env.*` except `.env.example`, in both `.gitignore` and `.dockerignore`.
+- [x] Line endings: `.gitattributes` already stores files as LF. Some working copies are still CRLF, which is harmless.
+- [x] Commit the outstanding work in reviewable pieces (branch `stage-0-safe-work`).
+- [ ] Push to a private remote. Needs the owner to choose one.
 - [ ] CI on every push: typecheck, lint, build, tests, image build, `npm audit`. Run browser tests as a separate job.
 - [ ] Add ESLint (with `no-floating-promises`, which targets the D6 class of bug) and Prettier.
 - [ ] Set a tested Node version. The Dockerfile uses 22; on Node 26, Puppeteer's Chrome download unpacked incompletely.
