@@ -861,8 +861,8 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged, onError 
                         <span className="flex gap-1 text-xs" onClick={(e) => e.stopPropagation()}>
                           <button title="Move up (Alt+↑)" onClick={() => { moveBy(-1, [i]); selectOnly(id); }} className="size-6">↑</button>
                           <button title="Move down (Alt+↓)" onClick={() => { moveBy(1, [i]); selectOnly(id); }} className="size-6">↓</button>
-                          <button title="Duplicate (Ctrl+D)" onClick={() => duplicateSteps([i])} className="px-1">⧉</button>
-                          <button title="Delete (Del)" onClick={() => removeSteps([i])} className="px-1 text-red-600">×</button>
+                          <button title="Duplicate (Ctrl+D)" onClick={() => duplicateSteps([i])} className="size-6">⧉</button>
+                          <button title="Delete (Del)" onClick={() => removeSteps([i])} className="size-6 text-red-600">×</button>
                         </span>
                       </li>
                     );
