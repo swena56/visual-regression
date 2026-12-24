@@ -36,8 +36,11 @@ export const Tag = ({ tone = 'neutral', children, ...rest }: ComponentProps<'spa
 export function Notice({ tone, action, onDismiss, className, children, ...rest }: Omit<ComponentProps<'div'>, 'children'> & { tone: Tone; action?: ReactNode; onDismiss?: () => void; children: ReactNode }) {
   return (
     <div role={tone === 'bad' ? 'alert' : undefined} {...rest} className={cx('flex items-center gap-2.5 rounded-md px-3 py-1.5 text-sm', SOFT[tone], className)}>
-      <Icon name={tone === 'ok' ? 'check' : tone === 'warn' || tone === 'bad' ? 'warning' : 'info'} size={16} className="self-start mt-px" />
-      <div className="min-w-0 flex-1">{children}</div>
+      {/* The icon belongs to the first line of the text, however tall the button next to it is. */}
+      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        <Icon name={tone === 'ok' ? 'check' : tone === 'warn' || tone === 'bad' ? 'warning' : 'info'} size={16} className="mt-px shrink-0" />
+        <div className="min-w-0 flex-1">{children}</div>
+      </div>
       {action}
       {onDismiss && <IconButton icon="close" label="Dismiss" size="sm" onClick={onDismiss} className="-my-1 text-current" />}
     </div>

@@ -149,7 +149,7 @@ Project settings (validated on save):
 }
 ```
 
-Most of these can be edited under **Projects → Settings**: environments, screen sizes, clock, seed, time zone, locale, allowed difference, steadiness, time limit, branches and retention. The colour threshold, anti-aliasing and plain `env` values are set through the API. A screen size that a scenario still uses cannot be removed. Projects created in the UI start with a fixed clock and random seed unless you clear that option; projects created through the API do not. Environment addresses must start with `http://` or `https://`.
+Most of these can be edited under **Projects → Settings**: environments, screen sizes, clock, seed, time zone, locale, comparison, variables, steadiness, time limit, branches and retention. The rest is set through the API. A screen size that a scenario still uses cannot be removed. Projects created in the UI start with a fixed clock and random seed unless you clear that option; projects created through the API do not. Environment addresses must start with `http://` or `https://`.
 
 `maxMismatchPct` defaults to `0`, so any changed pixel is a visual change. Raise it only deliberately, per project, and record why.
 

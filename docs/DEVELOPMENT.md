@@ -452,7 +452,7 @@ Migrations are in `src/server/db/migrations/`, are only ever added, and run at s
 | Operations | `operations`, `cron`, `phase3` |
 | Interface | `ui`, `uiPrompt` |
 
-**Last check, 2026-12-24, on Node 22:** type checks and lint pass, and so do all 280 tests, including sign-in through a real Keycloak 26.8.4. `npm audit` reports no vulnerabilities in what is shipped.
+**Last check, 2026-12-24, on Node 22:** type checks and lint pass, and so do all 288 tests that ran. The two Keycloak tests need a running Keycloak; they passed separately the same day against version 26.8.4. `npm audit` reports no vulnerabilities in what is shipped.
 
 **Not covered:** recovery from a browser crash, a live Claude call, and load.
 

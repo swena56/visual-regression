@@ -17,7 +17,7 @@ import { PromoteDialog } from '../review/PromoteDialog';
 import { ShortcutHelp } from '../review/ShortcutHelp';
 import { Stage } from '../review/Stage';
 import { PHONE_MODES, Toolbar } from '../review/Toolbar';
-import { Button, EmptyState, IconButton, Menu, Notice, Sheet, StatusBadge, statusLabel } from '../ui';
+import { cx, Button, EmptyState, IconButton, Menu, Notice, Sheet, StatusBadge, statusLabel } from '../ui';
 
 export function ReviewPage({ initialRunId, captureId, selectNew = false, navigate }: {
   initialRunId: string | null; navigate: Navigate;
@@ -466,7 +466,12 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
                 <div className="flex items-center gap-x-3 gap-y-1">
                   {phone && <IconButton icon="chevronLeft" label="Back to the list" onClick={() => navigate(`/review${runId ? `?runId=${runId}` : ''}`)} className="-ml-2" />}
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3">
-                    <h2 className="min-w-0 truncate text-base font-semibold" title={`${active.scenario_name} / ${active.key}`}>{active.scenario_name} <span className="font-normal text-muted">/ {active.key}</span></h2>
+                    {/* The checkpoint stays readable; a long scenario name gives way. On a phone they take a line each. */}
+                    <h2 className={cx('min-w-0 max-w-full', phone ? 'flex-1 leading-tight' : 'flex whitespace-pre text-base')} title={`${active.scenario_name} / ${active.key}`}>
+                      <span className={cx('min-w-0 truncate text-muted', phone && 'block text-xs')}>{active.scenario_name}</span>
+                      <span className={cx('text-muted', phone && 'sr-only')}> / </span>
+                      <span className={cx('truncate font-semibold', phone ? 'block' : 'max-w-[75%] shrink-0')}>{active.key}</span>
+                    </h2>
                     {!phone && facts}
                   </div>
                   <div className="flex shrink-0 items-center">

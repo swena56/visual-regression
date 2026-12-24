@@ -39,10 +39,10 @@ export function CaptureList({ filters, onFilter, viewports, searchRef, listRef, 
             </div>
           )} />
         </div>
-        <div role="group" aria-label="Show" className="flex flex-wrap gap-1">
+        <div role="group" aria-label="Show" className="flex flex-wrap gap-0.5 lg:gap-1">
           {QUICK.filter((q) => MAIN_FILTERS.includes(q.id)).map((q) => (
             <button key={q.id} aria-pressed={quick === q.id} onClick={() => onFilter({ quick: q.id })}
-              className={cx('ctl h-7 rounded-md px-2.5 text-sm', quick === q.id ? 'bg-hover font-medium' : 'text-muted hover:bg-hover hover:text-fg')}>{q.label}</button>
+              className={cx('ctl h-7 rounded-md px-2 text-sm lg:px-2.5', quick === q.id ? 'bg-hover font-medium' : 'text-muted hover:bg-hover hover:text-fg')}>{q.label}</button>
           ))}
         </div>
         {hidden.length > 0 && <p className="text-sm">Only {hidden.join(', ')} <Button size="sm" variant="link" onClick={clear}>Clear filters</Button></p>}
@@ -79,8 +79,9 @@ export function CaptureList({ filters, onFilter, viewports, searchRef, listRef, 
                 <div key={e.key} style={{ top: e.top, height: e.h }} className="absolute inset-x-0 flex items-center gap-1.5 bg-surface pl-3 pr-1 text-sm">
                   <input type="checkbox" checked={eligible.length > 0 && eligible.every((r) => selected.has(r.id))} disabled={!eligible.length} onChange={() => onToggleGroup(g)}
                     className="size-4 shrink-0" aria-label={`Select all of ${g.scenario}, ${g.checkpoint} that can be promoted`} />
-                  <div className="min-w-0 flex-1 truncate" title={`${g.project} · ${g.scenario} · ${g.checkpoint}`}>
-                    <span className="font-medium">{g.scenario}</span> <span className="text-muted">/ {g.checkpoint}</span>
+                  {/* The checkpoint is what tells groups apart, so a long scenario name gives way first. */}
+                  <div className="flex min-w-0 flex-1 whitespace-pre" title={`${g.project} · ${g.scenario} · ${g.checkpoint}`}>
+                    <span className="min-w-0 truncate text-muted">{g.scenario}</span><span className="text-muted"> / </span><span className="max-w-[75%] shrink-0 truncate font-medium">{g.checkpoint}</span>
                   </div>
                   <button onClick={() => onToggleCollapsed(g.key)} aria-label={isCollapsed ? 'Expand group' : 'Collapse group'} aria-expanded={!isCollapsed} className="grid size-8 shrink-0 place-items-center text-muted">
                     <Icon name={isCollapsed ? 'chevronRight' : 'chevronDown'} size={14} />

@@ -35,13 +35,16 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
   const [frozen, setFrozen] = useState('');
   const [seed, setSeed] = useState('');
   const [mismatch, setMismatch] = useState('0');
+  const [threshold, setThreshold] = useState('0.1');
+  const [antialiasing, setAntialiasing] = useState(false);
+  const [vars, setVars] = useState<{ name: string; value: string }[]>([]);
   const [defaultBranch, setDefaultBranch] = useState('main');
   const [carryOver, setCarryOver] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const { environments: e0, retentionDays, frozenTime: f0, randomSeed, comparison, defaultBranch: b0, carryOverApprovals } = project.settings;
   const { viewports: v0, timezone: tz0, locale: l0, stability: s0, scriptTimeoutMs: t0 } = project.settings;
-  const stored = JSON.stringify([v0, tz0, l0, s0, t0, e0, retentionDays, f0, randomSeed, comparison.maxMismatchPct, b0, carryOverApprovals]);
+  const stored = JSON.stringify([v0, tz0, l0, s0, t0, e0, retentionDays, f0, randomSeed, comparison, project.settings.env, b0, carryOverApprovals]);
   useEffect(() => {
     setEnvs(Object.entries(project.settings.environments).map(([name, e]) => ({ name, baseUrl: e.baseUrl })));
     setScreens(Object.entries(v0).map(([name, v]) => ({ name, width: String(v.width), height: String(v.height) })));
@@ -52,6 +55,9 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
     setFrozen(project.settings.frozenTime ? new Date(project.settings.frozenTime).toISOString().slice(0, 16) : '');
     setSeed(project.settings.randomSeed === undefined ? '' : String(project.settings.randomSeed));
     setMismatch(String(project.settings.comparison.maxMismatchPct));
+    setThreshold(String(project.settings.comparison.colorThreshold));
+    setAntialiasing(project.settings.comparison.includeAntialiasing);
+    setVars(Object.entries(project.settings.env).map(([name, value]) => ({ name, value })));
     setDefaultBranch(project.settings.defaultBranch);
     setCarryOver(project.settings.carryOverApprovals);
     // Compared by content: loading the project again, for example after saving a secret, must not undo what is being typed here.
@@ -89,6 +95,16 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
       if (seedValue !== undefined && !Number.isSafeInteger(seedValue)) throw new Error('random seed must be a whole number, or blank for real randomness');
       const allowance = Number(mismatch);
       if (mismatch.trim() === '' || !(allowance >= 0 && allowance <= 100)) throw new Error('allowed difference must be a percentage from 0 to 100');
+      const colorThreshold = Number(threshold);
+      if (threshold.trim() === '' || !(colorThreshold >= 0 && colorThreshold <= 1)) throw new Error('colour tolerance must be a number from 0 to 1');
+      const env: Record<string, string> = {};
+      for (const v of vars) {
+        const name = v.name.trim();
+        if (!name && !v.value) continue;
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error(`"${name}" is not a variable name: use letters, digits and underscores, not starting with a digit`);
+        if (name in env) throw new Error(`variable "${name}" appears twice`);
+        env[name] = v.value;
+      }
       const storedTime = project.settings.frozenTime;
       // The field holds minutes only: keep the stored value, seconds included, unless it was changed.
       const frozenTime = !frozen ? undefined : storedTime && new Date(storedTime).toISOString().slice(0, 16) === frozen ? storedTime : `${frozen}:00.000Z`;
@@ -97,9 +113,9 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
       await api(`/api/projects/${project.id}/settings`, {
         method: 'PUT',
         body: {
-          ...rest, environments, viewports, stability, timezone: timezone.trim() || 'UTC', locale: locale.trim() || 'en-US',
+          ...rest, environments, viewports, env, stability, timezone: timezone.trim() || 'UTC', locale: locale.trim() || 'en-US',
           // Shown in whole seconds: an exact value set through the API stays unless it was changed here.
-          scriptTimeoutMs: timeoutS === Math.round(t0 / 1000) ? t0 : timeoutS * 1000, comparison: { ...rest.comparison, maxMismatchPct: allowance },
+          scriptTimeoutMs: timeoutS === Math.round(t0 / 1000) ? t0 : timeoutS * 1000, comparison: { ...rest.comparison, maxMismatchPct: allowance, colorThreshold, includeAntialiasing: antialiasing },
           defaultBranch: defaultBranch.trim() || 'main', carryOverApprovals: carryOver,
           ...(frozenTime ? { frozenTime } : {}), ...(seedValue !== undefined ? { randomSeed: seedValue } : {}),
           ...(days !== undefined ? { retentionDays: days } : {}),
@@ -121,7 +137,7 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
 
   const groups = Object.entries(project.settings.stepGroups ?? {});
   return (
-    <div className="max-w-4xl">
+    <div className="max-w-4xl" onChange={() => setSaved(false)} onClickCapture={() => setSaved(false)}>
       <Part title="Environments" hint="Where the site runs. Each run uses one of them.">
         {envs.map((e, i) => (
           <div key={i} className="flex gap-2">
@@ -152,7 +168,6 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
         <div className="flex flex-wrap gap-4">
           <Field label="Fixed date and time (UTC)"><Input type="datetime-local" name="frozenTime" value={frozen} onChange={(e) => setFrozen(e.target.value)} /></Field>
           <Field label="Random seed"><Input name="randomSeed" value={seed} onChange={(e) => setSeed(e.target.value)} inputMode="numeric" placeholder="off" className="w-28" /></Field>
-          <Field label="Allowed difference (%)"><Input name="maxMismatchPct" value={mismatch} onChange={(e) => setMismatch(e.target.value)} inputMode="decimal" className="w-28" /></Field>
         </div>
         <div className="flex flex-wrap gap-4">
           <Field label="Time zone"><Input name="timezone" list="time-zones" value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="UTC" className="w-52" /></Field>
@@ -160,6 +175,24 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
           <Field label="Locale"><Input name="locale" value={locale} onChange={(e) => setLocale(e.target.value)} placeholder="en-US" className="w-28" /></Field>
         </div>
         <p className="text-sm text-muted">Changing the date, seed, time zone or locale can change how pages look, so existing references may need approving again.</p>
+      </Part>
+      <Part title="Comparison" hint="What counts as a change. Stricter is safer: every bit of tolerance can also hide a real change.">
+        <div className="flex flex-wrap gap-4">
+          <Field label="Allowed difference (%)"><Input name="maxMismatchPct" value={mismatch} onChange={(e) => setMismatch(e.target.value)} inputMode="decimal" className="w-28" /></Field>
+          <Field label="Colour tolerance (0 to 1)"><Input name="colorThreshold" value={threshold} onChange={(e) => setThreshold(e.target.value)} inputMode="decimal" className="w-28" /></Field>
+        </div>
+        <Check name="includeAntialiasing" checked={antialiasing} onChange={(e) => setAntialiasing(e.target.checked)} label="Count smoothed edges as changes"
+          hint="Off, pixels that differ only in how text and edges are smoothed are ignored." />
+      </Part>
+      <Part title="Variables" hint={<>Scripts read them as <code>env.NAME</code>. For passwords and keys use secret variables, under Sign-in &amp; secrets.</>}>
+        {vars.map((v, i) => (
+          <div key={i} className="flex gap-2">
+            <Input aria-label="Variable name" value={v.name} onChange={(e) => setVars(vars.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} placeholder="FEATURE_FLAG" className="mono w-36 min-w-0 sm:w-52" />
+            <Input aria-label={`Value of ${v.name || 'the new variable'}`} value={v.value} onChange={(e) => setVars(vars.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)))} placeholder="on" className="min-w-0 flex-1" />
+            <IconButton icon="trash" label={`Remove ${v.name || 'variable'}`} onClick={() => setVars(vars.filter((_, j) => j !== i))} />
+          </div>
+        ))}
+        <Button size="sm" icon="plus" onClick={() => setVars([...vars, { name: '', value: '' }])}>Add variable</Button>
       </Part>
       <Part title="Waiting for a steady page" hint="A screenshot counts once several frames in a row are the same. A page that never settles is reported as unstable.">
         <div className="flex flex-wrap gap-4">
@@ -177,7 +210,8 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
       <Part title="Clean-up" hint="Finished runs older than this are deleted. References are kept.">
         <Field label="Keep finished runs for (days)" className="w-52"><Input value={retention} onChange={(e) => setRetention(e.target.value)} inputMode="numeric" placeholder="keep everything" /></Field>
       </Part>
-      <div className="sticky bottom-0 flex items-center gap-3 border-b border-line bg-canvas py-3">
+      {/* Below zero by the padding of the scrolling page, or the form would show through underneath. */}
+      <div className="sticky -bottom-4 z-10 flex md:-bottom-6 items-center gap-3 border-b border-line bg-canvas py-3">
         <Button variant="primary" disabled={busy} onClick={save}>Save settings</Button>
         {saved && <span role="status" className="text-sm text-ok">Saved</span>}
       </div>

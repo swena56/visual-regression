@@ -81,7 +81,7 @@ export function AdminPage({ open, onSignedIn, onError }: { open: boolean; onSign
   return (
     <div className="h-full overflow-auto p-4 md:p-6">
       <div className="mx-auto max-w-5xl space-y-10">
-        <PageHeader title="Access and retention" />
+        <PageHeader title="Access and maintenance" />
 
         <section className="space-y-4">
           <div><h2 className="text-lg font-semibold">API tokens</h2>
@@ -138,7 +138,7 @@ export function AdminPage({ open, onSignedIn, onError }: { open: boolean; onSign
               <p className="mt-1 max-w-3xl text-sm text-muted">Messages to a webhook, such as a Slack channel, when a run needs attention, a schedule cannot start, or a backup or clean-up fails.</p></div>
             {!notifications.enabled ? <p className="text-muted">Off. Set <code>NOTIFY_WEBHOOK_URL</code> on the server to turn them on.</p> : (
               <>
-                <p>On for {notifications.runs === 'all' ? 'all runs' : 'scheduled runs'}. <span className="text-muted">Last sent: {when(notifications.last_sent)}{notifications.waiting ? `. ${plural(notifications.waiting, 'message')} waiting` : ''}</span></p>
+                <p>On for {notifications.runs === 'all' ? 'all runs' : 'scheduled runs'}. <span className="text-muted">{notifications.last_sent ? `Last sent: ${when(notifications.last_sent)}` : 'Nothing sent yet'}</span></p>
                 {notifications.error && <Notice tone="bad">{plural(notifications.waiting + notifications.given_up, 'message')} not delivered: {notifications.error}{notifications.waiting ? '. The server keeps trying.' : '.'}</Notice>}
                 <Button onClick={sendTest} disabled={test === 'sending'}>Send a test message</Button>
                 <div role="status">{test && test !== 'sending' && (test.sent ? <p>The receiver accepted the test message.</p> : <Notice tone="bad">The test message failed: {test.error}</Notice>)}</div>

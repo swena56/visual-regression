@@ -542,6 +542,53 @@ describe('web UI', () => {
     expect(problems.join('\n')).toBe('');
   }, 420_000);
 
+  it('keeps the checkpoint readable next to a long scenario name, on a phone too', async () => {
+    const [capture] = (await api<any>('GET', `/api/captures?runId=${firstRunId}`)).items;
+    const cut = (el: Element) => el.scrollWidth > el.clientWidth;
+    for (const width of [390, 820]) {
+      const p = await openAt(width);
+      await p.setRequestInterception(true);
+      p.on('request', (r) => void (async () => {
+        if (!/\/api\/captures\?/.test(r.url())) return r.continue();
+        const body = await (await fetch(r.url())).json() as any;
+        for (const c of body.items) { c.scenario_name = 'A very long scenario name that cannot fit in any list'; c.key = 'payment-summary'; }
+        return r.respond({ contentType: 'application/json', body: JSON.stringify(body) });
+      })());
+      await p.goto(`${API}/#/review?runId=${firstRunId}`, { waitUntil: 'domcontentloaded' });
+      const name = await p.waitForSelector('::-p-xpath(//span[text()="payment-summary"][not(ancestor::h2)])');
+      expect(await name!.evaluate(cut), `list at ${width} px`).toBe(false);
+      await p.goto(`${API}/#/review?runId=${firstRunId}&capture=${capture.id}`);
+      const title = await p.waitForSelector('::-p-xpath(//h2/span[text()="payment-summary"])');
+      expect(await title!.evaluate(cut), `title at ${width} px`).toBe(false);
+      await p.browserContext().close();
+    }
+  }, 120_000);
+
+  it('shows whether notifications arrive, and sends a test message', async () => {
+    const p = await openAt(1280);
+    let status: object = {};
+    let result: object = {};
+    await p.setRequestInterception(true);
+    p.on('request', (r) => {
+      const answer = /\/api\/notifications$/.test(r.url()) ? status : /\/api\/notifications\/test$/.test(r.url()) ? result : null;
+      void (answer ? r.respond({ contentType: 'application/json', body: JSON.stringify(answer) }) : r.continue());
+    });
+    const shows = (text: string) => p.waitForFunction((x) => document.querySelector('section[aria-label="Notifications"]')?.textContent?.includes(x), { timeout: 15_000 }, text);
+    const open = async (s: object) => { status = { runs: 'scheduled', format: 'json', signed: false, last_sent: null, waiting: 0, given_up: 0, error: null, ...s }; await p.goto('about:blank'); await p.goto(`${API}/#/admin`); };
+    await open({ enabled: false });
+    await shows('Set NOTIFY_WEBHOOK_URL on the server');
+    await open({ enabled: true, waiting: 1, given_up: 1, error: 'the receiver answered 500' });
+    await shows('2 messages not delivered: the receiver answered 500. The server keeps trying.');
+    const send = () => p.locator('::-p-xpath(//button[normalize-space()="Send a test message"])').click();
+    result = { sent: false, error: 'the receiver answered 404' };
+    await send();
+    await shows('The test message failed: the receiver answered 404');
+    result = { sent: true, error: null };
+    await send();
+    await shows('The receiver accepted the test message.');
+    await p.browserContext().close();
+  }, 60_000);
+
   it('gives the screenshots most of the window, with the details in a panel and warnings always in view', async () => {
     const p = await openAt(1440);
     await p.goto(`${API}/#/review?runId=${firstRunId}`, { waitUntil: 'domcontentloaded' });
@@ -620,6 +667,17 @@ describe('web UI', () => {
     await last('Height of').fill('800');
     await page.locator('input[name="timezone"]').fill('Europe/Berlin');
     await page.locator('input[name="timeoutS"]').fill('90');
+    await page.locator('input[name="colorThreshold"]').fill('0.05');
+    await page.locator('input[name="includeAntialiasing"]').click();
+    await click('Add variable');
+    await page.locator('input[aria-label="Variable name"]').fill('FEATURE_FLAG');
+    await page.locator('input[aria-label="Value of FEATURE_FLAG"]').fill('on');
+    // The bar reaches the bottom of the page, so nothing shows through under it.
+    expect(await page.evaluate(() => {
+      const bar = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Save settings')!.parentElement!;
+      document.querySelector('main h1')!.scrollIntoView();
+      return Math.round(window.innerHeight - bar.getBoundingClientRect().bottom);
+    })).toBe(0);
     await click('Save settings');
     await waitFor(async () => {
       const { settings } = await api('GET', `/api/projects/${project.id}`);
@@ -627,6 +685,7 @@ describe('web UI', () => {
     }, 15_000, 'the branch settings were not saved');
     expect((await api('GET', `/api/projects/${project.id}`)).settings).toMatchObject({
       viewports: { desktop: { width: 1440, height: 900 }, laptop: { width: 1280, height: 800 } }, timezone: 'Europe/Berlin', scriptTimeoutMs: 90_000, stability: { frames: 3 },
+      comparison: { colorThreshold: 0.05, includeAntialiasing: true, maxMismatchPct: 0 }, env: { FEATURE_FLAG: 'on' },
     });
     const shows = (text: string) => page.waitForFunction((x) => document.body.innerText.includes(x), { timeout: 15_000 }, text);
     await openTab(page, 'Scenarios');

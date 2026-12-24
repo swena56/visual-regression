@@ -86,19 +86,18 @@ function ProjectStatus({ p, navigate, act, onAdded, onError }: {
   return (
     <div className="py-3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-        <div className="min-w-0 flex-1 basis-60">
+        <div className="min-w-0 flex-1 basis-full sm:basis-60">
           <h2><button onClick={() => navigate(`/projects?id=${p.id}`)} className="ctl text-left font-semibold hover:underline">{p.name}</button></h2>
           <div className="flex flex-wrap items-center gap-x-2 text-sm text-muted">
             {p.last_run ? (
               <>
                 <button onClick={() => navigate(`/runs?id=${p.last_run!.id}`)} className="ctl inline-flex items-center hover:underline" title="Open the last run"><StatusBadge status={p.last_run.outcome} /></button>
-                <span>{ago(p.last_run.created_at)} on {p.last_run.environment}</span>
-                {outcomeText(p.last_run) && <span>· {outcomeText(p.last_run)}</span>}
+                <span>{[`${ago(p.last_run.created_at)} on ${p.last_run.environment}`, outcomeText(p.last_run)].filter(Boolean).join(' · ')}</span>
               </>
             ) : <span>No runs yet</span>}
           </div>
         </div>
-        <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)} className={cx(failing > 0 ? 'text-bad' : 'text-muted')}>
+        <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)} className={cx('-ml-2 mr-auto sm:mx-0', failing > 0 ? 'text-bad' : 'text-muted')}>
           {failing ? `${plural(failing, 'schedule')} failed to start` : p.schedules.length ? plural(p.schedules.length, 'schedule') : 'No schedule'}
         </Button>
         {p.pending_review > 0

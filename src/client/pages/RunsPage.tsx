@@ -175,7 +175,8 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
         </section>
       )}
 
-      <Table head={['Scenario', 'Viewport', 'Status', 'Captures', 'Details']}>
+      {/* Next to the list of runs a small tablet has no room for every column; the number of captures matters least. */}
+      <Table head={['Scenario', 'Viewport', 'Status', 'Captures', 'Details']} className="md:max-lg:[&_:is(td,th):nth-child(4)]:hidden">
         {items.map((i) => <ItemRow key={i.id} i={i} />)}
       </Table>
     </div>
@@ -189,11 +190,11 @@ function ItemRow({ i }: { i: RunItem }) {
   ];
   return (
     <Row>
-      <Cell className="font-medium">{i.scenario_name}</Cell>
+      <Cell className="font-medium md:min-w-28">{i.scenario_name}</Cell>
       <Cell label="Viewport" className="text-muted">{i.viewport}</Cell>
       <Cell><StatusBadge status={i.status} /></Cell>
       <Cell label="Captures">{i.capture_count}</Cell>
-      <Cell className="text-sm md:w-1/2">
+      <Cell className="text-sm md:min-w-28 lg:w-1/2">
         {i.error && <div className="break-words text-bad">{i.error}</div>}
         {i.status === 'done' && i.capture_count === 0 && <div className="text-warn">Finished without capturing anything. Add a checkpoint step to the scenario.</div>}
         {d.pageHttpErrors?.map((e, k) => <div key={k} className="break-words text-warn">The server answered with an error page: {e}. Check the address before approving this screenshot.</div>)}

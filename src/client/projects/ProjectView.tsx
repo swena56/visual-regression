@@ -117,7 +117,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
         <>
           {!empty && (
             <>
-              <Select aria-label="Environment" value={env} onChange={(e) => setEnv(e.target.value)} className="max-w-56">
+              <Select aria-label="Environment" value={env} onChange={(e) => setEnv(e.target.value)} className="max-w-56 md:max-w-40 lg:max-w-56">
                 {environments.map(([k, v]) => <option key={k} value={k}>{k} ({v.baseUrl.replace(/^https?:\/\//, '')})</option>)}
               </Select>
               <Popover label="Viewports" panel={() => (
