@@ -7,7 +7,7 @@ import { api, ApiError } from '../lib/api';
 import { setEnvNames } from '../lib/editorEnv';
 import { plural } from '../lib/format';
 import { useModal } from '../lib/modal';
-import { useIsPhone, usePersisted } from '../lib/prefs';
+import { useIsPhone, usePersisted, useTitle } from '../lib/prefs';
 import { Button, Check, EmptyState, Field, IconButton, Input, Loading, Menu, Notice, Popover, Segmented, Sheet, type MenuEntry } from '../ui';
 import { expandGroups, linkKeyCollisions, specProblems, uniqueCheckpointKey, withUniqueCheckpointKeys, type Step, type StepType } from '../../shared/steps';
 import { AddStep } from './AddStep';
@@ -205,6 +205,8 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged }: {
       steps: s.steps.map((st) => (idOf(st) === id ? ({ ...st, [key]: value } as Step) : st)),
     }), `field:${id}:${key}`);
   };
+
+  useTitle(2, scenario.name);
 
   const clickRow = (e: React.MouseEvent, i: number) => {
     const id = idOf(steps[i]);

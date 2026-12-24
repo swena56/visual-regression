@@ -5,7 +5,7 @@ import { UiPromptDialog } from '../components/UiPromptDialog';
 import { api, artifactUrl } from '../lib/api';
 import { plural } from '../lib/format';
 import { modalOpen } from '../lib/modal';
-import { useIsPhone, useIsWide, usePersisted, type Navigate } from '../lib/prefs';
+import { useIsPhone, useIsWide, usePersisted, useTitle, type Navigate } from '../lib/prefs';
 import { CaptureList, type Filters } from '../review/CaptureList';
 import { DecisionBar } from '../review/DecisionBar';
 import { DetailsPanel } from '../review/DetailsPanel';
@@ -407,6 +407,8 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
     return () => window.removeEventListener('keydown', onKey);
   });
 
+  useTitle(1, active && `${active.key}, ${active.viewport}`);
+
   const reviewedVisible = visible.filter((r) => r.review_status !== 'pending').length;
   const selectedOutside = selected.size - [...selected].filter((id) => byId.has(id)).length;
   const listW = wide ? listWidth : Math.min(listWidth, 264);
@@ -445,7 +447,8 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
   );
 
   return (
-    <div className={`flex h-full min-h-0 ${fullscreen ? 'fixed inset-0 z-40 bg-canvas' : ''}`}>
+    <div className={`flex h-full min-h-0 ${fullscreen ? 'fixed inset-0 z-40 bg-canvas' : 'relative'}`}>
+      <h1 className="sr-only">Review</h1>
       {showList && (
         <section aria-label="Captures" style={{ width: phone ? '100%' : listW }} className="flex shrink-0 flex-col">
           {phone && messages}

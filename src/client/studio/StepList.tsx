@@ -10,12 +10,17 @@ export function StepList({ listRef, steps, selected, focusId, problems, onKeyDow
   onMove: (dir: -1 | 1, i: number) => void; onDuplicate: (i: number) => void; onToggle: (i: number) => void; onRemove: (i: number) => void;
 }) {
   const dragFrom = useRef<number | null>(null);
+  const at = steps.findIndex((s) => idOf(s) === focusId);
+  const count = (i: number) => Object.values(problems?.[i] ?? {}).reduce((n, m) => n + m.length, 0);
   return (
+    <>
+    {/* The arrow keys move the selection, not the focus, so a screen reader would stay silent. */}
+    <p role="status" className="sr-only">{at >= 0 && `Step ${at + 1} of ${steps.length}: ${summary(steps[at])}${steps[at].disabled ? ', disabled' : ''}${count(at) ? `, ${count(at)} ${count(at) === 1 ? 'problem' : 'problems'}` : ''}${selected.size > 1 ? `, ${selected.size} selected` : ''}`}</p>
     <ol ref={listRef} tabIndex={0} onKeyDown={onKeyDown} aria-label="Scenario steps" className="min-h-0 flex-1 space-y-0.5 overflow-auto p-2 focus-visible:-outline-offset-2">
       {steps.map((st, i) => {
         const id = idOf(st);
         const own = problems?.[i];
-        const bad = own ? Object.values(own).reduce((n, m) => n + m.length, 0) : 0;
+        const bad = count(i);
         const isSel = selected.has(id);
         const text = summary(st);
         const label = st.type === 'useGroup' ? 'Use group' : text.split(':')[0];
@@ -28,7 +33,8 @@ export function StepList({ listRef, steps, selected, focusId, problems, onKeyDow
             onClick={(e) => onClickRow(e, i)}
             className={cx('flex min-h-10 cursor-pointer select-none items-center gap-3 rounded-md py-1 pl-2 pr-1', isSel ? 'bg-selected' : 'hover:bg-hover', focusId === id && isSel && 'ring-1 ring-inset ring-info-dot')}>
             <span className="tabular w-5 shrink-0 text-right text-sm text-muted">{i + 1}</span>
-            <span className={cx('min-w-0 flex-1', st.disabled && 'line-through opacity-70')}>
+            {/* Not a <button>: Firefox cannot drag a row by one. */}
+            <span role="button" tabIndex={-1} aria-pressed={isSel} className={cx('min-w-0 flex-1 outline-none', st.disabled && 'line-through opacity-70')}>
               <span className="block truncate" title={text}><span className="font-medium" title={catalogFor(st.type).group}>{label}</span>{rest && <span className="text-muted"> {rest}</span>}</span>
               {st.note && <span className="block truncate text-sm text-muted">{st.note}</span>}
             </span>
@@ -49,5 +55,6 @@ export function StepList({ listRef, steps, selected, focusId, problems, onKeyDow
       })}
       {steps.length === 0 && <li className="p-8 text-center text-muted">No steps yet. Add the first one, or press / to search for it.</li>}
     </ol>
+    </>
   );
 }

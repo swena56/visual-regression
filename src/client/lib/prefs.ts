@@ -22,6 +22,17 @@ export function useTheme(): [Theme, (t: Theme) => void] {
   return [theme, setTheme];
 }
 
+const titleParts: (string | null | undefined)[] = [];
+/** The title of the browser tab, which screen readers announce. Level 0 is the page, 1 what is open on it, 2 what is open in that. */
+export function useTitle(level: 0 | 1 | 2, text: string | null | undefined) {
+  useEffect(() => {
+    const show = () => { document.title = [...[...titleParts].reverse().filter(Boolean), 'Visual Regression'].join(' · '); };
+    titleParts[level] = text;
+    show();
+    return () => { titleParts[level] = null; show(); };
+  }, [level, text]);
+}
+
 /** A value kept in localStorage as JSON (layout widths, collapsed panels, filters). Falls back to `initial` when missing or unreadable. */
 export function usePersisted<T extends string | number | boolean>(key: string, initial: T): [T, (v: T) => void] {
   const [value, setValue] = useState<T>(() => {

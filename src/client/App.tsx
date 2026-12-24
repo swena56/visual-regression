@@ -5,7 +5,7 @@ import { SignIn, type Session } from './components/SignIn';
 import { DashboardPage } from './pages/DashboardPage';
 import { AdminPage } from './pages/AdminPage';
 import { modalOpen } from './lib/modal';
-import { useHashRoute, useIsPhone, useIsWide, usePersisted, useTheme, type Theme } from './lib/prefs';
+import { useHashRoute, useIsPhone, useIsWide, usePersisted, useTheme, useTitle, type Theme } from './lib/prefs';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { RunsPage } from './pages/RunsPage';
 import { ReviewPage } from './pages/ReviewPage';
@@ -75,6 +75,7 @@ export function App() {
     refreshSession();
   };
   const active = NAV.find((n) => n.id === path)?.id ?? 'dashboard';
+  useTitle(0, session?.authRequired && !session.actor ? 'Sign in' : NAV.find((n) => n.id === active)?.label);
   // Stable, because pages load their data again when it changes.
   const onError = useCallback((m: string) => setNotice(m), []);
 

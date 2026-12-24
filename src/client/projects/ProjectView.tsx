@@ -6,7 +6,7 @@ import type { ScenarioRef } from '../studio/model';
 import { SecretVariables } from '../components/SecretVariables';
 import { api, ApiError } from '../lib/api';
 import { plural } from '../lib/format';
-import type { Navigate } from '../lib/prefs';
+import { useTitle, type Navigate } from '../lib/prefs';
 import { Button, Cell, Check, EmptyState, Loading, Menu, Notice, PageHeader, Popover, Row, Select, Table, TabPanel, Tabs } from '../ui';
 import { NewScenarioDialog } from './NewScenarioDialog';
 import { ProjectSettings } from './ProjectSettings';
@@ -49,6 +49,8 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
     // Not on every reload of the project: that would reopen a studio the user has closed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project?.id, openScenarioId]);
+
+  useTitle(1, project?.name);
 
   if (!project) return <Loading what="the project" />;
 

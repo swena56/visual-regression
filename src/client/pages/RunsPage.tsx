@@ -2,8 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { confirmDialog } from '../components/Dialogs';
 import { api } from '../lib/api';
 import { outcomeText, plural, type RunOutcome } from '../lib/format';
-import { useIsPhone, useIsWide } from '../lib/prefs';
-import { Button, Cell, cx, EmptyState, Loading, Notice, PageHeader, Row, StatusBadge, Table } from '../ui';
+import { useIsPhone, useIsWide, useTitle } from '../lib/prefs';
+import { Button, Cell, cx, EmptyState, Loading, Notice, PageHeader, Row, StatusBadge, Table, statusLabel } from '../ui';
 
 const FINISHED = new Set(['done', 'script_failure', 'infra_failure', 'cancelled']);
 
@@ -87,6 +87,8 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
     return () => { alive = false; clearInterval(t); };
   }, [runId, run?.status]);
 
+  useTitle(1, run && `${run.project_name}, ${run.environment}`);
+
   // Approved pages this run should have captured. Asked for once the run is over; the server decides.
   const [missing, setMissing] = useState<MissingReference[]>([]);
   const [retireError, setRetireError] = useState<string | null>(null);
@@ -127,6 +129,8 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
+      {/* Read out when a run that is open finishes. */}
+      <p role="status" className="sr-only">{run.status === 'completed' ? `Run finished: ${statusLabel(run.outcome)}` : `Run ${statusLabel(run.status)}`}</p>
       <PageHeader title={run.project_name}
         meta={<><span className="break-all">{run.environment} ({run.base_url})</span> · started by {run.requested_by} · {new Date(run.created_at).toLocaleString()}
           {(run.branch || run.commit_sha || run.build_url) && (

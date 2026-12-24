@@ -467,6 +467,16 @@ describe('web UI', () => {
     await page.keyboard.press('j');
     await waitFor(async () => (await textContent('main [role="status"]')) !== before, 10_000, 'j did nothing while a checkbox had the focus');
 
+    // Each capture in the list is a control of its own that says what it opens, and the tab's title follows.
+    const other = await page.$('[data-capture] button:not([aria-current])');
+    const name = await other!.evaluate((el) => el.textContent!);
+    expect(name).toMatch(/^(desktop|mobile), [\w-]+, .+, /);
+    await other!.focus();
+    await page.keyboard.press('Enter');
+    await waitFor(() => other!.evaluate((el) => el.getAttribute('aria-current') === 'true'), 10_000, 'Enter did not open the capture');
+    const [viewport, checkpoint] = name.split(', ');
+    await waitFor(async () => (await page.title()) === `${checkpoint}, ${viewport} · Review · Visual Regression`, 5_000, 'the title does not name the capture');
+
     // The capture list can be resized.
     const handle = '[role="separator"][aria-label="Resize capture list"]';
     const width = () => page.$eval(handle, (el) => Number(el.getAttribute('aria-valuenow')));
@@ -723,7 +733,7 @@ describe('web UI', () => {
     await page.locator('input[name="carryOverApprovals"]').click();
     await click('Add screen size');
     const last = (label: string) => page.locator(`::-p-xpath((//input[starts-with(@aria-label, "${label}")])[last()])`);
-    await last('Screen size name').fill('laptop');
+    await last('Name of screen size').fill('laptop');
     await last('Width of').fill('1280');
     await last('Height of').fill('800');
     await page.locator('input[name="timezone"]').fill('Europe/Berlin');
@@ -801,6 +811,13 @@ describe('web UI', () => {
 
     await page.goto(`${API}/#/projects?id=${project.id}&scenario=${before.scenario_id}`, { waitUntil: 'domcontentloaded' });
     await page.locator('::-p-xpath(//*[@data-step-id][contains(., "login-form")])').click();
+    // Moving through the steps with the arrow keys is read out.
+    const said = () => page.$eval('section[aria-label="Steps"] [role="status"]', (el) => el.textContent!);
+    const [, at, count] = /^Step (\d+) of (\d+): .*login-form/.exec(await said()) ?? [];
+    await page.focus('ol[aria-label="Scenario steps"]');
+    await page.keyboard.press('ArrowUp');
+    await waitFor(async () => (await said()).startsWith(`Step ${Number(at) - 1} of ${count}: `), 5_000, `the arrow key was not announced: ${await said()}`);
+    await page.keyboard.press('ArrowDown');
     const field = '::-p-xpath(//label[contains(., "Checkpoint key")]//input | //input[@id=//label[contains(., "Checkpoint key")]/@for])';
     await page.locator(field).fill('sign-in-page');
     await shows('They move to the new key when you save.');

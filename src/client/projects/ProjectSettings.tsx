@@ -141,8 +141,8 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
       <Part title="Environments" hint="Where the site runs. Each run uses one of them.">
         {envs.map((e, i) => (
           <div key={i} className="flex gap-2">
-            <Input aria-label="Environment name" value={e.name} onChange={(ev) => setEnvs(envs.map((x, j) => (j === i ? { ...x, name: ev.target.value } : x)))} placeholder="staging" className="w-28 shrink-0 sm:w-36" />
-            <Input aria-label="Address" value={e.baseUrl} onChange={(ev) => setEnvs(envs.map((x, j) => (j === i ? { ...x, baseUrl: ev.target.value } : x)))} placeholder="https://staging.example.com" className="flex-1" />
+            <Input aria-label={`Name of environment ${i + 1}`} value={e.name} onChange={(ev) => setEnvs(envs.map((x, j) => (j === i ? { ...x, name: ev.target.value } : x)))} placeholder="staging" className="w-28 shrink-0 sm:w-36" />
+            <Input aria-label={`Address of ${e.name || 'the new environment'}`} value={e.baseUrl} onChange={(ev) => setEnvs(envs.map((x, j) => (j === i ? { ...x, baseUrl: ev.target.value } : x)))} placeholder="https://staging.example.com" className="flex-1" />
             <IconButton icon="trash" label={`Remove ${e.name || 'environment'}`} onClick={() => setEnvs(envs.filter((_, j) => j !== i))} />
           </div>
         ))}
@@ -153,7 +153,7 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
           const set = (change: Partial<Screen>) => setScreens(screens.map((x, j) => (j === i ? { ...x, ...change } : x)));
           return (
             <div key={i} className="flex items-center gap-2">
-              <Input aria-label="Screen size name" value={v.name} onChange={(e) => set({ name: e.target.value })} placeholder="laptop" className="w-28 min-w-0 sm:w-36" />
+              <Input aria-label={`Name of screen size ${i + 1}`} value={v.name} onChange={(e) => set({ name: e.target.value })} placeholder="laptop" className="w-28 min-w-0 sm:w-36" />
               <Input aria-label={`Width of ${v.name || 'the new size'}`} value={v.width} onChange={(e) => set({ width: e.target.value })} inputMode="numeric" placeholder="1280" className="w-20" />
               <span aria-hidden className="text-muted">×</span>
               <Input aria-label={`Height of ${v.name || 'the new size'}`} value={v.height} onChange={(e) => set({ height: e.target.value })} inputMode="numeric" placeholder="800" className="w-20" />

@@ -48,7 +48,7 @@ export function CaptureList({ filters, onFilter, viewports, searchRef, listRef, 
         {hidden.length > 0 && <p className="text-sm">Only {hidden.join(', ')} <Button size="sm" variant="link" onClick={clear}>Clear filters</Button></p>}
         <div className="flex items-center justify-between text-sm text-muted">
           <span>{reviewed} of {visible.length} reviewed{total > visible.length && ` · ${total} in total`}</span>
-          {runId && <button onClick={onAllRuns} className="text-link hover:underline">Show all runs</button>}
+          {runId && <button onClick={onAllRuns} className="ctl text-link hover:underline">Show all runs</button>}
         </div>
         {total > PAGE && (
           <div className="flex items-center justify-between text-sm text-muted">
@@ -83,7 +83,7 @@ export function CaptureList({ filters, onFilter, viewports, searchRef, listRef, 
                   <div className="flex min-w-0 flex-1 whitespace-pre" title={`${g.project} · ${g.scenario} · ${g.checkpoint}`}>
                     <span className="min-w-0 truncate text-muted">{g.scenario}</span><span className="text-muted"> / </span><span className="max-w-[75%] shrink-0 truncate font-medium">{g.checkpoint}</span>
                   </div>
-                  <button onClick={() => onToggleCollapsed(g.key)} aria-label={isCollapsed ? 'Expand group' : 'Collapse group'} aria-expanded={!isCollapsed} className="grid size-8 shrink-0 place-items-center text-muted">
+                  <button onClick={() => onToggleCollapsed(g.key)} aria-label={`${g.scenario}, ${g.checkpoint}`} aria-expanded={!isCollapsed} className="grid h-full w-8 shrink-0 pointer-coarse:w-11 place-items-center text-muted">
                     <Icon name={isCollapsed ? 'chevronRight' : 'chevronDown'} size={14} />
                   </button>
                 </div>
@@ -95,20 +95,21 @@ export function CaptureList({ filters, onFilter, viewports, searchRef, listRef, 
                 className={cx('absolute inset-x-0 flex cursor-pointer items-center gap-2.5 pr-3', r.id === activeId ? 'bg-selected' : 'hover:bg-hover')}>
                 {/* The space around the box counts too: it is small for a finger. */}
                 <span onClick={(ev) => onCheckbox(r, ev)} className="flex h-full items-center pl-3 pr-1">
-                  <input type="checkbox" checked={selected.has(r.id)} onChange={() => undefined} className="size-4" aria-label={`Select ${r.viewport} ${r.browser_key}`} />
+                  <input type="checkbox" checked={selected.has(r.id)} onChange={() => undefined} className="size-4" aria-label={`Select ${r.viewport}${multiBrowser ? ` ${r.browser_key}` : ''}, ${r.key}, ${r.scenario_name}`} />
                 </span>
                 <div className="checker h-12 w-18 shrink-0 overflow-hidden rounded bg-surface">
                   {r.current_sha256
                     ? <img src={thumbUrl(r.current_sha256, 192) ?? undefined} width={72} height={48} loading="lazy" decoding="async" alt="" className="h-full w-full object-contain" />
                     : <div className="flex h-full items-center justify-center text-xs text-muted">no image</div>}
                 </div>
-                <div className="min-w-0 flex-1">
-                  <div className="truncate" title={r.browser_key}>{r.viewport}{multiBrowser && <span className="text-muted"> · {r.browser_key}</span>}</div>
-                  <div className="flex items-center gap-2 text-sm text-muted">
+                {/* The click is handled by the row. The button makes it reachable by keyboard and known to screen readers. */}
+                <button type="button" aria-current={r.id === activeId || undefined} className="flex h-full min-w-0 flex-1 flex-col justify-center text-left focus-visible:-outline-offset-2">
+                  <span className="block w-full truncate" title={r.browser_key}>{r.viewport}{multiBrowser && <span className="text-muted"> · {r.browser_key}</span>}<span className="sr-only">, {r.key}, {r.scenario_name}, </span></span>
+                  <span className="flex items-center gap-2 text-sm text-muted">
                     <StatusBadge status={statusOf(r)} />
                     {!!r.mismatch_pct && <span className="tabular">{r.mismatch_pct.toFixed(2)}%</span>}
-                  </div>
-                </div>
+                  </span>
+                </button>
               </div>
             );
           })}
