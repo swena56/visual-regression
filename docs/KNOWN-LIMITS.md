@@ -10,6 +10,18 @@ What the system does on purpose, and where those choices stop working. Read this
 - Stability is judged by pixel-equal consecutive frames. A page that never settles is reported as `unstable`, not as a change, and is never auto-accepted.
 - The Docker image pins Chromium and the fonts to a dated Debian archive, so security updates for the browser arrive only when someone moves that date (README, Updating the browser). Outside Docker, the browser is whatever Puppeteer or `CHROMIUM_PATH` provides. Each capture and reference records the exact browser version, and the Review Queue points out a difference.
 
+## What changed on a page
+
+- Severity and causes are advice for the reviewer. They never change whether a capture passes.
+- A reference made before explanations were added has no recorded page. Its changes have no severity until a run matches it exactly once.
+- Elements are matched within the same parent, by id, test id, tag, classes, text and order. One that moved to another container, or a page that was largely rewritten, shows as removed and added. For a button or heading, that means high severity although it is still on the page.
+- Not seen: content of frames, closed shadow roots, canvas content and pseudo-elements. A change there is listed as "pixels changed" on the element around it. Pages with more than 3,000 visible elements are recorded up to that number.
+- Text on the page is stored with the capture, as it already is in the screenshot. Typed field values and masked content are not stored, and secret variables and sign-in passwords are removed.
+- The screenshot of a failed scenario has the masks the script set with `mask`, but not those of single checkpoints. It may show whatever was on the page.
+- The timeline has steps only for scenarios made in the builder, and needs Node 22.15 or newer.
+- Recording a page adds 0.2 to 1.4 seconds per checkpoint and 3 to 30 kB of storage (measured on 240 to 3,000 elements, on a busy one-core machine). Identical pages are stored once.
+- An unstable page takes about a second longer, to see which element keeps changing.
+
 ## Reference integrity
 
 - Reference history is append-only, enforced by a database trigger. Rollbacks add a revision; they never rewrite one. The one exception is deleting a project or a scenario, which deletes its history; the audit log keeps a record of the deletion.

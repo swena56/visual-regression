@@ -189,6 +189,18 @@ export function readScript(content: string): ScriptReading {
   }
 }
 
+/**
+ * A generated script with a call to the global function `marker` on the comment line above every step that runs, so that the
+ * steps can be followed. Line numbers stay the same. Null for a script the builder does not own.
+ */
+export function markSteps(content: string, marker: string): string | null {
+  if (readScript(content).mode !== 'visual') return null;
+  return content.split('\n').map((l) => {
+    const m = /^ {4}\/\/ step (\d+(?:\.\d+)?): (.*)$/.exec(l);
+    return m && !m[2].endsWith('(disabled, skipped)') ? `    ${marker}(${j(`${m[1]}: ${m[2].replace(/ \(linked: .*\)$/, '')}`)}); ${l.trim()}` : l;
+  }).join('\n');
+}
+
 // ---------- Keeping hand-written code in the builder ----------
 
 /** Names a script's run() receives, all of which a custom JavaScript step can use. */

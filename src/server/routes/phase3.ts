@@ -1,3 +1,4 @@
+import { insights } from '../services/insights.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { runOutcomes } from '../services/verdict.js';
@@ -61,6 +62,14 @@ export function registerPhase3Routes(app: FastifyInstance, deps: { db: Db; store
       projects: projects.rows.map((p) => ({ ...p, last_run: p.last_run && withOutcome(p.last_run), schedules: byProject.get(p.id) ?? [] })),
       recentRuns: recent.rows.map(withOutcome),
     };
+  });
+
+  // ---------- Insights ----------
+  app.get('/api/projects/:id/insights', async (req, reply) => {
+    const id = uuid.parse((req.params as { id: string }).id);
+    const { days } = z.object({ days: z.coerce.number().int().min(1).max(365).default(30) }).parse(req.query);
+    if (!(await db.query('SELECT 1 FROM projects WHERE id = $1', [id])).rowCount) return reply.code(404).send({ error: 'not_found', message: 'not found' });
+    return insights(db, id, days);
   });
 
   // ---------- Schedules ----------

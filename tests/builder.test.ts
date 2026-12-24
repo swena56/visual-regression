@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import vm from 'node:vm';
-import { compileSteps, extractRunBody, readScript, toExpr } from '../src/server/scripts/builder.js';
+import { compileSteps, extractRunBody, markSteps, readScript, toExpr } from '../src/server/scripts/builder.js';
 import { linkKeyCollisions, ScenarioStepsSchema, STEP_CATALOG, specProblems, supportsOptional, uniqueCheckpointKey, withUniqueCheckpointKeys, type Step } from '../src/shared/steps.js';
 
 const spec = {
@@ -107,6 +107,20 @@ describe('step notes and disabled steps', () => {
 
   it('compiles steps without notes or disabled flags exactly as before', () => {
     expect(one({ type: 'click', selector: '#a' })).toContain('    // step 1: click\n    await page.locator("#a").click();');
+  });
+});
+
+describe('following the steps of a generated script', () => {
+  it('reports each step that runs, without moving a line, and leaves hand-written code alone', () => {
+    const src = compileSteps(ScenarioStepsSchema.parse({ ...spec, steps: [
+      { type: 'navigate', url: '/', note: 'say "hi"' }, { type: 'wait', ms: 50, disabled: true }, { type: 'capture', key: 'end' },
+    ] }), '@visual-regression/sdk');
+    const marked = markSteps(src, 'mark')!;
+    expect(marked.split('\n')).toHaveLength(src.split('\n').length);
+    expect(marked.match(/mark\((".*?")\);/g)).toEqual(['mark("1: navigate - say \\"hi\\"");', 'mark("3: capture");']);
+    // Nothing else differs.
+    expect(marked.replace(/mark\(".*"\); /g, '')).toBe(src);
+    expect(markSteps(src.replace('await capture', 'await  capture'), 'mark')).toBeNull();
   });
 });
 

@@ -10,7 +10,7 @@ const SHORTCUTS: [string, string][] = [
   ['m', 'Cycle comparison mode'],
   ['0', 'Fit to screen'], ['w / h', 'Fit to width / height'], ['9 or z', 'Actual pixels (100%), or back to fit'], ['+ / −', 'Zoom in / out'],
   ['Mouse wheel', 'Zoom at the pointer'], ['Double-click', 'Zoom in 2× or return to fit'], ['Drag', 'Pan the image'],
-  ['n / Shift + n', 'Next / previous changed region'], ['i', 'Show or hide the details panel'], ['f', 'Toggle full screen'], ['e', 'Edit the scenario script that made this capture'], ['u', 'UI clean-up prompt (optionally analysed by Claude)'], ['Esc', 'Leave full screen or close a dialog'], ['?', 'Show this list'],
+  ['n / Shift + n', 'Next / previous changed region, and what changed there'], ['i', 'Show or hide the details panel'], ['f', 'Toggle full screen'], ['e', 'Edit the scenario script that made this capture'], ['u', 'UI clean-up prompt (optionally analysed by Claude)'], ['Esc', 'Leave full screen or close a dialog'], ['?', 'Show this list'],
 ];
 
 export function ShortcutHelp({ enabled, onEnable, onClose }: { enabled: boolean; onEnable: (on: boolean) => void; onClose: () => void }) {

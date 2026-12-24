@@ -104,8 +104,9 @@ The API and the worker share one process by default. `WORKER_ENABLED=false` make
 6. **Stabilise.** Turn off animations, paint masks, then take frames (3 by default) until consecutive ones match, within a limited number of attempts.
 7. **Choose a reference.** By branch, then merge base, then the default branch.
 8. **Compare.** Count changed pixels, find changed regions, and store the exact settings used.
-9. **Save.** Each checkpoint is stored before the next starts, so a crash loses little.
-10. **Judge.** The server computes one verdict for the whole run.
+9. **Explain.** Record the page's elements, and for a change, compare them with the reference's page. This never affects the result.
+10. **Save.** Each checkpoint is stored before the next starts, so a crash loses little.
+11. **Judge.** The server computes one verdict for the whole run.
 
 | Level | Possible results |
 |---|---|
@@ -396,7 +397,7 @@ Deleting and renaming use migration 015, `services/projects.ts`, `services/check
 - [ ] License, OpenAPI description, stable `/v1` API, public documentation.
 - [ ] Storybook import.
 - [ ] High-density screens, and Firefox if someone asks. WebKit is out of scope.
-- [ ] Trends: change rate, flake rate, time to review.
+- [x] Trends: change rate, flake rate, time to review.
 - [ ] AI assistance: draft a scenario from an address, explain a difference, suggest a selector fix. Calls must run on the server and never include stored credentials.
 
 ---
@@ -412,7 +413,7 @@ Recommended order for one trusted team. Sizes are relative: S, M, L.
 | 3 | One real sign-in and one live Claude call | 4 | S | The last untested connections |
 | 4 | Runbooks and a restore test | 10 | S | A backup is unproven until restored |
 | 5 | Preview addresses, packaged CI runner | 8 | M | Daily use on pull requests |
-| 6 | Thresholds per checkpoint, flake rate | 9 | M | Less noise for reviewers |
+| 6 | Thresholds per checkpoint, masking from review ([roadmap](VISUAL-QUALITY-ROADMAP.md), phase B) | 9 | M | Less noise for reviewers |
 | 7 | Structured logs | 10 | S | Faster diagnosis |
 
 **Owner decisions so far (2026-12-22):** one trusted team; references per Git branch; no Safari.
@@ -442,6 +443,7 @@ Migrations are in `src/server/db/migrations/`, are only ever added, and run at s
 | `015_delete_projects` | 9 | Project deletion, supporting indexes |
 | `016_notifications` | 8 | Queue of webhook messages, and what has been reported |
 | `017_ignored_areas` | 9 | Areas reviewers excluded from comparison |
+| `018_explanations` | 9 | The page behind a capture, what changed and its severity, failure screenshots, time of a decision |
 
 ## Testing
 
@@ -453,7 +455,8 @@ Migrations are in `src/server/db/migrations/`, are only ever added, and run at s
 | Trust and isolation | `ciVerdict`, `isolation`, `worker`, `config`, `settings` |
 | Access and secrets | `oidc`, `keycloak`, `secrets`, `phase3` |
 | Operations | `operations`, `cron`, `phase3` |
-| Interface | `ui`, `uiPrompt` |
+| Explaining and measuring | `pageDiff`, `redact`, `explain`, `insights` |
+| Interface | `ui`, `explainUi`, `uiPrompt` |
 
 **Last check, 2026-12-24, on Node 22:** type checks and lint pass, and so do all 293 tests that ran. The two Keycloak tests need a running Keycloak; they passed separately the same day against version 26.8.4. `npm audit` reports no vulnerabilities in what is shipped.
 

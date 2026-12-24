@@ -1,6 +1,7 @@
 import { areasOf } from '../services/ignoredAreas.js';
 import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,9 +10,12 @@ import { withTx, type Db } from '../db/index.js';
 import { carryOver, resolveBaseline, type Baseline, type Checkpoint } from '../services/baselines.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
 import { DEVICE_SCALE_FACTOR } from '../capture/engine.js';
+import type { PageSnapshot } from '../capture/snapshot.js';
+import { explain, explainUnstable } from '../compare/pageDiff.js';
 import { DEFAULT_STABILITY } from '../capture/stability.js';
 import { withDefaults, type ProjectSettingsT } from '../routes/schemas.js';
 import { ensureSdkPackage } from '../scripts/sdkPackage.js';
+import { mapStrings, redactor, scrubText } from '../security/redact.js';
 import { decryptSecret } from '../security/secrets.js';
 import { pngSize } from '../services/dimensions.js';
 import {
@@ -20,6 +24,7 @@ import {
 import { startHost } from './hostProcess.js';
 
 export { InfraError, ScriptError, type Diagnostics } from './protocol.js';
+export { redactor } from '../security/redact.js';
 
 export interface RunItemRow {
   id: string;
@@ -47,6 +52,10 @@ interface Deps {
 const START_LIMIT_MS = 90_000;
 /** The script process enforces its own time limit; this much later it is assumed to be stuck and is killed. */
 const STUCK_MARGIN_MS = 3_000;
+/** Time a failed script gets for a last screenshot and for closing its browser. */
+const LAST_LOOK_MS = 10_000;
+
+const SNAPSHOT_MIME = 'application/vnd.visual-regression.page+gzip';
 
 const sha = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
 
@@ -79,7 +88,10 @@ export async function executeRunItem(deps: Deps, item: RunItemRow, signal: Abort
   await ensureSdkPackage(config.scriptsDir);
 
   const secrets = decryptVariables(settings);
-  const redact = redactor(Object.values(secrets));
+  // Sign-in credentials join the list once a script asks for them.
+  const known = Object.values(secrets);
+  let redactKnown = redactor(known);
+  const redact = (s: string) => redactKnown(s);
   const recorder = new CheckpointRecorder(deps, item, settings, sha(script), redact, { branch: row.baseline_branch, baseCommits: row.base_commits });
   const job: ScenarioJob = {
     scriptFile,
@@ -103,11 +115,15 @@ export async function executeRunItem(deps: Deps, item: RunItemRow, signal: Abort
       credential: async (name) => {
         const profile = settings.authProfiles[name as string];
         if (!profile) throw new ScriptError(`auth profile "${String(name)}" is not defined for this project`);
+        let secret: string;
         try {
-          return decryptSecret(profile.passwordCipher);
+          secret = decryptSecret(profile.passwordCipher);
         } catch {
           throw new ScriptError(`cannot decrypt credentials for profile "${String(name)}": check SECRET_KEY`);
         }
+        known.push(...(profile.kind === 'cookies' ? (JSON.parse(secret) as { value: string }[]).map((c) => c.value) : [secret]));
+        redactKnown = redactor(known);
+        return secret;
       },
       reference: (key) => recorder.reference(key),
       record: (result) => recorder.record(result as CheckpointResult),
@@ -115,7 +131,8 @@ export async function executeRunItem(deps: Deps, item: RunItemRow, signal: Abort
     return { captures: recorder.count, diagnostics: redactAll(diagnostics, redact) };
   } catch (err) {
     if (err instanceof ScriptError || err instanceof InfraError) {
-      const message = redact(err.message);
+      const message = scrubText(redact(err.message));
+      if (err instanceof ScriptError && err.screenshot) await recorder.keepFailure(asBuffer(err.screenshot));
       const diagnostics = err.diagnostics && redactAll(err.diagnostics, redact);
       throw err instanceof ScriptError ? new ScriptError(message, diagnostics) : new InfraError(message, diagnostics);
     }
@@ -133,14 +150,7 @@ function decryptVariables(settings: ProjectSettingsT): Record<string, string> {
   }));
 }
 
-/** Replaces secret values in text that is stored or shown. Very short values would blank out ordinary text. */
-export function redactor(secrets: string[]): (s: string) => string {
-  const values = secrets.flatMap((v) => [v, encodeURIComponent(v)]).filter((v) => v.length >= 4).sort((a, b) => b.length - a.length);
-  return (s) => values.reduce((text, v) => text.replaceAll(v, '[secret]'), s);
-}
-function redactAll(d: Diagnostics, redact: (s: string) => string): Diagnostics {
-  return JSON.parse(redact(JSON.stringify(d))) as Diagnostics;
-}
+const redactAll = (d: Diagnostics, redact: (s: string) => string): Diagnostics => mapStrings(d, (s) => scrubText(redact(s)));
 
 type Handlers = { credential: (a: unknown) => Promise<string>; reference: (a: unknown) => Promise<ReferenceAnswer>; record: (a: unknown) => Promise<null> };
 
@@ -173,6 +183,7 @@ async function runInProcess(config: Config, job: ScenarioJob, signal: AbortSigna
       child.on('message', (m: FromHost) => {
         if (m.type === 'browser') { browserPid = m.pid; onBrowser(m.version); }
         else if (m.type === 'running') limit(job.timeoutMs + STUCK_MARGIN_MS, `scenario exceeded ${job.timeoutMs} ms`);
+        else if (m.type === 'failing') limit(LAST_LOOK_MS, m.message);
         else if (m.type === 'request') {
           // Nothing may be recorded for a run that is over.
           if (signal.aborted) return;
@@ -185,7 +196,10 @@ async function runInProcess(config: Config, job: ScenarioJob, signal: AbortSigna
             });
         } else {
           const diagnostics = { ...m.diagnostics, logs: [...m.diagnostics.logs, ...printed] };
-          if (m.error) reject(errorOf(m.error.kind, m.error.message, diagnostics)); else resolve(diagnostics);
+          if (!m.error) { resolve(diagnostics); return; }
+          const err = errorOf(m.error.kind, m.error.message, diagnostics);
+          if (err instanceof ScriptError) err.screenshot = m.screenshot;
+          reject(err);
         }
       });
       child.once('error', (err) => reject(new InfraError(`could not start the script process: ${err.message}`)));
@@ -286,6 +300,10 @@ class CheckpointRecorder {
         cmp = null;
       }
     }
+    const snapshot = r.snapshot && mapStrings(r.snapshot, this.redact);
+    const snapshotSha = snapshot && await this.keep(gzipSync(JSON.stringify(snapshot)), SNAPSHOT_MIME);
+    const why = await this.explain(status, p.checkpoint.captureDefinitionId, base, cmp, snapshot);
+    const unstable = status === 'unstable' && snapshot && r.later ? explainUnstable(snapshot, mapStrings(r.later, this.redact), r.report.changingRegions) : [];
     const diffSha = cmp && status === 'visual_change' ? await this.keep(asBuffer(cmp.diffPng)) : null;
     const exact = base?.source === 'carried-over' ? 0 : null;
     const written = await this.deps.db.query(
@@ -293,8 +311,10 @@ class CheckpointRecorder {
          run_id, run_item_id, capture_definition_id, viewport, browser_key, status,
          reference_head_id, reference_revision, reference_sha256, current_sha256, diff_sha256,
          width, height, reference_width, reference_height, mismatch_pixels, mismatch_pct,
-         raw_mismatch_pixels, regions, comparison, stability, duration_ms, mask_regions, browser_version, baseline, change_signature)
-       SELECT i.run_id, i.id, $3, i.viewport, i.browser_key, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24
+         raw_mismatch_pixels, regions, comparison, stability, duration_ms, mask_regions, browser_version, baseline, change_signature,
+         snapshot_sha256, explanation, severity, component)
+       SELECT i.run_id, i.id, $3, i.viewport, i.browser_key, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24,
+              $25, $26, $27, $28
          FROM run_items i WHERE i.id = $1 AND i.worker_id = $2 AND i.status = 'running'`,
       [
         this.item.id, this.item.worker_id, p.checkpoint.captureDefinitionId, status,
@@ -311,9 +331,11 @@ class CheckpointRecorder {
           deviceScaleFactor: DEVICE_SCALE_FACTOR,
           pairs: r.report.pairs.map((x) => ({ attempt: x.attempt, pair: x.pair, mismatchPct: x.mismatchPct, dimensionsMatch: x.dimensionsMatch })),
           changingRegions: r.report.changingRegions,
+          elements: unstable,
           scriptRevision: this.scriptRevision,
         }),
         r.durationMs, JSON.stringify(r.maskRects), this.browserVersion, base?.source ?? null, status === 'visual_change' ? cmp?.signature ?? null : null,
+        snapshotSha, why && JSON.stringify(why.explanation), why?.severity ?? null, why?.component ?? null,
       ],
     );
     if (written.rowCount === 0) throw new InfraError('another worker took over this item');
@@ -321,11 +343,39 @@ class CheckpointRecorder {
     return null;
   }
 
-  private async keep(png: Buffer): Promise<string> {
-    const put = await this.deps.store.put(png);
+  /**
+   * What differs in the page, for a reviewer. The reference's page is that of a capture of this checkpoint with the
+   * identical image. Best effort: a capture is recorded with its result even when this fails.
+   */
+  private async explain(status: string, definitionId: string, base: Baseline | null, cmp: CheckpointResult['comparison'], current: PageSnapshot | null) {
+    if (status !== 'visual_change' || !cmp || !base?.sha256 || !current) return null;
+    try {
+      const page = (await this.deps.db.query<{ sha: string }>(
+        `SELECT snapshot_sha256 AS sha FROM captures WHERE capture_definition_id = $1 AND viewport = $2 AND current_sha256 = $3 AND snapshot_sha256 IS NOT NULL
+          ORDER BY created_at DESC, id LIMIT 1`, [definitionId, this.item.viewport, base.sha256])).rows[0];
+      if (!page) return null;
+      const reference = JSON.parse(gunzipSync(await this.deps.store.read(page.sha)).toString('utf8')) as PageSnapshot;
+      return explain(reference, current, { regions: cmp.regions, mismatchPct: cmp.mismatchPct, alignment: cmp.alignment, current: cmp.current, reference: cmp.reference });
+    } catch (err) {
+      this.deps.log(`${this.item.id}: the change could not be explained: ${(err as Error).message}`);
+      return null;
+    }
+  }
+
+  /** Keeps the screenshot of a failed script. Losing it must not hide the failure itself. */
+  async keepFailure(png: Buffer): Promise<void> {
+    try {
+      await this.deps.db.query(`UPDATE run_items SET failure_sha256 = $3 WHERE id = $1 AND worker_id = $2 AND status = 'running'`,
+        [this.item.id, this.item.worker_id, await this.keep(png)]);
+    } catch (err) {
+      this.deps.log(`${this.item.id}: the screenshot of the failure could not be kept: ${(err as Error).message}`);
+    }
+  }
+
+  private async keep(bytes: Buffer, mime = 'image/png'): Promise<string> {
+    const put = await this.deps.store.put(bytes);
     await this.deps.db.query(
-      `INSERT INTO artifacts (sha256, size_bytes, mime) VALUES ($1, $2, 'image/png') ON CONFLICT (sha256) DO NOTHING`,
-      [put.sha256, png.length]);
+      'INSERT INTO artifacts (sha256, size_bytes, mime) VALUES ($1, $2, $3) ON CONFLICT (sha256) DO NOTHING', [put.sha256, bytes.length, mime]);
     return put.sha256;
   }
 }

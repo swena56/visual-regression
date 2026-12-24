@@ -169,7 +169,7 @@ export async function promoteCaptures(db: Db, req: PromotionRequest): Promise<Pr
         [head.id, newRevision, cap.current_sha256],
       );
       await tx.query(
-        `UPDATE captures SET review_status = 'promoted', reviewed_by = $2, review_comment = $3 WHERE id = $1`,
+        `UPDATE captures SET review_status = 'promoted', reviewed_by = $2, review_comment = $3, reviewed_at = now() WHERE id = $1`,
         [cap.id, req.reviewer, req.comment],
       );
       promoted.push({

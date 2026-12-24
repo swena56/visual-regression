@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react';
+import { Timeline } from '../components/Timeline';
 import { artifactUrl } from '../lib/api';
 import { statusLabel } from '../ui';
-import { BASELINES, excludedAreas, isCurrentReference, sizeChange, type CaptureDetail, type CaptureRow } from './model';
+import { ChangeList, Messages, UnstableElements } from './WhatChanged';
+import { BASELINES, excludedAreas, isCurrentReference, sizeChange, type Box, type CaptureDetail, type CaptureRow } from './model';
 
 function Group({ title, rows }: { title: string; rows: ([string, ReactNode] | false)[] }) {
   return (
@@ -17,13 +19,16 @@ function Group({ title, rows }: { title: string; rows: ([string, ReactNode] | fa
 }
 
 /** Everything known about the open capture that is not needed for most decisions. */
-export function DetailsPanel({ c, detail }: { c: CaptureRow; detail: CaptureDetail | null }) {
+export function DetailsPanel({ c, detail, onShow, onEditScript }: { c: CaptureRow; detail: CaptureDetail | null; /** Points at an area of the images. */ onShow: (b: Box) => void; onEditScript: () => void }) {
   const later = (value: ReactNode | undefined) => (detail ? value ?? '–' : '…');
   const sha = (s: string | null) => (s ? <a href={artifactUrl(s)!} target="_blank" rel="noreferrer" title={s} className="mono text-link hover:underline">{s.slice(0, 12)}</a> : '–');
   const excluded = excludedAreas(c);
-  const errors = detail?.diagnostics.pageErrors ?? [];
+  const d = detail?.diagnostics;
+  const errors = d?.pageErrors ?? [];
   return (
     <div className="space-y-5 p-4">
+      <ChangeList c={c} detail={detail} onShow={onShow} />
+      <UnstableElements elements={detail?.stability.elements ?? []} onShow={onShow} onEditScript={onEditScript} />
       <Group title="Comparison" rows={[
         ['Changed', c.mismatch_pixels === null ? '–' : `${c.mismatch_pixels.toLocaleString()} px${c.mismatch_pct !== null ? ` (${c.mismatch_pct.toFixed(3)}%)` : ''}`],
         ['Regions', c.regions.length],
@@ -52,6 +57,11 @@ export function DetailsPanel({ c, detail }: { c: CaptureRow; detail: CaptureDeta
         ['Console errors', later(detail?.diagnostics.consoleErrors?.length)],
         ['Failed requests', later(detail?.diagnostics.failedRequests?.length)],
       ]} />
+      <div className="space-y-1">
+        <Messages title="Console errors" items={d?.consoleErrors ?? []} />
+        <Messages title="Failed requests" items={d?.failedRequests ?? []} />
+        {!!d?.events?.length && <details className="text-sm"><summary>Timeline of this scenario</summary><Timeline events={d.events} className="mt-1" /></details>}
+      </div>
       {errors.length > 0 && <ul className="list-disc pl-5 text-sm text-bad">{errors.slice(0, 5).map((e, i) => <li key={i} className="break-words">{e}</li>)}</ul>}
       {excluded.length > 0 && (
         <section>

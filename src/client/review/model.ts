@@ -1,4 +1,6 @@
 
+import type { Explanation, Severity, TraceEvent, UnstableElement } from '../../shared/explanation';
+
 /** Types, constants and pure functions of the review page. */
 export interface CaptureRow {
   id: string; run_id: string; status: string; review_status: string; review_comment: string; viewport: string;
@@ -12,6 +14,8 @@ export interface CaptureRow {
   project_id: string; project_name: string; item_error: string | null; unstable_reason: string | null; created_at: string;
   /** What it was compared with, and the branch whose references the run uses ('' = default branch). */
   change_signature: string | null;
+  /** What changed on the page, the most important first. Null when the page behind the reference is not known. */
+  severity: Severity | null; component: string | null; change_element: string | null; change_detail: string | null;
   baseline: string | null; branch: string | null; baseline_branch: string;
   /** Areas left out of this comparison, set by a reviewer or in the script. */
   ignore_regions?: Box[] | null;
@@ -35,15 +39,16 @@ export const excludedAreas = (c: CaptureRow): MaskRect[] => [...c.mask_regions, 
 export type MaskView = 'hide' | 'translucent' | 'outline';
 /** Advanced fields from GET /api/captures/:id, fetched when a capture is opened. */
 export interface CaptureDetail {
+  id: string; explanation: Explanation | null;
   environment: string; base_url: string;
   browser_version: string | null; reference_browser_version: string | null;
-  diagnostics: { browserVersion?: string; consoleErrors?: string[]; pageErrors?: string[]; failedRequests?: unknown[] };
-  stability: { scriptRevision?: string; attempts?: number; reason?: string; deviceScaleFactor?: number };
+  diagnostics: { browserVersion?: string; consoleErrors?: string[]; pageErrors?: string[]; failedRequests?: string[]; events?: TraceEvent[] };
+  stability: { scriptRevision?: string; attempts?: number; reason?: string; deviceScaleFactor?: number; elements?: UnstableElement[] };
 }
 
 export type Mode = 'side' | 'three' | 'slider' | 'overlay' | 'blink' | 'highlight' | 'current' | 'reference';
 export type Fit = 'screen' | 'width' | 'height' | 'actual' | 'custom';
-export type SortKey = 'project' | 'diff' | 'newest';
+export type SortKey = 'project' | 'severity' | 'component' | 'diff' | 'newest';
 
 export const MODES: { id: Mode; label: string; short: string; panels: number }[] = [
   { id: 'side', label: 'Side by side', short: 'Side by side', panels: 2 },
@@ -60,6 +65,7 @@ export const MODES: { id: Mode; label: string; short: string; panels: number }[]
 export const QUICK: { id: string; label: string; query: Record<string, string> }[] = [
   { id: 'all', label: 'All', query: {} },
   { id: 'changed', label: 'Changed', query: { status: 'visual_change' } },
+  { id: 'high', label: 'High severity', query: { severity: 'high' } },
   { id: 'missing', label: 'New', query: { status: 'missing_reference' } },
   { id: 'unstable', label: 'Unstable', query: { status: 'unstable' } },
   { id: 'pending', label: 'Pending', query: { reviewStatus: 'pending' } },
@@ -74,7 +80,8 @@ export const ROW_H = 64;
 export const PAGE = 500;
 
 export const clampScale = (s: number) => Math.min(16, Math.max(0.05, s));
-export const groupKeyOf = (r: CaptureRow) => `${r.scenario_id}|${r.key}`;
+/** By component, the same header on many pages is one group; captures without a known component keep one per checkpoint. */
+export const groupKeyOf = (r: CaptureRow, sort: SortKey) => (sort === 'component' && r.component ? `component|${r.project_id}|${r.component}` : `${r.scenario_id}|${r.key}`);
 const VP_ORDER: Record<string, number> = { desktop: 0, tablet: 1, mobile: 2 };
 
 /** Why a capture cannot be promoted, or null when it can. Mirrors the server's preview rules for display only. */
@@ -87,23 +94,28 @@ export function ineligibleReason(r: CaptureRow): string | null {
 }
 export const isNewReference = (r: CaptureRow) => r.status === 'missing_reference' || r.reference_revision === 0;
 
-export interface Group { key: string; scenario: string; checkpoint: string; project: string; items: CaptureRow[] }
+export interface Group { key: string; scenario: string; checkpoint: string; project: string; items: CaptureRow[]; /** Set when the group is a component instead of a checkpoint. */ component?: string }
 
 export function buildGroups(rows: CaptureRow[], sort: SortKey): Group[] {
   const map = new Map<string, Group>();
   for (const r of rows) {
-    const key = groupKeyOf(r);
+    const key = groupKeyOf(r, sort);
     let g = map.get(key);
-    if (!g) { g = { key, scenario: r.scenario_name, checkpoint: r.key, project: r.project_name, items: [] }; map.set(key, g); }
+    if (!g) { g = { key, scenario: r.scenario_name, checkpoint: r.key, project: r.project_name, items: [], ...(sort === 'component' && r.component ? { component: r.component } : {}) }; map.set(key, g); }
     g.items.push(r);
   }
   const groups = [...map.values()];
   for (const g of groups) {
-    g.items.sort((a, b) => (VP_ORDER[a.viewport] ?? 9) - (VP_ORDER[b.viewport] ?? 9) || a.browser_key.localeCompare(b.browser_key));
+    g.items.sort((a, b) => (g.component ? a.scenario_name.localeCompare(b.scenario_name) || a.key.localeCompare(b.key) : 0) || (VP_ORDER[a.viewport] ?? 9) - (VP_ORDER[b.viewport] ?? 9) || a.browser_key.localeCompare(b.browser_key));
   }
   const maxPct = (g: Group) => Math.max(...g.items.map((i) => i.mismatch_pct ?? -1));
   const newest = (g: Group) => Math.max(...g.items.map((i) => Date.parse(i.created_at)));
-  if (sort === 'diff') groups.sort((a, b) => maxPct(b) - maxPct(a) || a.scenario.localeCompare(b.scenario));
+  const rank = { high: 0, medium: 1, low: 2 };
+  // Not rated comes after medium: it may be anything, but nothing says it is serious.
+  const worst = (g: Group) => Math.min(...g.items.map((i) => (i.severity ? rank[i.severity] : i.status === 'passed' ? 3 : 1.5)));
+  if (sort === 'severity') groups.sort((a, b) => worst(a) - worst(b) || maxPct(b) - maxPct(a) || a.scenario.localeCompare(b.scenario));
+  else if (sort === 'component') groups.sort((a, b) => Number(!a.component) - Number(!b.component) || worst(a) - worst(b) || b.items.length - a.items.length || (a.component ?? a.scenario).localeCompare(b.component ?? b.scenario));
+  else if (sort === 'diff') groups.sort((a, b) => maxPct(b) - maxPct(a) || a.scenario.localeCompare(b.scenario));
   else if (sort === 'newest') groups.sort((a, b) => newest(b) - newest(a));
   else groups.sort((a, b) => a.project.localeCompare(b.project) || a.scenario.localeCompare(b.scenario) || a.checkpoint.localeCompare(b.checkpoint));
   return groups;

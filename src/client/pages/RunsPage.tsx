@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
+import type { TraceEvent } from '../../shared/explanation';
 import { confirmDialog } from '../components/Dialogs';
-import { api } from '../lib/api';
+import { Timeline } from '../components/Timeline';
+import { api, artifactUrl, thumbUrl } from '../lib/api';
 import { outcomeText, plural, type RunOutcome } from '../lib/format';
 import { useIsPhone, useIsWide, useTitle } from '../lib/prefs';
 import { Button, Cell, cx, EmptyState, Loading, Notice, PageHeader, Row, StatusBadge, Table, statusLabel } from '../ui';
@@ -14,7 +16,7 @@ interface RunRow extends RunOutcome {
 }
 interface RunItem {
   id: string; scenario_name: string; viewport: string; status: string; attempts: number; error: string | null;
-  capture_count: number; diagnostics: { consoleErrors?: string[]; failedRequests?: string[]; pageHttpErrors?: string[]; pageErrors?: string[]; browserVersion?: string };
+  capture_count: number; failure_sha256: string | null; diagnostics: { events?: TraceEvent[]; failedAt?: { step?: string; line?: number; source?: string }; consoleErrors?: string[]; failedRequests?: string[]; pageHttpErrors?: string[]; pageErrors?: string[]; browserVersion?: string };
 }
 interface MissingReference { headId: string; scenario: string; key: string; viewport: string }
 interface RunDetail extends RunRow { items: RunItem[]; captureCounts: Record<string, number>; base_url: string; requested_by: string;
@@ -200,9 +202,21 @@ function ItemRow({ i }: { i: RunItem }) {
       <Cell label="Captures">{i.capture_count}</Cell>
       <Cell className="text-sm md:min-w-28 lg:w-1/2">
         {i.error && <div className="break-words text-bad">{i.error}</div>}
+        {i.status === 'script_failure' && d.failedAt && (
+          <div className="break-words text-muted">
+            {d.failedAt.step && <>In step {d.failedAt.step}. </>}
+            {d.failedAt.line && <>Line {d.failedAt.line}{d.failedAt.source && <>: <code className="mono">{d.failedAt.source}</code></>}</>}
+          </div>
+        )}
+        {i.failure_sha256 && (
+          <a href={artifactUrl(i.failure_sha256)!} target="_blank" rel="noreferrer" className="my-1 block w-fit text-link hover:underline">
+            <img src={thumbUrl(i.failure_sha256, 384)!} alt="" className="checker max-h-40 max-w-full rounded border border-line" />The page when it failed<span className="sr-only">, {i.scenario_name}, {i.viewport}</span>
+          </a>
+        )}
         {i.status === 'done' && i.capture_count === 0 && <div className="text-warn">Finished without capturing anything. Add a checkpoint step to the scenario.</div>}
         {d.pageHttpErrors?.map((e, k) => <div key={k} className="break-words text-warn">The server answered with an error page: {e}. Check the address before approving this screenshot.</div>)}
         {i.attempts > 1 && <div className="text-muted">{i.attempts} attempts</div>}
+        {!!d.events?.length && <details><summary className="text-muted">Timeline</summary><Timeline events={d.events} className="mt-1" /></details>}
         {log.length > 0 && (
           <details>
             <summary className="text-muted">{plural(log.length, 'message')} from the page</summary>

@@ -40,7 +40,7 @@ Still open:
 
 - **AI assistance** (brief Phase 5). Built: UI clean-up prompts from a capture screenshot (Review Queue, `u`). Remaining candidates: drafting a scenario from a URL, explaining a visual diff, proposing a selector fix. Any model call must run on the server, never in the browser, and must not send stored credentials.
 - **Multi-browser and device matrix.** Only the pinned Chromium is used. The `browser_key` column exists for this, but there is no second browser.
-- **Dashboard depth.** Trends over time, flake rates per scenario, and time-to-review are not computed.
+- ~~**Dashboard depth.**~~ Trends, unreliable checkpoints and time to a decision are on the Insights tab of a project (2026-12-24).
 
 ## 4. Suggested order
 

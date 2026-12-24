@@ -2,6 +2,7 @@ import type { MouseEvent, Ref, RefObject } from 'react';
 import { Icon } from '../components/Icon';
 import { thumbUrl } from '../lib/api';
 import { Button, cx, Field, IconButton, Input, Popover, Select, StatusBadge } from '../ui';
+import { SeverityTag } from './WhatChanged';
 import { ineligibleReason, PAGE, QUICK, statusOf, type CaptureRow, type Entry, type Group, type SortKey } from './model';
 
 const MAIN_FILTERS = ['all', 'changed', 'missing', 'pending'];
@@ -35,7 +36,7 @@ export function CaptureList({ filters, onFilter, viewports, searchRef, listRef, 
               <Field label="Show"><Select value={quick} onChange={(e) => onFilter({ quick: e.target.value })}>{QUICK.map((q) => <option key={q.id} value={q.id}>{q.label}</option>)}</Select></Field>
               <Field label="Viewport"><Select value={viewport} onChange={(e) => onFilter({ viewport: e.target.value })}><option value="">All</option>{viewports.map((v) => <option key={v}>{v}</option>)}</Select></Field>
               <Field label="Changed at least (%)"><Input type="number" min="0" step="0.01" value={minPct} onChange={(e) => onFilter({ minPct: e.target.value })} placeholder="any" /></Field>
-              <Field label="Order"><Select value={sort} onChange={(e) => onFilter({ sort: e.target.value as SortKey })}><option value="project">By scenario</option><option value="diff">Largest change first</option><option value="newest">Newest first</option></Select></Field>
+              <Field label="Order"><Select value={sort} onChange={(e) => onFilter({ sort: e.target.value as SortKey })}><option value="project">By scenario</option><option value="severity">Most severe first</option><option value="component">By component</option><option value="diff">Largest change first</option><option value="newest">Newest first</option></Select></Field>
             </div>
           )} />
         </div>
@@ -78,12 +79,13 @@ export function CaptureList({ filters, onFilter, viewports, searchRef, listRef, 
               return (
                 <div key={e.key} style={{ top: e.top, height: e.h }} className="absolute inset-x-0 flex items-center gap-1.5 bg-surface pl-3 pr-1 text-sm">
                   <input type="checkbox" checked={eligible.length > 0 && eligible.every((r) => selected.has(r.id))} disabled={!eligible.length} onChange={() => onToggleGroup(g)}
-                    className="size-4 shrink-0" aria-label={`Select all of ${g.scenario}, ${g.checkpoint} that can be promoted`} />
+                    className="size-4 shrink-0" aria-label={`Select all of ${g.component ?? `${g.scenario}, ${g.checkpoint}`} that can be promoted`} />
                   {/* The checkpoint is what tells groups apart, so a long scenario name gives way first. */}
-                  <div className="flex min-w-0 flex-1 whitespace-pre" title={`${g.project} · ${g.scenario} · ${g.checkpoint}`}>
-                    <span className="min-w-0 truncate text-muted">{g.scenario}</span><span className="text-muted"> / </span><span className="max-w-[75%] shrink-0 truncate font-medium">{g.checkpoint}</span>
+                  <div className="flex min-w-0 flex-1 whitespace-pre" title={g.component ? `${g.project} · changes in ${g.component}` : `${g.project} · ${g.scenario} · ${g.checkpoint}`}>
+                    {g.component ? <><span className="min-w-0 truncate font-medium">{g.component}</span><span className="shrink-0 text-muted"> · {g.items.length}</span></>
+                      : <><span className="min-w-0 truncate text-muted">{g.scenario}</span><span className="text-muted"> / </span><span className="max-w-[75%] shrink-0 truncate font-medium">{g.checkpoint}</span></>}
                   </div>
-                  <button onClick={() => onToggleCollapsed(g.key)} aria-label={`${g.scenario}, ${g.checkpoint}`} aria-expanded={!isCollapsed} className="grid h-full w-8 shrink-0 pointer-coarse:w-11 place-items-center text-muted">
+                  <button onClick={() => onToggleCollapsed(g.key)} aria-label={g.component ?? `${g.scenario}, ${g.checkpoint}`} aria-expanded={!isCollapsed} className="grid h-full w-8 shrink-0 pointer-coarse:w-11 place-items-center text-muted">
                     <Icon name={isCollapsed ? 'chevronRight' : 'chevronDown'} size={14} />
                   </button>
                 </div>
@@ -104,10 +106,11 @@ export function CaptureList({ filters, onFilter, viewports, searchRef, listRef, 
                 </div>
                 {/* The click is handled by the row. The button makes it reachable by keyboard and known to screen readers. */}
                 <button type="button" aria-current={r.id === activeId || undefined} className="flex h-full min-w-0 flex-1 flex-col justify-center text-left focus-visible:-outline-offset-2">
-                  <span className="block w-full truncate" title={r.browser_key}>{r.viewport}{multiBrowser && <span className="text-muted"> · {r.browser_key}</span>}<span className="sr-only">, {r.key}, {r.scenario_name}, </span></span>
+                  <span className="block w-full truncate" title={r.browser_key}>{sort === 'component' && r.component && <><span aria-hidden>{r.key}</span><span aria-hidden className="text-muted"> · </span></>}{r.viewport}{multiBrowser && <span className="text-muted"> · {r.browser_key}</span>}<span className="sr-only">, {r.key}, {r.scenario_name}, </span></span>
                   <span className="flex items-center gap-2 text-sm text-muted">
                     <StatusBadge status={statusOf(r)} />
                     {!!r.mismatch_pct && <span className="tabular">{r.mismatch_pct.toFixed(2)}%</span>}
+                    {r.severity && r.review_status === 'pending' && <SeverityTag severity={r.severity} />}
                   </span>
                 </button>
               </div>

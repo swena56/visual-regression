@@ -1,12 +1,13 @@
 // Browser tests for the web UI: the real server process serving the built client, driven with Puppeteer.
 // They cover the problems that passed every API test and were only found by using the UI (VERIFICATION.md I-1).
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, readFile, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import puppeteer, { type Browser, type Page } from 'puppeteer';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ensureClientBuilt } from './helpers/live.js';
 import { freePort, startTestDatabase, type TestDatabase } from './helpers/pg.js';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -45,22 +46,6 @@ const run = (cmd: string, args: string[], env: Record<string, string> = {}) => n
   execFile(cmd, args, { cwd: repo, env: { ...process.env, ...env }, maxBuffer: 32 * 1024 * 1024 }, (err, _out, stderr) =>
     (err ? reject(new Error(`${args.join(' ')} failed: ${stderr || err.message}`)) : resolve()));
 });
-
-async function newestMtime(dir: string): Promise<number> {
-  let newest = 0;
-  for (const e of await readdir(dir, { withFileTypes: true })) {
-    const p = path.join(dir, e.name);
-    newest = Math.max(newest, e.isDirectory() ? await newestMtime(p) : (await stat(p)).mtimeMs);
-  }
-  return newest;
-}
-
-/** The server serves dist/client; rebuild it when it is missing or older than the client source. */
-async function ensureClientBuilt(): Promise<void> {
-  const built = await stat(path.join(repo, 'dist', 'client', 'index.html')).then((s) => s.mtimeMs, () => 0);
-  if (built > (await newestMtime(path.join(repo, 'src', 'client')))) return;
-  await run(process.execPath, [path.join(repo, 'node_modules', 'vite', 'bin', 'vite.js'), 'build']);
-}
 
 /** Which capture the viewer shows: checkpoint title plus viewport (one checkpoint has a capture per viewport). */
 const identity = () => page.$eval('main h2', (el) => {
@@ -512,7 +497,7 @@ describe('web UI', () => {
     const project = (await api<any[]>('GET', '/api/projects')).find((p) => p.name === 'Shared header') ?? (await api<any[]>('GET', '/api/projects'))[0];
     const scenario = (await api<any>('GET', `/api/projects/${project.id}`)).scenarios[0];
     const captureId = (await api<any>('GET', `/api/captures?runId=${firstRunId}`)).items[0].id;
-    const routes = ['dashboard', 'projects', `projects?id=${project.id}`, `projects?id=${project.id}&tab=access`, `projects?id=${project.id}&tab=settings`,
+    const routes = ['dashboard', 'projects', `projects?id=${project.id}`, `projects?id=${project.id}&tab=insights`, `projects?id=${project.id}&tab=access`, `projects?id=${project.id}&tab=settings`,
       `projects?id=${project.id}&scenario=${scenario.id}`, 'runs', `runs?id=${firstRunId}`, `review?runId=${firstRunId}`, `review?runId=${firstRunId}&capture=${captureId}`, 'references', 'admin'];
     const problems: string[] = [];
     const visit = async (width: number) => {

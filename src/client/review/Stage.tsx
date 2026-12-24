@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as RMouse
 import { ResizeHandle } from '../components/ResizeHandle';
 import { artifactUrl } from '../lib/api';
 import { useIsPhone } from '../lib/prefs';
+import { cx } from '../ui';
 import { AreaLayer } from './IgnoreAreas';
 import { canvasOf, clampScale, excludedAreas, type Box, type CaptureRow, type IgnoredArea, type MaskView, type Mode } from './model';
 
@@ -25,14 +26,15 @@ function Shot({ src, alt, w, h, scale, gap, opacity }: {
 
 interface StageProps {
   c: CaptureRow; mode: Mode; scale: number; fitScale: number; onScaleChange: (s: number) => void;
-  regionCmd: { dir: number; nonce: number } | null; opacity: number; split: number; onSplit: (v: number) => void;
+  /** Asks to show the next or previous changed region, or an area of the canvas. */
+  regionCmd: { dir: number; box?: Box; nonce: number } | null; onRegion: (i: number | null) => void; opacity: number; split: number; onSplit: (v: number) => void;
   paneSplit: number; onPaneSplit: (v: number) => void; maskView: MaskView;
   /** Set while areas to ignore are being drawn: the current screenshot alone, as it was captured. */
   drawing?: { areas: IgnoredArea[]; draft: Box | null; onDraft: (b: Box) => void } | null;
 }
 
 /** Image workspace: panes share one scale and one scroll position, with wheel zoom, drag pan, double-click zoom and a minimap. */
-export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opacity, split, onSplit, paneSplit, onPaneSplit, maskView, drawing }: StageProps) {
+export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, onRegion, opacity, split, onSplit, paneSplit, onPaneSplit, maskView, drawing }: StageProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollers = useRef<(HTMLDivElement | null)[]>([]);
   const phone = useIsPhone();
@@ -42,6 +44,8 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opac
   const anchor = useRef<{ ix: number; iy: number; cx: number; cy: number } | null>(null);
   const regionIdx = useRef(-1);
   const [regionShown, setRegionShown] = useState(-1);
+  const [area, setArea] = useState<Box | null>(null);
+  const handled = useRef(regionCmd);
   const [blinkOn, setBlinkOn] = useState(false);
   const [minimap, setMinimap] = useState({ l: 0, t: 0, w: 1, h: 1 });
 
@@ -63,6 +67,7 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opac
     untouched.current = true;
     regionIdx.current = -1;
     setRegionShown(-1);
+    setArea(null);
   }, [c.id]);
 
   useEffect(() => {
@@ -155,19 +160,39 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opac
 
   // Changed-region navigation: n / Shift+n (and the toolbar buttons) scroll the region into view.
   useEffect(() => {
-    if (!regionCmd || !c.regions.length) return;
+    // One given for the capture shown before is not for this one.
+    if (!regionCmd || regionCmd === handled.current) return;
+    handled.current = regionCmd;
+    if (regionCmd.box) {
+      untouched.current = false;
+      regionIdx.current = -1;
+      setRegionShown(-1);
+      setArea(regionCmd.box);
+      onRegion(null);
+      bringIntoView(regionCmd.box);
+      return;
+    }
+    if (!c.regions.length) return;
     untouched.current = false;
     const n = c.regions.length;
     const base = regionIdx.current < 0 ? (regionCmd.dir > 0 ? -1 : n) : regionIdx.current;
     const next = (base + regionCmd.dir + n) % n;
-    regionIdx.current = next;
-    setRegionShown(next);
-    const r = c.regions[next];
-    const el = scrollers.current.find((s): s is HTMLDivElement => !!s);
-    el?.scrollTo({ left: Math.max(0, r.x * scale - 80), top: Math.max(0, r.y * scale - 80), behavior: 'smooth' });
+    showRegion(next);
+    bringIntoView(c.regions[next]);
     // Only when asked to move: zooming must not scroll back to the region.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [regionCmd]);
+
+  function showRegion(i: number) {
+    regionIdx.current = i;
+    setRegionShown(i);
+    setArea(c.regions[i]);
+    onRegion(i);
+  }
+  function bringIntoView(r: Box) {
+    const el = scrollers.current.find((s): s is HTMLDivElement => !!s);
+    el?.scrollTo({ left: Math.max(0, r.x * scale - 80), top: Math.max(0, r.y * scale - 80), behavior: 'smooth' });
+  }
 
   function updateView(el: HTMLDivElement) {
     const sw = el.scrollWidth || 1, sh = el.scrollHeight || 1;
@@ -214,10 +239,16 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opac
     onScaleChange(clampScale(next));
   };
 
-  const regionBoxes = () => c.regions.map((r, i) => (
-    <div key={i} className={`pointer-events-none absolute border-2 ${i === regionShown ? 'border-amber-400 bg-amber-400/20' : 'border-red-500/80'}`}
-      style={{ left: r.x * scale, top: r.y * scale, width: r.width * scale, height: r.height * scale }} />
+  const place = (r: Box) => ({ left: r.x * scale, top: r.y * scale, width: r.width * scale, height: r.height * scale });
+  // For the mouse only: the keyboard has n and Shift+n, and the details list every change. A press that pans is not a click.
+  const pressed = useRef({ x: 0, y: 0 });
+  const regionBoxes = (outlined: boolean) => c.regions.map((r, i) => (
+    <div key={i} data-region={i} aria-hidden title="Show what changed here" className={cx('absolute cursor-pointer border-2 hover:border-red-500', outlined ? 'border-red-500/80' : 'border-transparent')} style={place(r)}
+      onPointerDown={(e) => { pressed.current = { x: e.clientX, y: e.clientY }; }}
+      onClick={(e) => { if (Math.hypot(e.clientX - pressed.current.x, e.clientY - pressed.current.y) < 5) showRegion(i); }} />
   ));
+  // The region or element being looked at, on every image, so the same place is easy to find in both.
+  const areaBox = () => area && !drawing && <div data-shown-area className={cx('pointer-events-none absolute border-2 border-amber-400', regionShown >= 0 && mode === 'highlight' && 'bg-amber-400/20')} style={place(area)} />;
 
   // Excluded regions are drawn on every pane, including the difference image, so nothing is hidden silently.
   const maskLayer = () => (maskView === 'hide' ? null : excludedAreas(c).map((m, i) => (
@@ -240,6 +271,7 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opac
             <Shot src={src} alt={label} w={w} h={h} scale={scale} gap={gap} />
             {extra}
             {!drawing && maskLayer()}
+            {areaBox()}
           </div>
         ) : <div className="p-6 text-muted">No image</div>}
       </div>
@@ -255,11 +287,11 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opac
         <div className="flex min-w-0" style={{ flex: `0 0 calc(${paneSplit}% - 4px)` }}>{pane(0, 'Reference', refUrl, refW, refH, refGap)}</div>
         <ResizeHandle label="Resize comparison panels" value={paneSplit} min={20} max={80} step={5} onChange={onPaneSplit} className="rounded"
           fromPointer={() => { const box = rootRef.current!.getBoundingClientRect(); return (x) => ((x - box.left) / box.width) * 100; }} />
-        <div className="flex min-w-0 flex-1">{pane(1, 'Current', curUrl, curW, curH, curGap)}</div>
+        <div className="flex min-w-0 flex-1">{pane(1, 'Current', curUrl, curW, curH, curGap, regionBoxes(false))}</div>
       </>
     );
   } else if (mode === 'three') {
-    body = <>{pane(0, 'Reference', refUrl, refW, refH, refGap)}{pane(1, 'Current', curUrl, curW, curH, curGap)}{pane(2, 'Difference', diffUrl, allW, allH)}</>;
+    body = <>{pane(0, 'Reference', refUrl, refW, refH, refGap)}{pane(1, 'Current', curUrl, curW, curH, curGap, regionBoxes(false))}{pane(2, 'Difference', diffUrl, allW, allH)}</>;
   } else if (mode === 'reference') {
     body = pane(0, 'Reference', refUrl, refW, refH, refGap);
   } else if (mode === 'blink') {
@@ -268,7 +300,7 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opac
     body = pane(0, 'Current with differences highlighted', curUrl, curW, curH, curGap, (
       <>
         {diffUrl && <img src={diffUrl} alt="" draggable={false} className="pointer-events-none absolute left-0 top-0 block max-w-none" style={{ ...sized(allW, allH), opacity: opacity / 100 }} />}
-        {regionBoxes()}
+        {regionBoxes(true)}
       </>
     ));
   } else if (mode === 'overlay') {
@@ -280,6 +312,7 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opac
           <div className="relative" style={sized(allW, allH)}>
             {refUrl && <Shot src={refUrl} alt="reference" w={refW} h={refH} scale={scale} gap={refGap} />}
             {curUrl && <Shot src={curUrl} alt="current" w={curW} h={curH} scale={scale} gap={curGap} opacity={opacity / 100} />}
+            {areaBox()}
           </div>
         </div>
       </div>

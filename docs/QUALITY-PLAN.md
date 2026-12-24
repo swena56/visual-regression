@@ -5,6 +5,8 @@ Written 2026-12-22 from a review of the working tree (uncommitted changes on top
 
 **Progress, 2026-12-23.** Stage 1 is done. The first part of Stage 2, script processes, automatic backups and clean-up, archiving, commit statuses and a CI workflow are built. Branch baselines (Stage 3) are built as described in [BRANCH-BASELINES.md](BRANCH-BASELINES.md). The sections below describe the starting point; the checkboxes are current.
 
+**2026-12-24.** Changes and failures are now explained, and trends are measured. What follows for review, noise and CI is in [VISUAL-QUALITY-ROADMAP.md](VISUAL-QUALITY-ROADMAP.md).
+
 ## Where it stands
 
 The core is strong: distinct failure classes, strict stability checks, all-or-nothing promotion, append-only history, SSO, backup and restore. Typecheck and build pass, and so do all 151 tests.
@@ -109,7 +111,7 @@ The largest product gap compared with commercial tools.
 - [x] **Recognise moved content**: one inserted or removed section is found and only it is marked. Not covered: several separate insertions in one page, and content that moves without changing the image height (a page shorter than the screen, or a visible-area capture).
 - [x] **Group identical changes**, so one header change across 80 captures is one decision. Different screen widths count as different changes.
 - [ ] **Ignore regions drawn on the image**, saved to the checkpoint: done. Left: per-checkpoint thresholds.
-- [ ] **Flake handling**: a per-checkpoint flake rate, and quarantine that stays visible.
+- [ ] **Flake handling**: done: unreliable checkpoints on the Insights page, and the element that causes it. Left: quarantine that stays visible.
 - [ ] Assignment and comment threads.
 - [x] **Archive and delete** for projects and scenarios (D13).
 - [x] **Readability** ("hard to read ui" in `todo.md`): shared components and colours (`src/client/ui/`), one type scale with nothing below 12 px, a bundled font, and loading, empty and error states on every page. The Review page gives most of the window to the screenshots.
@@ -141,7 +143,7 @@ The largest product gap compared with commercial tools.
 - [ ] User documentation: getting started, writing stable tests, CI recipes, troubleshooting.
 - [ ] Storybook import, which brings many captures for little setup.
 - [ ] High-density screens, and Firefox if someone asks for it. WebKit is out of scope.
-- [ ] Trends: change rate, flake rate, time to review.
+- [x] Trends: change rate, flake rate, time to review (Projects → Insights).
 - [ ] Further AI features only after one live check of the existing one.
 
 **Done when** a team that has never met the author can install, use and upgrade it.

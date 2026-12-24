@@ -15,6 +15,7 @@ import {
 } from '../review/model';
 import { IgnoreAreas } from '../review/IgnoreAreas';
 import { PromoteDialog } from '../review/PromoteDialog';
+import { ChangeSummary } from '../review/WhatChanged';
 import { ShortcutHelp } from '../review/ShortcutHelp';
 import { Stage } from '../review/Stage';
 import { PHONE_MODES, Toolbar } from '../review/Toolbar';
@@ -55,7 +56,9 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
   const [listWidth, setListWidth] = usePersisted<number>('vr.review.listWidth', 340);
   const [mode, setMode] = usePersisted<Mode>('vr.review.mode', 'side');
   const [zoom, setZoom] = useState<{ fit: Fit; custom: number }>(() => ({ fit: phone ? 'width' : 'screen', custom: 1 }));
-  const [regionCmd, setRegionCmd] = useState<{ dir: number; nonce: number } | null>(null);
+  const [regionCmd, setRegionCmd] = useState<{ dir: number; box?: Box; nonce: number } | null>(null);
+  const [region, setRegion] = useState<number | null>(null);
+  useEffect(() => { setRegion(null); setRegionCmd(null); }, [activeId]);
   const [opacity, setOpacity] = useState(50);
   const [split, setSplit] = useState(50);
   const [paneSplit, setPaneSplit] = usePersisted<number>('vr.review.paneSplit', 50);
@@ -86,6 +89,8 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
 
   // A link to a capture must work whatever filter was used last.
   const linked = useRef(captureId);
+  const sortRef = useRef(sort);
+  useEffect(() => { sortRef.current = sort; }, [sort]);
   const load = useCallback(() => {
     const q = new URLSearchParams({ limit: String(PAGE), offset: String(offset) });
     if (runId) q.set('runId', runId);
@@ -99,7 +104,9 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
       const want = linked.current;
       linked.current = null;
       if (want && quick !== 'all' && !r.items.some((x) => x.id === want)) { linked.current = want; setQuick('all'); return; }
-      setActiveId((cur) => (cur && r.items.some((x) => x.id === cur) ? cur : r.items[0]?.id ?? null));
+      // Starts at the top of the list as it is sorted, so that going on to the next one covers all.
+      const first = buildGroups(r.items, sortRef.current)[0]?.items[0]?.id ?? null;
+      setActiveId((cur) => (cur && r.items.some((x) => x.id === cur) ? cur : first));
     }).catch((e: Error) => setError(e.message));
   }, [runId, quick, setQuick, viewport, minPct, offset]);
 
@@ -309,7 +316,8 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
     const from = i < 0 ? (d > 0 ? -1 : allOrder.length) : i;
     const target = allOrder[Math.min(allOrder.length - 1, Math.max(0, from + d))];
     open(target.id);
-    if (collapsed.has(groupKeyOf(target))) setCollapsed((c) => { const n = new Set(c); n.delete(groupKeyOf(target)); return n; });
+    const group = groupKeyOf(target, sort);
+    if (collapsed.has(group)) setCollapsed((c) => { const n = new Set(c); n.delete(group); return n; });
     if (extend) setSelected((cur) => new Set([...cur, target.id]));
     else anchorRef.current = target.id;
   };
@@ -341,6 +349,9 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
     setPromote({ ids: targetEligible.map((r) => r.id), approveFirst });
   };
 
+  /** Points at an area of the images. On a small screen the details lie over them, so they close. */
+  const showArea = (b: Box) => { setDetailsSheet(false); setRegionCmd((c) => ({ dir: 0, box: b, nonce: (c?.nonce ?? 0) + 1 })); };
+  const openDetails = () => (wide ? setDetailsPinned(true) : setDetailsSheet(true));
   const regionNav = (dir: number) => setRegionCmd((c) => ({ dir, nonce: (c?.nonce ?? 0) + 1 }));
 
   // ----- zoom -----
@@ -509,7 +520,8 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
                 {phone && <div className="flex flex-wrap items-center gap-x-3 pb-1">{facts}</div>}
                 {/* These bear on the decision, so they stay in view and are not moved to the details. */}
                 <div className="mt-1 space-y-1 empty:hidden">
-                  {active.status === 'unstable' && <Notice tone="warn">Unstable: {active.unstable_reason}. It cannot be promoted. Fix the page or script rather than raising thresholds.</Notice>}
+                  {!drawing && <ChangeSummary c={active} detail={detail} region={region} onDetails={openDetails} />}
+                  {active.status === 'unstable' && <Notice tone="warn">Unstable: {active.unstable_reason}. {detail?.stability.elements?.[0] && <>Most likely <b className="font-medium">{detail.stability.elements[0].element}</b>: {detail.stability.elements[0].cause}. </>}It cannot be promoted. Fix the page or script rather than raising thresholds.</Notice>}
                   {(active.status === 'script_failure' || active.status === 'infra_failure') && <Notice tone="bad">{active.item_error}</Notice>}
                   {!isCurrentReference(active) && active.head_revision !== null && active.head_revision > active.reference_revision && (
                     <Notice tone="warn">Historical result: this was compared with r{active.reference_revision}, but the current reference is r{active.head_revision}, so it may no longer apply.</Notice>
@@ -517,7 +529,7 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
                   {detail?.browser_version && detail.reference_browser_version && detail.browser_version !== detail.reference_browser_version && (
                     <Notice tone="warn">The browser changed since the reference was made ({detail.reference_browser_version}, now {detail.browser_version}). Small differences in text or edges may come from that.</Notice>
                   )}
-                  {!active.reference_sha256 && !isCurrentReference(active) && <Notice tone="info">No reference yet. Promote this capture to make it the one that future runs are compared with.</Notice>}
+                  {!active.reference_sha256 && active.status !== 'unstable' && !isCurrentReference(active) && <Notice tone="info">No reference yet. Promote this capture to make it the one that future runs are compared with.</Notice>}
                   {isCurrentReference(active) && active.reference_revision !== active.head_revision && <Notice tone="ok">This capture is the current reference (r{active.head_revision}).</Notice>}
                   {!drawing && sameChange.length > 1 && sameChange.some((r) => r.id === active.id) && !sameChange.every((r) => selected.has(r.id)) && (
                     <Notice tone="info" action={<Button size="sm" variant="link" onClick={() => setSelected(new Set(sameChange.map((r) => r.id)))}>Select all {sameChange.length}</Button>}>
@@ -533,10 +545,10 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
               <div className="flex min-h-0 flex-1">
                 <div ref={boxRef} className="flex min-h-0 min-w-0 flex-1 px-3 pb-2">
                   <Stage key={active.id} c={active} mode={eff} scale={scale} fitScale={fitScale} onScaleChange={(s) => zoomTo('custom', s)}
-                    regionCmd={regionCmd} opacity={opacity} split={split} onSplit={setSplit} paneSplit={paneSplit} onPaneSplit={setPaneSplit} maskView={maskView}
+                    regionCmd={regionCmd} onRegion={setRegion} opacity={opacity} split={split} onSplit={setSplit} paneSplit={paneSplit} onPaneSplit={setPaneSplit} maskView={maskView}
                     drawing={drawing ? { areas: ignored, draft, onDraft: setDraft } : null} />
                 </div>
-                {wide && detailsPinned && <aside aria-label="Details" className="w-80 shrink-0 overflow-auto border-l border-line"><DetailsPanel c={active} detail={detail} /></aside>}
+                {wide && detailsPinned && <aside aria-label="Details" className="w-80 shrink-0 overflow-auto border-l border-line"><DetailsPanel c={active} detail={detail} onShow={showArea} onEditScript={() => openScript(active)} /></aside>}
               </div>
               {!drawing && decision}
             </>
@@ -549,7 +561,7 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
         </section>
       )}
 
-      {detailsSheet && active && <Sheet title="Details" onClose={() => setDetailsSheet(false)}><DetailsPanel c={active} detail={detail} /></Sheet>}
+      {detailsSheet && active && <Sheet title="Details" onClose={() => setDetailsSheet(false)}><DetailsPanel c={active} detail={detail} onShow={showArea} onEditScript={() => openScript(active)} /></Sheet>}
       {uiPromptFor && (
         <UiPromptDialog captureId={uiPromptFor.id} title={`${uiPromptFor.scenario_name} / ${uiPromptFor.key} (${uiPromptFor.viewport})`}
           screenshotSha={uiPromptFor.current_sha256} onClose={() => setUiPromptFor(null)} />

@@ -96,9 +96,11 @@
 @layer components {
   /* The smallest size that is still easy to hit with a mouse; Tailwind's own sizes win over it. */
   .ctl { min-height: 1.5rem; }
+  summary { min-height: 1.5rem; padding-block: 0.1875rem; }
   /* Anything a finger has to hit: 44 px on touch screens. 16 px text in fields stops iOS from zooming in. */
   @media (pointer: coarse) {
     .ctl { min-height: 2.75rem; }
+    summary { min-height: 2.75rem; padding-block: 0.75rem; }
     .ctl-square { min-width: 2.75rem; }
     input.ctl, select.ctl, textarea.ctl { font-size: 1rem !important; }
     label:has(> input[type="checkbox"]), label:has(> input[type="radio"]) { min-height: 2.75rem; }

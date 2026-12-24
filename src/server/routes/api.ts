@@ -1,3 +1,4 @@
+import { SEVERITIES } from '../../shared/explanation.js';
 import { metrics } from '../services/metrics.js';
 import { readdir, readFile, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -34,6 +35,7 @@ export interface ApiDeps {
 
 
 const uuid = z.string().uuid();
+const PNG_SIGNATURE = 0x89504e47;
 const reviewer = (req: FastifyRequest) => req.actor;
 
 /** A new scenario starts as an empty visual-builder file, so it can be edited in the builder right away. */
@@ -363,7 +365,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     if (!run.rows[0]) return notFound();
     const items = await db.query(
       `SELECT i.id, i.scenario_id, s.name AS scenario_name, i.viewport, i.status, i.attempts, i.error,
-              i.diagnostics, i.started_at, i.finished_at,
+              i.diagnostics, i.failure_sha256, i.started_at, i.finished_at,
               (SELECT count(*)::int FROM captures c WHERE c.run_item_id = i.id) AS capture_count
          FROM run_items i JOIN scenarios s ON s.id = i.scenario_id
         WHERE i.run_id = $1 ORDER BY s.name, i.viewport`,
@@ -422,6 +424,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       reviewStatus: z.string().optional(),
       viewport: z.string().optional(),
       minMismatchPct: z.coerce.number().min(0).optional(),
+      severity: z.enum(SEVERITIES).optional(),
       limit: z.coerce.number().int().min(1).max(500).default(100),
       offset: z.coerce.number().int().min(0).default(0),
     }).parse(req.query);
@@ -436,6 +439,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     if (q.status) add('c.status = ?', q.status);
     if (q.reviewStatus) add('c.review_status = ?', q.reviewStatus);
     if (q.viewport) add('c.viewport = ?', q.viewport);
+    if (q.severity) add('c.severity = ?', q.severity);
     if (q.minMismatchPct !== undefined) add('c.mismatch_pct >= ?', q.minMismatchPct);
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
     const total = await db.query<{ n: number }>(
@@ -452,7 +456,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
               c.mismatch_pixels, c.mismatch_pct, c.raw_mismatch_pixels, c.regions, c.mask_regions, c.duration_ms, c.created_at, c.comparison->'alignment' AS alignment, c.comparison->'ignoreRegions' AS ignore_regions,
               cd.key, s.id AS scenario_id, s.name AS scenario_name, s.tags, p.id AS project_id, p.name AS project_name,
               i.error AS item_error, c.stability->>'reason' AS unstable_reason,
-              c.baseline, c.change_signature, r.branch, r.baseline_branch,
+              c.baseline, c.change_signature, r.branch, r.baseline_branch, c.severity, c.component,
+              c.explanation->'changes'->0->>'detail' AS change_detail, c.explanation->'changes'->0->>'element' AS change_element,
               -- A branch without its own reference is still measured against what it was compared with.
               COALESCE(h.current_revision, CASE WHEN r.baseline_branch <> '' THEN c.reference_revision END) AS head_revision,
               COALESCE(h.current_sha256, CASE WHEN r.baseline_branch <> '' THEN c.reference_sha256 END) AS head_sha256
@@ -584,7 +589,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     }).parse(req.body);
     const res = await withTx(db, async (tx) => {
       const r = await tx.query(
-        `UPDATE captures SET review_status = $2, review_comment = $3, reviewed_by = $4
+        `UPDATE captures SET review_status = $2, review_comment = $3, reviewed_by = $4,
+                reviewed_at = CASE WHEN $2 = 'pending' THEN NULL ELSE now() END
           WHERE id = ANY($1::uuid[]) AND review_status <> 'promoted' RETURNING id`,
         [body.captureIds, body.decision, body.comment, reviewer(req)],
       );
@@ -685,6 +691,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     const { sha256 } = req.params as { sha256: string };
     if (!/^[0-9a-f]{64}$/.test(sha256)) return notFound();
     const bytes = await store.read(sha256);
+    // Recorded pages are stored next to the images, but are not offered here.
+    if (bytes.readUInt32BE(0) !== PNG_SIGNATURE) return notFound();
     reply.header('Cache-Control', 'private, max-age=31536000, immutable');
     reply.type('image/png');
     return bytes;

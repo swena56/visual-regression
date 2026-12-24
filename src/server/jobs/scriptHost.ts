@@ -1,14 +1,19 @@
 // Entry point of the process that runs ONE scenario for ONE viewport, started by executor.ts and thrown away after.
 // A script that crashes, loops forever or exhausts memory therefore takes down only itself.
+import { readFile } from 'node:fs/promises';
+import { registerHooks } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import type { Browser, Page } from 'puppeteer';
+import type { TraceEvent } from '../../shared/explanation.js';
 import { compareImages } from '../compare/compare.js';
 import {
   applyMasks, applyStabilizingStyles, configurePage, launchBrowser, paintMasks, takeScreenshot, waitForReady,
   type CaptureOptions, type MaskRect,
 } from '../capture/engine.js';
 import { signInWithProfile } from '../capture/login.js';
+import { takeSnapshot } from '../capture/snapshot.js';
 import { captureStable } from '../capture/stability.js';
+import { markSteps } from '../scripts/builder.js';
 import { errorOf, InfraError, kindOf, ScriptError, type Diagnostics, type FromHost, type Rpc, type ScenarioJob, type ToHost } from './protocol.js';
 
 const diagnostics: Diagnostics = { consoleErrors: [], failedRequests: [], pageErrors: [], logs: [] };
@@ -16,7 +21,20 @@ const timings: Record<string, number> = {};
 const MAX_NOTES = 500;
 const note = (list: string[], text: string) => { if (list.length < MAX_NOTES) list.push(text.slice(0, 4000)); };
 
+const events: TraceEvent[] = diagnostics.events = [];
+let scriptStarted = Date.now();
+/** Adds to the timeline. A noisy page may not push out what matters most, so some room is kept for the script itself. */
+function trace(kind: TraceEvent['kind'], text: string): void {
+  const own = kind === 'step' || kind === 'navigate' || kind === 'checkpoint';
+  if (events.length < (own ? 600 : 400)) events.push({ at: Date.now() - scriptStarted, kind, text: text.slice(0, 1000) });
+}
+let currentStep: string | undefined;
+const STEP_MARKER = '__vrStep';
+
 let browser: Browser | undefined;
+let openPage: Page | undefined;
+/** Masks added by the script (actions.mask). They apply to every later checkpoint. */
+const scriptMasks: string[] = [];
 let finished = false;
 
 const send = (m: FromHost) => new Promise<void>((resolve) => {
@@ -34,18 +52,36 @@ function call<K extends keyof Rpc>(method: K, args: Rpc[K]['args']): Promise<Rpc
   });
 }
 
+/** What the page looked like when the script failed, with the script's masks. Undefined when it cannot be captured in time. */
+async function lastLook(): Promise<Buffer | undefined> {
+  const page = openPage;
+  if (!page || page.isClosed() || !browser?.connected || page.url() === 'about:blank') return undefined;
+  const shot = (async () => {
+    await paintMasks(page, scriptMasks);
+    return Buffer.from(await page.screenshot({ type: 'png' }));
+  })();
+  return Promise.race([shot.catch(() => undefined), new Promise<undefined>((r) => setTimeout(() => r(undefined), 3000))]);
+}
+
 /** Closes the browser, reports the outcome once, and ends the process. */
 async function finish(err?: unknown): Promise<void> {
   if (finished) return;
   finished = true;
   diagnostics.stepTimings = timings;
+  let screenshot: Buffer | undefined;
+  if (err instanceof ScriptError) {
+    if (currentStep) diagnostics.failedAt = { ...diagnostics.failedAt, step: currentStep };
+    trace('error', err.message);
+    await send({ type: 'failing', message: err.message });
+    screenshot = await lastLook();
+  }
   const b = browser;
   if (b) {
     const closed = await Promise.race([b.close().then(() => true, () => false), new Promise<boolean>((r) => setTimeout(() => r(false), 5000))]);
     if (!closed) b.process()?.kill('SIGKILL');
   }
   await send({
-    type: 'done', diagnostics,
+    type: 'done', diagnostics, ...(screenshot ? { screenshot } : {}),
     ...(err === undefined ? {} : { error: { kind: kindOf(err), message: err instanceof Error ? err.message : String(err) } }),
   });
   process.exit(0);
@@ -64,10 +100,37 @@ process.on('message', (m: ToHost) => {
   if (m.ok) w?.resolve(m.value); else w?.reject(errorOf(m.kind, m.message));
 });
 
+let scriptLines: string[] = [];
+/**
+ * Loads the script. In one written by the visual builder, the comment above each step also reports that the step begins.
+ * The file on disk and its line numbers stay as they are.
+ */
+async function loadScript(file: string): Promise<{ default?: { run?: unknown } }> {
+  const source = await readFile(file, 'utf8');
+  scriptLines = source.split('\n');
+  const marked = markSteps(source, STEP_MARKER);
+  const url = pathToFileURL(file).href;
+  // Older Node 22 releases cannot replace a source while loading; there the timeline has no steps.
+  if (marked === null || typeof registerHooks !== 'function') return import(url);
+  const marker = `${url}?steps`;
+  (globalThis as Record<string, unknown>)[STEP_MARKER] = (step: string) => { currentStep = step; trace('step', step); };
+  const hooks = registerHooks({
+    load: (u, context, next) => (u === marker ? { format: 'module', source: marked, shortCircuit: true } : next(u, context)),
+  });
+  try { return await import(marker); } finally { hooks.deregister(); }
+}
+
+/** Where in the script an error came from. */
+function locate(err: unknown, file: string): void {
+  const at = (err as Error | undefined)?.stack?.split('\n').find((l) => l.includes(pathToFileURL(file).href) || l.includes(file));
+  const line = Number(/:(\d+):\d+\)?$/.exec(at ?? '')?.[1]);
+  if (line) diagnostics.failedAt = { line, source: scriptLines[line - 1]?.trim().slice(0, 300) };
+}
+
 async function run(job: ScenarioJob): Promise<void> {
   let mod: { default?: { run?: unknown } };
   try {
-    mod = await import(pathToFileURL(job.scriptFile).href);
+    mod = await loadScript(job.scriptFile);
   } catch (err) {
     throw new ScriptError(`script failed to load: ${(err as Error).message}`);
   }
@@ -83,15 +146,29 @@ async function run(job: ScenarioJob): Promise<void> {
   await send({ type: 'browser', pid: browser.process()?.pid, version: diagnostics.browserVersion });
 
   const context = await browser.createBrowserContext();
-  const page = await context.newPage();
-  page.on('console', (msg) => { if (msg.type() === 'error') note(diagnostics.consoleErrors, msg.text()); });
-  page.on('pageerror', (err) => note(diagnostics.pageErrors, String(err)));
+  const page = openPage = await context.newPage();
+  page.on('console', (msg) => {
+    if (msg.type() !== 'error') return;
+    note(diagnostics.consoleErrors, msg.text());
+    trace('console', msg.text());
+  });
+  page.on('pageerror', (err) => { note(diagnostics.pageErrors, String(err)); trace('error', String(err)); });
+  page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) trace('navigate', frame.url()); });
   page.on('response', (res) => {
     const req = res.request();
-    if (res.status() < 400 || !req.isNavigationRequest() || req.frame() !== page.mainFrame()) return;
+    if (res.status() < 400) return;
+    trace('request', `${req.method()} ${req.url()} ${res.status()}`);
+    if (!req.isNavigationRequest() || req.frame() !== page.mainFrame()) {
+      note(diagnostics.failedRequests, `${req.method()} ${req.url()} ${res.status()}`);
+      return;
+    }
     note(diagnostics.pageHttpErrors ??= [], `${res.status()} ${res.url().replace(/[?#].*$/, '')}`);
   });
-  page.on('requestfailed', (req) => note(diagnostics.failedRequests, `${req.method()} ${req.url()} ${req.failure()?.errorText ?? ''}`));
+  page.on('requestfailed', (req) => {
+    const text = `${req.method()} ${req.url()} ${req.failure()?.errorText ?? ''}`;
+    note(diagnostics.failedRequests, text);
+    trace('request', text);
+  });
   try {
     await configurePage(page, job.setup);
   } catch (err) {
@@ -99,6 +176,7 @@ async function run(job: ScenarioJob): Promise<void> {
   }
 
   await send({ type: 'running' });
+  scriptStarted = Date.now();
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new ScriptError(`scenario exceeded ${job.timeoutMs} ms`)), job.timeoutMs);
@@ -109,6 +187,7 @@ async function run(job: ScenarioJob): Promise<void> {
   try {
     await Promise.race([script, timeout, crashed]);
   } catch (err) {
+    locate(err, job.scriptFile);
     if (err instanceof ScriptError || err instanceof InfraError) throw err;
     // A dead browser also fails the script's pending call, sometimes just before the disconnect is noticed.
     await new Promise((r) => setTimeout(r, 50));
@@ -121,8 +200,6 @@ async function run(job: ScenarioJob): Promise<void> {
 
 /** The object a scenario's run() receives. See sdk/index.d.ts. */
 function scriptContext(page: Page, job: ScenarioJob) {
-  // Masks added by the script (actions.mask) apply to every later checkpoint.
-  const persistentMasks: string[] = [];
   // Network mocks registered by the script. Interception is enabled on first use.
   const mocks: { urlIncludes: string; status: number; contentType: string; body: string }[] = [];
   let interceptionOn = false;
@@ -131,12 +208,12 @@ function scriptContext(page: Page, job: ScenarioJob) {
     env: job.env,
     baseUrl: job.baseUrl,
     viewport: { ...job.setup.viewport },
-    log: (m: unknown) => note(diagnostics.logs, String(m)),
+    log: (m: unknown) => { note(diagnostics.logs, String(m)); trace('log', String(m)); },
     actions: {
       waitForReady: (o?: { waitFor?: string[]; timeoutMs?: number }) => waitForReady(page, o),
       mask: async (sels: string[]) => {
-        persistentMasks.push(...sels);
-        return applyMasks(page, [...persistentMasks]);
+        scriptMasks.push(...sels);
+        return applyMasks(page, [...scriptMasks]);
       },
       mockResponse: async (m: { urlIncludes: string; status: number; contentType: string; body: string }) => {
         mocks.push(m);
@@ -159,8 +236,9 @@ function scriptContext(page: Page, job: ScenarioJob) {
     },
     capture: async (key: string, opts: CaptureOptions = {}) => {
       const started = Date.now();
-      await checkpoint(page, job, key, opts, [...persistentMasks, ...(opts.mask ?? [])], started);
+      await checkpoint(page, job, key, opts, [...scriptMasks, ...(opts.mask ?? [])], started);
       timings[key] = Date.now() - started;
+      trace('checkpoint', `${key} captured in ${timings[key]} ms`);
     },
   };
 }
@@ -181,6 +259,14 @@ async function checkpoint(page: Page, job: ScenarioJob, key: string, opts: Captu
   );
   // The page may have navigated away while it was being captured.
   await assertPageOpen(page, key);
+  const look = () => takeSnapshot(page, { element: opts.element, fullPage: opts.fullPage, masks });
+  const snapshot = await look();
+  let later: typeof snapshot = null;
+  if (!report.stable && snapshot) {
+    // Long enough for a clock that shows seconds.
+    await new Promise((r) => setTimeout(r, 1100));
+    later = await look();
+  }
   const reference = await call('reference', key);
   const ignoreRegions = [...(opts.ignoreRegions ?? []), ...reference.ignoreRegions];
   const comparison = report.stable && reference.image
@@ -192,7 +278,7 @@ async function checkpoint(page: Page, job: ScenarioJob, key: string, opts: Captu
     })
     : null;
   // Rectangles are in image coordinates: page coordinates for full-page captures, element-relative for element captures.
-  await call('record', { token: reference.token, frame, report, comparison, ignoreRegions, maskSelectors: masks, maskRects, durationMs: Date.now() - started });
+  await call('record', { token: reference.token, frame, report, comparison, ignoreRegions, maskSelectors: masks, maskRects, durationMs: Date.now() - started, snapshot, later });
 }
 
 /**

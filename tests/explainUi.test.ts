@@ -1,0 +1,183 @@
+// How a change, an unstable page and a failed scenario are explained in the browser. Results come from real runs.
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import puppeteer, { type Browser, type Page } from 'puppeteer';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { compileSteps } from '../src/server/scripts/builder.js';
+import { promoteCaptures } from '../src/server/services/references.js';
+import { ScenarioStepsSchema } from '../src/shared/steps.js';
+import { ensureClientBuilt, startLive, type Live } from './helpers/live.js';
+
+let live: Live, browser: Browser, page: Page, base: string, axe: string;
+let broken = false;
+let changed = '', unstable = '', failed = '';
+const problems: string[] = [];
+
+const header = () => `<header class="site" style="background:#eee;padding:10px"><h1 style="margin:0">Shop</h1>${broken ? '' : '<button id="pay">Pay now</button>'}</header>`;
+const steps = (name: string, list: unknown[]) => compileSteps(ScenarioStepsSchema.parse({ name, viewports: ['small'], steps: list }), '@visual-regression/sdk');
+/** Two pages with the same header, in one scenario. */
+const PAGES = [{ type: 'navigate', url: '/' }, { type: 'capture', key: 'front', fullPage: true }, { type: 'navigate', url: '/help' }, { type: 'capture', key: 'help', fullPage: true }];
+
+beforeAll(async () => {
+  await ensureClientBuilt();
+  axe = await readFile(path.resolve('node_modules/axe-core/axe.min.js'), 'utf8');
+  live = await startLive({
+    site: (req, res) => {
+      res.setHeader('content-type', 'text/html');
+      if (req.url === '/clock') { res.end(`<h1>Status</h1><p>Now <span class="clock">0</span></p><script>setInterval(() => { document.querySelector('.clock').textContent = performance.now(); }, 5)</script>`); return; }
+      const row = '<p style="height:300px;margin:0">filler</p>';
+      res.end(`<body style="margin:0;font:16px sans-serif">${header()}${req.url === '/help' ? '<p>How can we help?</p>' : `${row}<p class="note">Ships ${broken ? 'never' : 'today'}</p>`}</body>`);
+    },
+    scripts: {
+      shop: steps('shop', PAGES),
+      clock: steps('clock', [{ type: 'navigate', url: '/clock' }, { type: 'capture', key: 'status' }]),
+      broken: steps('broken', [{ type: 'navigate', url: '/' }, { type: 'customJs', code: `throw new Error('no such product');` }]),
+    },
+  });
+  const first = await live.run('shop');
+  await promoteCaptures(live.db, { items: first.captures.map((c) => ({ captureId: c.id, expectedRevision: 0 })), reviewer: 'r', comment: '' });
+  broken = true;
+  changed = (await live.run('shop')).id;
+  unstable = (await live.run('clock')).id;
+  failed = (await live.run('broken')).id;
+  await live.app.listen({ host: '127.0.0.1', port: 0 });
+  base = `http://127.0.0.1:${(live.app.server.address() as { port: number }).port}`;
+  browser = await puppeteer.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined, args: process.env.CHROMIUM_NO_SANDBOX === 'true' ? ['--no-sandbox'] : [] });
+  page = await open(1440);
+});
+afterAll(async () => { await browser?.close(); await live?.stop(); });
+
+async function open(width: number): Promise<Page> {
+  const p = await (await browser.createBrowserContext()).newPage();
+  await p.setViewport({ width, height: width < 1000 ? 844 : 900, isMobile: width < 1000, hasTouch: width < 1000 });
+  p.on('pageerror', (err) => problems.push(`${width} px: ${String(err)}`));
+  return p;
+}
+const go = async (route: string, on = page) => {
+  await on.goto(`${base}/#/${route}`, { waitUntil: 'domcontentloaded' });
+  await on.reload({ waitUntil: 'networkidle0' });
+};
+const shows = (text: string, on = page) => on.waitForFunction((x) => document.body.innerText.includes(x), { timeout: 15_000 }, text);
+const press = (label: string, on = page) => on.locator(`::-p-xpath(//button[contains(normalize-space(), "${label}")])`).click();
+/** Accessibility problems, and sideways scrolling, of what is on the screen. */
+async function scan(where: string, on = page): Promise<void> {
+  await on.evaluate(axe);
+  const found = await on.evaluate(async () => (await (window as any).axe.run(document, { runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] }))
+    .violations.flatMap((v: any) => v.nodes.map((n: any) => `${v.id} | ${n.target.join(' ')} | ${n.html.slice(0, 160)} | ${n.any[0]?.message ?? ''}`)));
+  problems.push(...found.map((f: string) => `${where}: ${f}`));
+  const over = await on.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  if (over > 0) problems.push(`${where}: scrolls sideways by ${over} px`);
+}
+const picture = async (name: string, on = page) => { if (process.env.VR_SHOTS) await on.screenshot({ path: path.join(process.env.VR_SHOTS, `${name}.png`) as `${string}.png` }); };
+
+describe('explanations in the browser', () => {
+  it('says what changed, follows a click on a changed region, and points at a change from the list', async () => {
+    await go(`review?runId=${changed}`);
+    await shows('button#pay removed: “Pay now”');
+    // The top of the list, although the other page was captured later.
+    await shows('1 / 2');
+    await picture('review');
+    await scan('review');
+    // Off until something is chosen, so that nothing covers the images.
+    expect(await page.$$('[data-shown-area]')).toHaveLength(0);
+    // The browser does the hit testing: a region must be reachable under the layers that lie on the image.
+    const region = await page.waitForSelector('[data-region="0"]');
+    const box = (await region!.boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + Math.min(box.height / 2, 20));
+    await page.waitForFunction(() => /Region 1 of \d+: /.test(document.body.innerText));
+    // Marked at the same place on both images.
+    expect(await page.$$('[data-shown-area]')).toHaveLength(2);
+    await page.keyboard.press('n');
+    await page.waitForFunction(() => /Region 2 of \d+: /.test(document.body.innerText));
+
+    await page.keyboard.press('i');
+    await shows('What changed on the page');
+    await shows('a control or heading was removed (button#pay)');
+    await press('p.note text changed from “Ships today” to “Ships never”');
+    await page.waitForFunction(() => !/Region \d+ of/.test(document.body.innerText));
+    const note = await page.$eval('[data-shown-area]', (el) => { const r = el.getBoundingClientRect(); return { h: r.height, w: r.width }; });
+    expect(note.w).toBeGreaterThan(note.h);
+    await picture('details');
+    await scan('review details');
+    await page.keyboard.press('i');
+  });
+
+  it('gathers the same component from several pages into one decision, and filters by severity', async () => {
+    await go(`review?runId=${changed}`);
+    await page.locator('button[aria-label="Filter and sort"]').click();
+    const selects = await page.$$('select');
+    for (const s of selects) if (await s.evaluate((el) => [...el.options].some((o) => o.value === 'component'))) await s.select('component');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('input[aria-label="Select all of header.site that can be promoted"]');
+    await picture('by-component');
+    await page.click('input[aria-label="Select all of header.site that can be promoted"]');
+    await shows('applies to 2 selected');
+    await scan('review by component');
+    await page.locator('button[aria-label="Filter and sort"]').click();
+    for (const s of await page.$$('select')) if (await s.evaluate((el) => [...el.options].some((o) => o.value === 'high'))) await s.select('high');
+    await page.keyboard.press('Escape');
+    await shows('Only High severity');
+    expect(await page.$$('[data-capture]')).toHaveLength(2);
+    await page.evaluate(() => localStorage.clear());
+  });
+
+  it('names what keeps an unstable page changing, with a selector to mask it', async () => {
+    await go(`review?runId=${unstable}`);
+    await shows('Most likely span.clock');
+    await page.keyboard.press('i');
+    await shows('What keeps changing');
+    expect(await page.evaluate(() => document.body.innerText)).not.toContain('Promote this capture');
+    expect(await page.$$eval('button', (b) => b.filter((x) => x.textContent === 'Copy selector').length)).toBe(1);
+    await shows('Copy selector');
+    await picture('unstable');
+    await scan('unstable');
+    await page.keyboard.press('i');
+  });
+
+  it('shows the failed step, the page at that moment and the timeline of a failed scenario', async () => {
+    await go(`runs?id=${failed}`);
+    await shows('In step 2: customJs');
+    await shows('The page when it failed');
+    await page.waitForFunction(() => [...document.querySelectorAll('table img')].some((i) => (i as HTMLImageElement).naturalWidth > 1));
+    await page.locator('::-p-xpath(//summary[normalize-space()="Timeline"])').click();
+    await page.waitForFunction(() => /step\s+1: navigate/.test((document.querySelector('ol[aria-label="Timeline"]') as HTMLElement | null)?.innerText ?? ''));
+    await picture('failed');
+    await scan('failed run');
+  });
+
+  it('shows the insights of a project', async () => {
+    await go(`projects?id=${live.projectId}&tab=insights`);
+    await shows('Unreliable checkpoints');
+    await shows('header.site');
+    await shows('span.clock');
+    await picture('insights');
+    await scan('insights');
+  });
+
+  it('works on a phone and a tablet, in the dark theme too', async () => {
+    for (const width of [390, 820]) {
+      const p = await open(width);
+      await p.goto(base, { waitUntil: 'domcontentloaded' });
+      await p.evaluate(() => localStorage.setItem('vr.theme', 'dark'));
+      const capture = (await live.db.query(`SELECT id FROM captures WHERE run_id = $1 AND severity = 'high' ORDER BY created_at LIMIT 1`, [changed])).rows[0].id;
+      await go(`review?runId=${changed}&capture=${capture}`, p);
+      await shows('button#pay removed: “Pay now”', p);
+      await scan(`${width} px review`, p);
+      await press('more change', p);
+      await shows('What changed on the page', p);
+      await scan(`${width} px details`, p);
+      await picture(`details-${width}`, p);
+      for (const route of [`runs?id=${failed}`, `projects?id=${live.projectId}&tab=insights`]) {
+        await go(route, p);
+        await shows(route.startsWith('runs') ? 'The page when it failed' : 'Unreliable checkpoints', p);
+        await scan(`${width} px ${route}`, p);
+        await picture(`${route.slice(0, 4)}-${width}`, p);
+      }
+      await p.browserContext().close();
+    }
+  });
+
+  it('had no accessibility problems, sideways scrolling or page errors along the way', () => {
+    expect(problems.join('\n')).toBe('');
+  });
+});

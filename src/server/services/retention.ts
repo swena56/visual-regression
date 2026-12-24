@@ -27,7 +27,8 @@ export async function planRetention(db: Db): Promise<RetentionPlan> {
   const artifacts = await db.query<{ sha256: string; size_bytes: string }>(
     `SELECT a.sha256, a.size_bytes FROM artifacts a
      WHERE a.created_at < now() - interval '1 day'
-       AND NOT EXISTS (SELECT 1 FROM captures c WHERE c.current_sha256 = a.sha256 OR c.reference_sha256 = a.sha256 OR c.diff_sha256 = a.sha256)
+       AND NOT EXISTS (SELECT 1 FROM captures c WHERE a.sha256 IN (c.current_sha256, c.reference_sha256, c.diff_sha256, c.snapshot_sha256))
+       AND NOT EXISTS (SELECT 1 FROM run_items i WHERE i.failure_sha256 = a.sha256)
        AND NOT EXISTS (SELECT 1 FROM reference_revisions rr WHERE rr.sha256 = a.sha256 OR rr.previous_sha256 = a.sha256)
        AND NOT EXISTS (SELECT 1 FROM reference_heads h WHERE h.current_sha256 = a.sha256)`,
   );
@@ -38,8 +39,11 @@ export async function planRetention(db: Db): Promise<RetentionPlan> {
      WHERE a.created_at < now() - interval '1 day'
        AND a.sha256 IN (SELECT c.current_sha256 FROM captures c WHERE c.run_id = ANY($1)
                         UNION SELECT c.reference_sha256 FROM captures c WHERE c.run_id = ANY($1)
-                        UNION SELECT c.diff_sha256 FROM captures c WHERE c.run_id = ANY($1))
-       AND NOT EXISTS (SELECT 1 FROM captures c WHERE (c.current_sha256 = a.sha256 OR c.reference_sha256 = a.sha256 OR c.diff_sha256 = a.sha256) AND c.run_id <> ALL($1))
+                        UNION SELECT c.diff_sha256 FROM captures c WHERE c.run_id = ANY($1)
+                        UNION SELECT c.snapshot_sha256 FROM captures c WHERE c.run_id = ANY($1)
+                        UNION SELECT i.failure_sha256 FROM run_items i WHERE i.run_id = ANY($1))
+       AND NOT EXISTS (SELECT 1 FROM run_items i WHERE i.failure_sha256 = a.sha256 AND i.run_id <> ALL($1))
+       AND NOT EXISTS (SELECT 1 FROM captures c WHERE a.sha256 IN (c.current_sha256, c.reference_sha256, c.diff_sha256, c.snapshot_sha256) AND c.run_id <> ALL($1))
        AND NOT EXISTS (SELECT 1 FROM reference_revisions rr WHERE rr.sha256 = a.sha256 OR rr.previous_sha256 = a.sha256)
        AND NOT EXISTS (SELECT 1 FROM reference_heads h WHERE h.current_sha256 = a.sha256)`,
     [deletedRunIds])).rows;
@@ -63,7 +67,8 @@ export async function applyRetention(db: Db, store: ArtifactStore, actor: string
     if (plan.artifacts.length) {
       await tx.query(
         `DELETE FROM artifacts a WHERE a.sha256 = ANY($1)
-           AND NOT EXISTS (SELECT 1 FROM captures c WHERE c.current_sha256 = a.sha256 OR c.reference_sha256 = a.sha256 OR c.diff_sha256 = a.sha256)
+           AND NOT EXISTS (SELECT 1 FROM captures c WHERE a.sha256 IN (c.current_sha256, c.reference_sha256, c.diff_sha256, c.snapshot_sha256))
+       AND NOT EXISTS (SELECT 1 FROM run_items i WHERE i.failure_sha256 = a.sha256)
            AND NOT EXISTS (SELECT 1 FROM reference_revisions rr WHERE rr.sha256 = a.sha256 OR rr.previous_sha256 = a.sha256)
            AND NOT EXISTS (SELECT 1 FROM reference_heads h WHERE h.current_sha256 = a.sha256)`,
         [plan.artifacts.map((a) => a.sha256)],

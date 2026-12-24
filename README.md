@@ -18,7 +18,7 @@ Remaining work is in [docs/ROADMAP.md](docs/ROADMAP.md). Limits and the reasons 
 - Content-addressed artifact store (SHA-256), atomic writes (temp file, fsync, verify, rename), deduplication, and read-time integrity checks.
 - Run queue on PostgreSQL (`FOR UPDATE SKIP LOCKED`), priorities, configurable concurrency, one browser process and browser context per run item, heartbeats, orphan recovery, cancellation that SIGKILLs the browser process, script timeouts, and retries only when an attempt produced no captures.
 - Failure classes kept distinct: `passed`, `visual_change`, `missing_reference`, `unstable`, `script_failure`, `infra_failure`, and run-level `cancelled`.
-- Diagnostics per run item: console errors, page errors, failed requests, browser version, and step timings.
+- Diagnostics per run item: a timeline of steps, navigation, failed requests, console and page errors, plus a screenshot, the step and the line when a script fails.
 - Review workspace: filterable capture list, side-by-side, three-panel (reference, current, diff), overlay with opacity, draggable slider, blink, fit and 100% zoom, synchronized scrolling, changed-region navigation, and keyboard shortcuts.
 - Transactional reference promotion: selective, bulk, and filter-based selection; eligibility preview; stale-review detection; all-or-nothing writes; per-head row locks; a confirmation summary showing current and proposed revisions.
 - Immutable reference revision history (a database trigger rejects `UPDATE` and `DELETE`), rollback that appends a new revision, and an audit log of sensitive operations.
@@ -45,7 +45,7 @@ Remaining work is in [docs/ROADMAP.md](docs/ROADMAP.md). Limits and the reasons 
 - Redis and BullMQ. The queue lives in PostgreSQL, which removes an infrastructure dependency. Revisit it when workers run on separate machines.
 - Server-Sent Events. The UI polls every 1.5 to 2 seconds.
 - Full sandboxing for scripts. Each scenario runs in its own process without the server's secrets, with a memory limit and a hard time limit, but it can still reach the filesystem and network.
-- Local user accounts with passwords (people sign in with SSO or a token), notifications by email, dashboard trends, S3-compatible storage, a second browser engine, and live screenshot preview while authoring. See [docs/ROADMAP.md](docs/ROADMAP.md).
+- Local user accounts with passwords (people sign in with SSO or a token), notifications by email, S3-compatible storage, a second browser engine, and live screenshot preview while authoring. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Quick start (Docker)
 
@@ -221,6 +221,20 @@ Open **Projects**, pick a project, then **Open** on a scenario. The studio fills
 The screenshots take most of the window. The line above them names the checkpoint and says what changed; warnings that affect your decision (unstable, compared with an older reference, other browser version, no reference yet) are always shown there. Everything else about the capture is in the details panel (`i`). The buttons under the image decide on the open capture, or on all selected ones. `?` lists the keyboard shortcuts.
 
 On a phone, tap a capture in the list to open it, pinch to zoom, and use Back to return to the list. One image is shown at a time: the highlights, a slider, the reference or the current one.
+
+### What changed, and how much it matters
+
+A run also records the page behind each screenshot: its visible elements, their text, position and main styles. From that, a change shows what happened, for example *button#pay removed: "Pay now"*. The details panel (`i`) lists every element that changed; choose one to see it on both images, or click a changed region in the image to see its cause.
+
+Changes are rated **high** (a control or heading was removed, the page became wider, or a quarter of the image changed), **low** (under 0.1% of the pixels, and no element changed) or **medium** (everything else). The panel names the rule that applied. Sort by severity to see the worst first, or by component to decide about one header across many pages at once.
+
+The rating helps you review. It never decides whether a capture passes: that depends on the pixels alone. A change has no rating when the page behind its reference is not known, which is the case for references made before this was added. They get one with the next run that matches them exactly.
+
+For an unstable page, the panel names the element that keeps changing and the selector that would mask it.
+
+## Insights
+
+**Projects → Insights** shows, for the last 14 to 365 days: checkpoints that are unreliable, components that change most, how long decisions take, how long scenarios run, and how much is covered. Everything is counted from stored runs, so runs deleted by retention are missing. *Came and went* means a checkpoint changed once and passed again right after, against the same reference and with the same script.
 
 ## UI clean-up prompts
 
@@ -526,6 +540,8 @@ npm run typecheck
 - `tests/cron.test.ts`: cron parsing, time zones, and daylight-saving transitions.
 - `tests/phase3.test.ts`: access control and token expiry, interval and cron schedules, retention, backup and restore (including from an older schema), export and import, the CI runner, HTTPS and certificate reload, the UI-prompt cache and daily cap, and the image-size backfill.
 - `tests/oidc.test.ts`: single sign-on against a mock OpenID Connect provider: PKCE, state, nonce, signature, audience and expiry checks, role mapping, open-redirect protection, sign-out and session expiry.
+- `tests/explain.test.ts`, `tests/explainUi.test.ts`, `tests/pageDiff.test.ts`, `tests/redact.test.ts`: what changed on a page and its severity, unstable elements, failure screenshots and timelines, removal of secrets, and how all of it looks in the browser.
+- `tests/insights.test.ts`: what counts as flaky, time to a decision, components and coverage.
 - `tests/isolation.test.ts`: scripts that crash, loop or exit, secrets kept from scripts, several workers on one queue, shutdown, and a database outage during a run.
 - `tests/keycloak.test.ts`: sign-in, roles and refusal with a real Keycloak in a browser. Skipped unless `KEYCLOAK_ISSUER` is set; the file says how to start one.
 - `tests/branches.test.ts`: baselines per branch, merge bases, carrying approvals over, and the CI runner in a Git repository.

@@ -1,3 +1,4 @@
+import type { Severity } from '../../shared/explanation.js';
 import type { Db } from '../db/index.js';
 
 /**
@@ -19,6 +20,14 @@ export interface RunVerdict {
   failedItems: { scenario: string; viewport: string; status: string; error: string | null }[];
   /** Approved references this run should have captured and did not. */
   missingReferences: MissingReference[];
+  /** Changes nobody has decided on, the most severe first. At most 50; `captureCounts` has the total. */
+  changes: ChangedCapture[];
+}
+
+export interface ChangedCapture {
+  captureId: string; scenario: string; key: string; viewport: string; mismatchPct: number | null;
+  /** Null when the page behind the reference is not known, so the change cannot be explained. */
+  severity: Severity | null; component: string | null; summary: string | null;
 }
 
 export interface MissingReference { headId: string; scenario: string; key: string; viewport: string }
@@ -67,6 +76,13 @@ export async function runVerdict(db: Db, runId: string): Promise<RunVerdict | nu
        FROM run_items i JOIN scenarios s ON s.id = i.scenario_id
       WHERE i.run_id = $1 ORDER BY s.name, i.viewport`, [runId])).rows;
 
+  const changes = (await db.query<ChangedCapture>(
+    `SELECT c.id AS "captureId", s.name AS scenario, d.key, c.viewport, c.mismatch_pct AS "mismatchPct", c.severity, c.component,
+            (c.explanation->'changes'->0->>'element') || ': ' || (c.explanation->'changes'->0->>'detail') AS summary
+       FROM captures c JOIN capture_definitions d ON d.id = c.capture_definition_id JOIN scenarios s ON s.id = d.scenario_id
+      WHERE c.run_id = $1 AND c.status = 'visual_change' AND c.review_status = 'pending'
+      ORDER BY array_position(ARRAY['high', 'medium', 'low'], c.severity) NULLS LAST, c.mismatch_pct DESC, s.name, d.key, c.viewport LIMIT 50`, [runId])).rows;
+
   const itemCounts: Record<string, number> = {};
   for (const i of items) itemCounts[i.status] = (itemCounts[i.status] ?? 0) + 1;
   const base = {
@@ -74,6 +90,7 @@ export async function runVerdict(db: Db, runId: string): Promise<RunVerdict | nu
     mismatchPixels: captures.reduce((sum, c) => sum + Number(c.px), 0),
     itemCounts,
     failedItems: items.filter((i) => i.status === 'script_failure' || i.status === 'infra_failure'),
+    changes,
   };
   if (run.status === 'queued' || run.status === 'running') {
     return { verdict: 'pending', reasons: ['the run has not finished'], ...base, missingReferences: [] };

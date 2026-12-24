@@ -140,6 +140,9 @@ try {
   const total = Object.values(result.captureCounts).reduce((a, b) => a + b, 0);
   console.log(`run ${started.id} ${run.status}: ${total} capture(s)`);
   for (const [status, n] of Object.entries(result.captureCounts)) console.log(`  ${status.padEnd(18)} ${n}`);
+  for (const c of result.changes ?? []) {
+    console.log(`  ${(c.severity ?? 'changed').padEnd(18)} ${c.scenario} / ${c.key} [${c.viewport}] ${c.summary ?? `${Number(c.mismatchPct ?? 0).toFixed(2)}% of the image`}`);
+  }
   for (const i of result.failedItems) console.log(`  ${i.status}: ${i.scenario} [${i.viewport}] ${i.error ?? ''}`);
   for (const m of result.missingReferences ?? []) console.log(`  not captured: ${m.scenario} / ${m.key} [${m.viewport}]`);
   if (result.missingReferences?.length) console.log('  If these pages were removed on purpose, retire them on the run page (details link below).');

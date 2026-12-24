@@ -9,13 +9,14 @@ import { plural } from '../lib/format';
 import { useTitle, type Navigate } from '../lib/prefs';
 import { Button, Cell, Check, EmptyState, Loading, Menu, Notice, PageHeader, Popover, Row, Select, Table, TabPanel, Tabs } from '../ui';
 import { NewScenarioDialog } from './NewScenarioDialog';
+import { ProjectInsights } from './ProjectInsights';
 import { ProjectSettings } from './ProjectSettings';
 import type { ProjectDetail } from './types';
 
 // The studio is large; load it only when a scenario is opened.
 const ScenarioStudio = lazy(() => import('../studio/ScenarioStudio').then((m) => ({ default: m.ScenarioStudio })));
 
-const TABS = [{ id: 'scenarios', label: 'Scenarios' }, { id: 'access', label: 'Sign-in & secrets' }, { id: 'settings', label: 'Settings' }] as const;
+const TABS = [{ id: 'scenarios', label: 'Scenarios' }, { id: 'insights', label: 'Insights' }, { id: 'access', label: 'Sign-in & secrets' }, { id: 'settings', label: 'Settings' }] as const;
 type Tab = (typeof TABS)[number]['id'];
 
 /** One project: its scenarios and how to run them, what they need to sign in, and its settings. */
@@ -197,6 +198,10 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
             </ul>
           </details>
         )}
+      </TabPanel>
+
+      <TabPanel id="project" tab="insights" active={tab === 'insights'} className="pt-2">
+        {tab === 'insights' && <ProjectInsights projectId={projectId} navigate={navigate} />}
       </TabPanel>
 
       <TabPanel id="project" tab="access" active={tab === 'access'} className="max-w-4xl space-y-10 pt-2">
