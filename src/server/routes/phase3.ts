@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { runOutcomes } from '../services/verdict.js';
 import type { Config } from '../config.js';
 import type { Db } from '../db/index.js';
 import { withTx } from '../db/index.js';
@@ -27,8 +28,15 @@ export function registerPhase3Routes(app: FastifyInstance, deps: { db: Db; store
       `SELECT p.id, p.name,
          (SELECT coalesce(array_agg(k ORDER BY k), '{}') FROM jsonb_object_keys(p.settings->'environments') k) AS environments,
          (SELECT count(*)::int FROM scenarios s WHERE s.project_id = p.id AND s.archived_at IS NULL) AS scenario_count,
-         (SELECT count(*)::int FROM (
-            SELECT DISTINCT ON (r.baseline_branch, c.capture_definition_id, c.viewport, c.browser_key) c.review_status, c.status
+         waiting.pending_review, waiting.review_run_id,
+         (SELECT row_to_json(x) FROM (
+            SELECT r.id, r.environment, r.status, r.requested_by, r.created_at, r.finished_at,
+                   (SELECT count(*)::int FROM run_items i WHERE i.run_id = r.id) AS items
+            FROM runs r WHERE r.project_id = p.id ORDER BY r.created_at DESC LIMIT 1) x) AS last_run
+       FROM projects p,
+            -- What waits for review, and the newest run it is in: the last run may cover other pages.
+            LATERAL (SELECT count(*)::int AS pending_review, (array_agg(latest.run_id ORDER BY latest.created_at DESC))[1] AS review_run_id FROM (
+            SELECT DISTINCT ON (r.baseline_branch, c.capture_definition_id, c.viewport, c.browser_key) c.review_status, c.status, c.run_id, r.created_at
               FROM captures c JOIN runs r ON r.id = c.run_id
               JOIN capture_definitions d ON d.id = c.capture_definition_id JOIN scenarios s ON s.id = d.scenario_id
              WHERE r.project_id = p.id AND s.archived_at IS NULL
@@ -36,27 +44,21 @@ export function registerPhase3Routes(app: FastifyInstance, deps: { db: Db; store
                AND (r.baseline_branch = '' OR r.created_at > now() - interval '14 days')
              ORDER BY r.baseline_branch, c.capture_definition_id, c.viewport, c.browser_key, c.created_at DESC, c.id DESC) latest
            WHERE latest.review_status = 'pending'
-             AND latest.status IN ('visual_change', 'missing_reference', 'unstable')) AS pending_review,
-         (SELECT row_to_json(x) FROM (
-            SELECT r.id, r.environment, r.status, r.requested_by, r.created_at, r.finished_at,
-                   (SELECT count(*)::int FROM run_items i WHERE i.run_id = r.id) AS items,
-                   (SELECT count(*)::int FROM captures c WHERE c.run_id = r.id
-                      AND c.status IN ('visual_change', 'unstable', 'script_failure', 'infra_failure')) AS problems
-            FROM runs r WHERE r.project_id = p.id ORDER BY r.created_at DESC LIMIT 1) x) AS last_run
-       FROM projects p WHERE p.archived_at IS NULL ORDER BY p.name`);
+             AND latest.status IN ('visual_change', 'missing_reference', 'unstable')) waiting
+      WHERE p.archived_at IS NULL ORDER BY p.name`);
     const schedules = await db.query(
       `SELECT id, project_id, environment, interval_minutes, cron, timezone, enabled, next_run_at, last_run_id, last_attempt_at, last_error
        FROM schedules ORDER BY created_at`);
     const recent = await db.query(
-      `SELECT r.id, p.name AS project_name, r.environment, r.status, r.requested_by, r.created_at, r.finished_at,
-              (SELECT count(*)::int FROM captures c WHERE c.run_id = r.id
-                 AND c.status IN ('visual_change', 'unstable', 'script_failure', 'infra_failure')) AS problems
+      `SELECT r.id, p.name AS project_name, r.environment, r.status, r.requested_by, r.created_at, r.finished_at
        FROM runs r JOIN projects p ON p.id = r.project_id ORDER BY r.created_at DESC LIMIT 10`);
     const byProject = new Map<string, unknown[]>();
     for (const s of schedules.rows) byProject.set(s.project_id, [...(byProject.get(s.project_id) ?? []), s]);
+    const outcomes = await runOutcomes(db, [...recent.rows, ...projects.rows.flatMap((p) => p.last_run ?? [])].map((r) => r.id));
+    const withOutcome = <T extends { id: string }>(r: T) => ({ ...r, ...outcomes.get(r.id) });
     return {
-      projects: projects.rows.map((p) => ({ ...p, schedules: byProject.get(p.id) ?? [] })),
-      recentRuns: recent.rows,
+      projects: projects.rows.map((p) => ({ ...p, last_run: p.last_run && withOutcome(p.last_run), schedules: byProject.get(p.id) ?? [] })),
+      recentRuns: recent.rows.map(withOutcome),
     };
   });
 

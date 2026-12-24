@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as RMouseEvent, type PointerEvent as RPointerEvent, type ReactNode } from 'react';
 import { ResizeHandle } from '../components/ResizeHandle';
 import { artifactUrl } from '../lib/api';
+import { useIsPhone } from '../lib/prefs';
 import { canvasOf, clampScale, type CaptureRow, type MaskView, type Mode } from './model';
 
 /** One screenshot on the shared canvas. With a gap, its lower part moves down so it lines up with the other image. */
@@ -31,7 +32,10 @@ interface StageProps {
 export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opacity, split, onSplit, paneSplit, onPaneSplit, maskView }: StageProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollers = useRef<(HTMLDivElement | null)[]>([]);
-  const center = useRef({ x: 0.5, y: 0.5 });
+  const phone = useIsPhone();
+  const center = useRef({ x: 0.5, y: 0 });
+  /** Until the reviewer moves the view, a capture shows its top, or its first change when that is further down. */
+  const untouched = useRef(true);
   const anchor = useRef<{ ix: number; iy: number; cx: number; cy: number } | null>(null);
   const regionIdx = useRef(-1);
   const [regionShown, setRegionShown] = useState(-1);
@@ -52,7 +56,8 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opac
 
   // Reset the view when the capture changes (before the restore effect below runs).
   useLayoutEffect(() => {
-    center.current = { x: 0.5, y: 0.5 };
+    center.current = { x: 0.5, y: 0 };
+    untouched.current = true;
     regionIdx.current = -1;
     setRegionShown(-1);
   }, [c.id]);
@@ -69,17 +74,33 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opac
     const els = scrollers.current.filter((el): el is HTMLDivElement => !!el);
     const a = anchor.current;
     anchor.current = null;
+    const first = c.regions[0];
     for (const el of els) {
       if (a) {
         el.scrollLeft = a.ix * scale - a.cx;
         el.scrollTop = a.iy * scale - a.cy;
+      } else if (untouched.current) {
+        const below = first && (first.y + Math.min(first.height, 100)) * scale > el.clientHeight;
+        el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2;
+        el.scrollTop = below ? first.y * scale - 80 : 0;
       } else {
         el.scrollLeft = center.current.x * el.scrollWidth - el.clientWidth / 2;
         el.scrollTop = center.current.y * el.scrollHeight - el.clientHeight / 2;
       }
     }
     if (els[0]) updateView(els[0]);
+    // The regions belong to the capture, so its id covers them.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scale, mode, c.id]);
+
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const touch = () => { untouched.current = false; };
+    const events = ['pointerdown', 'wheel', 'touchstart', 'keydown'] as const;
+    for (const e of events) root.addEventListener(e, touch, { capture: true, passive: true });
+    return () => { for (const e of events) root.removeEventListener(e, touch, { capture: true }); };
+  }, []);
 
   // Mouse wheel zooms at the pointer. Attached natively so preventDefault works.
   useEffect(() => {
@@ -132,6 +153,7 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opac
   // Changed-region navigation: n / Shift+n (and the toolbar buttons) scroll the region into view.
   useEffect(() => {
     if (!regionCmd || !c.regions.length) return;
+    untouched.current = false;
     const n = c.regions.length;
     const base = regionIdx.current < 0 ? (regionCmd.dir > 0 ? -1 : n) : regionIdx.current;
     const next = (base + regionCmd.dir + n) % n;
@@ -201,10 +223,13 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opac
       style={{ left: m.x * scale, top: (m.y + (curGap && m.y >= curGap.y ? curGap.height : 0)) * scale, width: m.width * scale, height: m.height * scale }} />
   )));
 
+  // An image larger than its pane is scrolled with the arrow keys, so the pane has to take the focus.
+  const focusable = (label: string) => ({ tabIndex: 0, role: 'region', 'aria-label': `${label} image` });
+
   const pane = (idx: number, label: string, src: string | null, w: number, h: number, gap: typeof curGap = null, extra?: ReactNode) => (
     <div key={label} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="truncate pb-1 text-sm text-muted">{label}</div>
-      <div data-scroller ref={(el) => { scrollers.current[idx] = el; }} onScroll={(e) => onScrollEl(e.currentTarget)}
+      <div data-scroller {...focusable(label)} ref={(el) => { scrollers.current[idx] = el; }} onScroll={(e) => onScrollEl(e.currentTarget)}
         onPointerDown={onPanStart} onDoubleClick={onDoubleClick}
         className="checker relative min-h-0 flex-1 cursor-grab touch-pan-x touch-pan-y overflow-auto rounded-md bg-surface">
         {src ? (
@@ -245,7 +270,7 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opac
     body = (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="truncate pb-1 text-sm text-muted">Reference under current, at {opacity}% opacity</div>
-        <div data-scroller ref={(el) => { scrollers.current[0] = el; }} onScroll={(e) => onScrollEl(e.currentTarget)} onPointerDown={onPanStart} onDoubleClick={onDoubleClick}
+        <div data-scroller {...focusable('Reference under current')} ref={(el) => { scrollers.current[0] = el; }} onScroll={(e) => onScrollEl(e.currentTarget)} onPointerDown={onPanStart} onDoubleClick={onDoubleClick}
           className="checker relative min-h-0 flex-1 cursor-grab touch-pan-x touch-pan-y overflow-auto rounded-md bg-surface">
           <div className="relative" style={sized(allW, allH)}>
             {refUrl && <Shot src={refUrl} alt="reference" w={refW} h={refH} scale={scale} gap={refGap} />}
@@ -258,7 +283,7 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opac
     body = (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="truncate pb-1 text-sm text-muted">Drag the divider · reference left, current right · {Math.round(split)}%</div>
-        <div data-scroller ref={(el) => { scrollers.current[0] = el; }} onScroll={(e) => onScrollEl(e.currentTarget)}
+        <div data-scroller {...focusable('Reference left, current right')} ref={(el) => { scrollers.current[0] = el; }} onScroll={(e) => onScrollEl(e.currentTarget)}
           className="checker relative min-h-0 flex-1 overflow-auto rounded-md bg-surface">
           <div className="relative touch-pan-y select-none" style={sized(allW, allH)}
             onPointerDown={(e) => {
@@ -288,12 +313,14 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opac
     body = pane(0, 'Current', curUrl, curW, curH, curGap);
   }
 
-  const showMinimap = minimap.w < 0.999 || minimap.h < 0.999;
+  // On a phone it would cover the screenshot, and a finger scrolls anyway.
+  const showMinimap = !phone && (minimap.w < 0.999 || minimap.h < 0.999);
+  const mapScale = Math.min(160 / allW, 240 / allH);
   return (
     <div ref={rootRef} className="relative flex min-h-0 min-w-0 flex-1 gap-2">
       {body}
       {showMinimap && (
-        <div className="absolute bottom-3 right-3 z-10 cursor-pointer overflow-hidden rounded border border-line-strong bg-raised shadow" style={{ width: 160, height: (160 * allH) / allW }}
+        <div className="absolute bottom-3 right-3 z-10 cursor-pointer overflow-hidden rounded border border-line-strong bg-raised shadow" style={{ width: allW * mapScale, height: allH * mapScale }}
           title="Minimap: click to move the view"
           onPointerDown={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
@@ -304,7 +331,7 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opac
               s.scrollTop = fy * s.scrollHeight - s.clientHeight / 2;
             }
           }}>
-          {(curUrl ?? refUrl) && <Shot src={(curUrl ?? refUrl)!} alt="" w={curW} h={curH} scale={160 / allW} gap={curUrl ? curGap : null} />}
+          {(curUrl ?? refUrl) && <Shot src={(curUrl ?? refUrl)!} alt="" w={curW} h={curH} scale={mapScale} gap={curUrl ? curGap : null} />}
           <div className="pointer-events-none absolute border-2 border-blue-500 bg-blue-500/15"
             style={{ left: `${minimap.l * 100}%`, top: `${minimap.t * 100}%`, width: `${minimap.w * 100}%`, height: `${minimap.h * 100}%` }} />
         </div>

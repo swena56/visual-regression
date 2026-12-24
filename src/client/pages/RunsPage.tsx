@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { confirmDialog } from '../components/Dialogs';
 import { api } from '../lib/api';
-import { plural } from '../lib/format';
+import { outcomeText, plural, type RunOutcome } from '../lib/format';
 import { useIsPhone, useIsWide } from '../lib/prefs';
 import { Button, Cell, cx, EmptyState, Loading, Notice, PageHeader, Row, StatusBadge, Table } from '../ui';
 
 const FINISHED = new Set(['done', 'script_failure', 'infra_failure', 'cancelled']);
 
-interface RunRow {
+interface RunRow extends RunOutcome {
   id: string; project_name: string; environment: string; status: string; cancel_requested: boolean;
   created_at: string; started_at: string | null; finished_at: string | null; item_total: number; item_finished: number;
   branch: string | null; commit_sha: string | null; baseline_branch: string;
@@ -19,9 +19,6 @@ interface RunItem {
 interface MissingReference { headId: string; scenario: string; key: string; viewport: string }
 interface RunDetail extends RunRow { items: RunItem[]; captureCounts: Record<string, number>; base_url: string; requested_by: string;
   repository: string | null; build_url: string | null; status_reported: string | null; status_error: string | null; base_commits: string[] | null }
-
-/** A run that was asked to stop counts as cancelled from then on. */
-const shownStatus = (r: RunRow) => (r.cancel_requested && r.status !== 'cancelled' ? 'cancelled' : r.status);
 
 /** The runs next to the open one. On a phone, one or the other. */
 export function RunsPage({ navigate, runId }: { navigate: (to: string) => void; runId: string | null }) {
@@ -51,8 +48,9 @@ export function RunsPage({ navigate, runId }: { navigate: (to: string) => void; 
           {runs?.map((r) => (
             <li key={r.id}>
               <button onClick={() => navigate(`/runs?id=${r.id}`)} aria-current={shownId === r.id || undefined} className={cx('w-full rounded-md px-2.5 py-2 text-left', shownId === r.id ? 'bg-selected' : 'hover:bg-hover')}>
-                <span className="flex items-center justify-between gap-2"><span className="truncate font-medium">{r.project_name}</span><StatusBadge status={shownStatus(r)} /></span>
-                <span className="block truncate text-sm text-muted">{r.environment} · {new Date(r.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} · {r.item_finished}/{r.item_total}</span>
+                <span className="flex items-center justify-between gap-2"><span className="truncate font-medium">{r.project_name}</span><StatusBadge status={r.outcome} /></span>
+                <span className="block truncate text-sm text-muted">{r.environment} · {new Date(r.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}{r.item_finished < r.item_total && ` · ${r.item_finished}/${r.item_total}`}</span>
+                {outcomeText(r) && <span className="block truncate text-sm text-muted">{outcomeText(r)}</span>}
                 {(r.branch || r.commit_sha) && <span className="block truncate text-sm text-muted">{[r.branch, r.commit_sha?.slice(0, 8)].filter(Boolean).join(' · ')}</span>}
               </button>
             </li>
@@ -144,7 +142,7 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
 
       <div className="space-y-2">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
-          <StatusBadge status={shownStatus(run)} className="text-base" />
+          <StatusBadge status={run.outcome} className="text-base" />
           <span className="text-muted">{finished} of {plural(total, 'item')} finished</span>
           {counts.map(([k, n]) => <span key={k} className="flex items-center gap-1.5"><b className="font-semibold">{n}</b><StatusBadge status={k} /></span>)}
           {counts.length === 0 && <span className="text-muted">{active ? 'No captures yet' : 'This run recorded no captures'}</span>}

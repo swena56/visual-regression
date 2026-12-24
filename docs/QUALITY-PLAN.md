@@ -34,7 +34,7 @@ Four things hold it back:
 | D10 | Any **viewer** can read project `env` values, directly or with `export?includeEnv=true`, though these may hold secrets | Fixed 2026-12-23 | 2 |
 | D11 | Scripts share the server process, so they can read `SECRET_KEY` and `DATABASE_URL`. An endless loop freezes the API, and the timeout cannot stop it | Fixed 2026-12-23, except filesystem and network access | 2 |
 | D12 | `npm audit --omit=dev`: 14 findings, 12 high (including sharp, zod, @fastify/static) | Fixed 2026-12-23: 0 findings | 2 |
-| D13 | Projects and scenarios have no delete or archive route, and the database refuses to delete a project with history | Archiving added 2026-12-23; deleting is still not offered | 4 |
+| D13 | Projects and scenarios have no delete or archive route, and the database refuses to delete a project with history | Archiving added 2026-12-23, deleting projects 2026-12-24 | 4 |
 | D14 | A recording did not include opening the page, so its checkpoints captured a **blank image** that passed forever once approved | Fixed 2026-12-22 | 1 |
 | D15 | A capture on an empty tab or a browser error page counted as a normal result | Fixed 2026-12-22 | 1 |
 | D16 | Setup mistakes showed only `validation_failed`, and addresses without `http://` were accepted | Fixed 2026-12-22 | 4 |
@@ -49,7 +49,7 @@ Small, and first, because the work exists only on one machine.
 - [x] Ignore `.env.*` except `.env.example`, in both `.gitignore` and `.dockerignore`.
 - [x] Line endings: `.gitattributes` already stores files as LF. Some working copies are still CRLF, which is harmless.
 - [x] Commit the outstanding work in reviewable pieces (branch `stage-0-safe-work`).
-- [ ] Push to a private remote. Needs the owner to choose one.
+- [ ] Push to the remote. `origin` exists, but the newest commits, the CI workflow among them, are only on this machine.
 - [x] CI on every push: typecheck, lint, build, tests, image start, `npm audit` (`.github/workflows/ci.yml`). It has not run on GitHub yet, and blocking merges is a repository setting.
 - [x] Add ESLint (`npm run lint`) with `no-floating-promises`, which targets the D6 class of bug. No warnings are allowed.
 - [ ] Decide on Prettier. It would rewrite about 86 files in one commit.
@@ -64,7 +64,7 @@ The tool's whole value is that green means unchanged.
 
 - [x] **Server-side verdict (D1, D2).** `GET /api/runs/:id/verdict` returns pass, fail, incomplete or pending with counts. The CI runner uses it and exits non-zero for anything cancelled, partial or empty.
 - [x] `scripts/repeatability.mjs` uses the server's verdict over the whole run.
-- [x] **Missing-checkpoint detection.** A run that does not capture an approved page of its scenarios is incomplete and names it. Pages removed on purpose can be retired. Still open: the dashboard does not show it, and a run filtered by tag does not notice a scenario that lost the tag.
+- [x] **Missing-checkpoint detection.** A run that does not capture an approved page of its scenarios is incomplete and names it. Pages removed on purpose can be retired. The dashboard and runs list show it. Still open: a run filtered by tag does not notice a scenario that lost the tag.
 - [x] **Real browser pinning (D4).** Base image by digest, Chromium and fonts by a dated Debian archive. The exact version is recorded and a difference shown in review; updating is described in the README. `BROWSER_KEY` stays a name you choose, so an update does not discard every reference.
 - [x] **Worker ownership (D3).** Recover only stale heartbeats, and require the matching `worker_id` when finishing an item.
 - [x] **Failure containment (D6).** Stray script errors end only that scenario; a database outage during a run is tested.
@@ -111,7 +111,7 @@ The largest product gap compared with commercial tools.
 - [ ] **Ignore regions drawn on the image**, saved to the checkpoint, plus per-checkpoint thresholds.
 - [ ] **Flake handling**: a per-checkpoint flake rate, and quarantine that stays visible.
 - [ ] Assignment and comment threads.
-- [ ] **Archive and delete** for projects and scenarios (D13): archiving is done. Left: deleting.
+- [ ] **Archive and delete** for projects and scenarios (D13): archiving both and deleting projects are done. Left: deleting a single scenario.
 - [x] **Readability** ("hard to read ui" in `todo.md`): shared components and colours (`src/client/ui/`), one type scale with nothing below 12 px, a bundled font, and loading, empty and error states on every page. The Review page gives most of the window to the screenshots.
 - [x] **Phone and tablet**: every page works from 390 px up, with 44 px touch targets. Editing code, recording, picking selectors and debugging need a larger screen. Left: pinch zoom and panning on a real phone; only an emulated one was tested.
 - [ ] **Accessibility** to WCAG 2.2 AA. Automated checks (axe) pass on every page at three widths in both themes and run in the tests. Keyboard-only use is tested: focus in dialogs, resizing, tables, and single-key shortcuts that can be turned off. Left: a pass by a person using a screen reader.

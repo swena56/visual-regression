@@ -24,20 +24,20 @@ export interface RunVerdict {
 export interface MissingReference { headId: string; scenario: string; key: string; viewport: string }
 
 /**
- * Approved references of the scenarios in a run that it did not capture, for example because a capture step or a
+ * Approved references of the scenarios in each run that it did not capture, for example because a capture step or a
  * screen size was removed. Left out: retired references, viewports the run was not asked for, other browsers,
  * references first approved after the run was created, and scenario runs that failed or never finished, which are
  * reported on their own. A run of a branch expects that branch's own references, and the default branch's for
  * everything the branch has neither approved nor retired itself.
  */
-async function missingReferences(db: Db, runId: string): Promise<MissingReference[]> {
-  return (await db.query<MissingReference>(
-    `SELECT h.id AS "headId", s.name AS scenario, d.key, h.viewport
+async function missingReferences(db: Db, runIds: string[]): Promise<(MissingReference & { runId: string })[]> {
+  return (await db.query<MissingReference & { runId: string }>(
+    `SELECT r.id AS "runId", h.id AS "headId", s.name AS scenario, d.key, h.viewport
        FROM runs r
        JOIN scenarios s ON s.id IN (SELECT scenario_id FROM run_items WHERE run_id = r.id)
        JOIN capture_definitions d ON d.scenario_id = s.id
        JOIN reference_heads h ON h.capture_definition_id = d.id AND h.branch IN ('', r.baseline_branch)
-      WHERE r.id = $1 AND h.current_revision > 0 AND h.retired_at IS NULL
+      WHERE r.id = ANY($1) AND h.current_revision > 0 AND h.retired_at IS NULL
         AND (h.branch = r.baseline_branch OR NOT EXISTS (
           SELECT 1 FROM reference_heads o WHERE o.capture_definition_id = d.id AND o.viewport = h.viewport AND o.browser_key = h.browser_key
              AND o.branch = r.baseline_branch AND (o.current_revision > 0 OR o.retired_at IS NOT NULL)))
@@ -48,7 +48,7 @@ async function missingReferences(db: Db, runId: string): Promise<MissingReferenc
                            AND c.viewport = h.viewport AND c.browser_key = h.browser_key)
         AND NOT EXISTS (SELECT 1 FROM run_items i WHERE i.run_id = r.id AND i.scenario_id = s.id
                            AND i.viewport = h.viewport AND i.status <> 'done')
-      ORDER BY s.name, d.key, h.viewport`, [runId])).rows;
+      ORDER BY s.name, d.key, h.viewport`, [runIds])).rows;
 }
 
 /**
@@ -78,7 +78,7 @@ export async function runVerdict(db: Db, runId: string): Promise<RunVerdict | nu
   if (run.status === 'queued' || run.status === 'running') {
     return { verdict: 'pending', reasons: ['the run has not finished'], ...base, missingReferences: [] };
   }
-  const missing = await missingReferences(db, runId);
+  const missing = (await missingReferences(db, [runId])).map(({ runId: _run, ...m }) => m);
 
   const problems = [
     ...captures.filter((c) => c.status !== 'passed').map((c) => `${c.n} capture(s): ${c.status}`),
@@ -93,4 +93,44 @@ export async function runVerdict(db: Db, runId: string): Promise<RunVerdict | nu
   if (missing.length > 0) gaps.push(`${missing.length} approved page(s) were not captured`);
 
   return { verdict: gaps.length ? 'incomplete' : problems.length ? 'fail' : 'pass', reasons: [...gaps, ...problems], ...base, missingReferences: missing };
+}
+
+/** How a run stands, for lists. `passed` also covers changes a reviewer has since promoted, as on commit statuses. */
+export type Outcome = 'queued' | 'running' | 'cancelled' | 'failed' | 'incomplete' | 'needs_review' | 'passed';
+export interface RunOutcome {
+  outcome: Outcome;
+  /** Captures that differ from their reference, have none or never settled, and were not promoted. */
+  toReview: number;
+  /** Scenario runs whose script or browser failed. */
+  failed: number;
+  /** Approved pages the run did not capture. */
+  missing: number;
+}
+
+/** The outcome of several runs at once. Like the verdict, a run only passes when nothing speaks against it. */
+export async function runOutcomes(db: Db, runIds: string[]): Promise<Map<string, RunOutcome>> {
+  if (!runIds.length) return new Map();
+  const rows = (await db.query<{ id: string; status: string; cancel_requested: boolean; captures: number; to_review: number; items: number; done: number; failed: number }>(
+    `SELECT r.id, r.status, r.cancel_requested, c.captures, c.to_review, i.items, i.done, i.failed
+       FROM runs r,
+            LATERAL (SELECT count(*)::int AS captures,
+                            count(*) FILTER (WHERE status <> 'passed' AND review_status <> 'promoted')::int AS to_review
+                       FROM captures WHERE run_id = r.id) c,
+            LATERAL (SELECT count(*)::int AS items, count(*) FILTER (WHERE status = 'done')::int AS done,
+                            count(*) FILTER (WHERE status IN ('script_failure', 'infra_failure'))::int AS failed
+                       FROM run_items WHERE run_id = r.id) i
+      WHERE r.id = ANY($1)`, [runIds])).rows;
+  const missing = new Map<string, number>();
+  for (const m of await missingReferences(db, rows.filter((r) => r.status === 'completed').map((r) => r.id))) {
+    missing.set(m.runId, (missing.get(m.runId) ?? 0) + 1);
+  }
+  return new Map(rows.map((r) => {
+    const absent = missing.get(r.id) ?? 0;
+    const outcome: Outcome = r.cancel_requested || r.status === 'cancelled' ? 'cancelled'
+      : r.status === 'queued' || r.status === 'running' ? r.status
+      : r.failed > 0 ? 'failed'
+      : absent > 0 || r.done < r.items || r.captures === 0 ? 'incomplete'
+      : r.to_review > 0 ? 'needs_review' : 'passed';
+    return [r.id, { outcome, toReview: r.to_review, failed: r.failed, missing: absent }];
+  }));
 }

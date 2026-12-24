@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api } from './lib/api';
+import { api, SIGNED_OUT_EVENT } from './lib/api';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { SignIn, type Session } from './components/SignIn';
 import { DashboardPage } from './pages/DashboardPage';
 import { AdminPage } from './pages/AdminPage';
@@ -47,6 +48,14 @@ export function App() {
     api<Session>('/api/session').then(setSession).catch((e: Error) => setNotice(e.message));
   }, []);
   useEffect(() => { refreshSession(); }, [refreshSession]);
+
+  // Offered, not forced: going to the sign-in page at once would drop unsaved edits.
+  const [signedOut, setSignedOut] = useState(false);
+  useEffect(() => {
+    const onSignedOut = () => setSignedOut(true);
+    window.addEventListener(SIGNED_OUT_EVENT, onSignedOut);
+    return () => window.removeEventListener(SIGNED_OUT_EVENT, onSignedOut);
+  }, []);
 
   // Ctrl+K / Cmd+K toggles the command palette from anywhere.
   useEffect(() => {
@@ -118,14 +127,17 @@ export function App() {
       )}
 
       <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {notice && <Notice tone="bad" onDismiss={() => setNotice(null)} className="m-2">{notice}</Notice>}
+        {signedOut && <Notice tone="warn" role="alert" className="m-2" onDismiss={() => setSignedOut(false)} action={<Button size="sm" onClick={() => { setSignedOut(false); setNotice(null); refreshSession(); }}>Sign in</Button>}>Your sign-in has ended.</Notice>}
+        {notice && !signedOut && <Notice tone="bad" onDismiss={() => setNotice(null)} className="m-2">{notice}</Notice>}
         <div className="min-h-0 flex-1">
+          <ErrorBoundary key={active}>
           {active === 'dashboard' && <DashboardPage navigate={navigate} onError={onError} />}
           {active === 'projects' && <ProjectsPage navigate={navigate} initialProjectId={params.get('id')} initialScenarioId={params.get('scenario')} tab={params.get('tab')} />}
-          {active === 'admin' && isAdmin && <AdminPage onError={onError} />}
+          {active === 'admin' && isAdmin && <AdminPage open={!session.authRequired} onSignedIn={refreshSession} onError={onError} />}
           {active === 'runs' && <RunsPage navigate={navigate} runId={params.get('id')} />}
           {active === 'review' && <ReviewPage initialRunId={params.get('runId')} captureId={params.get('capture')} selectNew={params.get('new') === '1'} navigate={navigate} />}
           {active === 'references' && <ReferencesPage navigate={navigate} />}
+          </ErrorBoundary>
         </div>
       </main>
 

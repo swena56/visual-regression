@@ -61,7 +61,8 @@ describe.skipIf(!issuer)('single sign-on with Keycloak', () => {
   it('gives each person the role of their group, and signs out', async () => {
     const ada = await signIn('ada');
     expect(ada.session).toMatchObject({ authRequired: true, actor: 'ada@example.test', role: 'admin' });
-    expect(await ada.text()).toContain('ada@example.test');
+    // In a narrow window the sidebar shows icons only, so the name is in the button's label.
+    await ada.page.waitForSelector('button[aria-label="Settings, ada@example.test"]');
     expect(await ada.status('/api/tokens')).toBe(200);
     await ada.status('/api/session', 'DELETE');
     expect(await ada.status('/api/projects')).toBe(401);

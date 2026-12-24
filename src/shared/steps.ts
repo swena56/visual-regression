@@ -15,6 +15,8 @@ const optional = z.boolean().optional();
  */
 /** Step group names: letters, numbers, spaces, dots, dashes and underscores. */
 export const GROUP_NAME = /^[A-Za-z0-9 _.-]{1,80}$/;
+/** Checkpoint keys: they name the reference and appear in lists, so they are kept short and plain. */
+export const CheckpointKeySchema = z.string().trim().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/i, 'use letters, digits, dot, dash or underscore');
 const common = {
   note: z.string().trim().max(200).regex(/^[^\r\n]*$/, 'one line only').optional(),
   disabled: z.boolean().optional(),
@@ -44,7 +46,7 @@ export const StepSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('assertText'), ...common, optional, selector, text: z.string().max(2000) }),
   z.object({
     type: z.literal('capture'), ...common,
-    key: z.string().trim().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/i, 'use letters, digits, dot, dash or underscore'),
+    key: CheckpointKeySchema,
     fullPage: z.boolean().default(false),
     element: selector.optional(),
     mask: z.array(selector).max(20).default([]),

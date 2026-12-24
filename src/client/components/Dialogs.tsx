@@ -23,6 +23,8 @@ export interface PromptOptions extends BaseOptions {
   multiline?: boolean;
   /** Confirm stays disabled while the value is blank. */
   required?: boolean;
+  /** Confirm stays disabled until exactly this is typed, for deletions that cannot be undone. */
+  match?: string;
 }
 
 type Request =
@@ -72,7 +74,7 @@ function DialogView({ req, onDone }: { req: Request; onDone: () => void }) {
   const [value, setValue] = useState(p?.defaultValue ?? '');
   const fieldRef = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   const okRef = useRef<HTMLButtonElement>(null);
-  const canConfirm = !p?.required || value.trim().length > 0;
+  const canConfirm = (!p?.required || value.trim().length > 0) && (p?.match === undefined || value.trim() === p.match.trim());
 
   const finish = (ok: boolean) => {
     if (req.kind === 'confirm') req.resolve(ok);

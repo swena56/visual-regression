@@ -442,8 +442,11 @@ describe('web UI', () => {
   it('can be used with the keyboard alone', async () => {
     const focused = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent?.trim() ?? '');
     const inDialog = () => page.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'));
+    await page.evaluate(() => localStorage.setItem('vr.review.quick', '"all"'));
     await openReview();
-    await page.locator('::-p-xpath(//button[normalize-space()="All"])').click();
+    // Loaded afresh: changing only the address shows the previous run's capture until the list of this one arrives.
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('button[title^="Previous"]');
 
     // Tab stays inside an open dialog, in both directions, and the focus goes back where it was.
     await page.focus('button[title^="Previous"]');
@@ -610,11 +613,21 @@ describe('web UI', () => {
     await openTab(page, 'Settings');
     expect(await page.$eval('input[name="defaultBranch"]', (el) => (el as HTMLInputElement).value)).toBe('trunk');
     await page.locator('input[name="carryOverApprovals"]').click();
+    await click('Add screen size');
+    const last = (label: string) => page.locator(`::-p-xpath((//input[starts-with(@aria-label, "${label}")])[last()])`);
+    await last('Screen size name').fill('laptop');
+    await last('Width of').fill('1280');
+    await last('Height of').fill('800');
+    await page.locator('input[name="timezone"]').fill('Europe/Berlin');
+    await page.locator('input[name="timeoutS"]').fill('90');
     await click('Save settings');
     await waitFor(async () => {
       const { settings } = await api('GET', `/api/projects/${project.id}`);
       return settings.defaultBranch === 'trunk' && settings.carryOverApprovals === true && 'API_TOKEN' in settings.secretEnv;
     }, 15_000, 'the branch settings were not saved');
+    expect((await api('GET', `/api/projects/${project.id}`)).settings).toMatchObject({
+      viewports: { desktop: { width: 1440, height: 900 }, laptop: { width: 1280, height: 800 } }, timezone: 'Europe/Berlin', scriptTimeoutMs: 90_000, stability: { frames: 3 },
+    });
     const shows = (text: string) => page.waitForFunction((x) => document.body.innerText.includes(x), { timeout: 15_000 }, text);
     await openTab(page, 'Scenarios');
     const menu = async (label: string, item: string) => {
@@ -634,6 +647,120 @@ describe('web UI', () => {
     await click('Restore project');
     await shows('Archived scenarios (1)');
     expect((await api<any[]>('GET', '/api/projects')).map((p) => p.name)).toContain('Housekeeping');
+
+    // Deleting asks for the name, and does nothing until it is typed in full.
+    await menu('Project actions', 'Delete project');
+    const confirm = '::-p-xpath(//*[@role="dialog"]//button[normalize-space()="Delete project"])';
+    await page.locator('[role="dialog"] input').fill('House');
+    expect(await page.$eval(confirm, (b) => (b as HTMLButtonElement).disabled)).toBe(true);
+    await page.locator('[role="dialog"] input').fill('Housekeeping');
+    await page.locator(confirm).click();
+    await shows('Deleted "Housekeeping".');
+    expect((await fetch(`${API}/api/projects/${project.id}`)).status).toBe(404);
+  }, 60_000);
+
+  it('renames a reference from the library and from the scenario, keeping its image', async () => {
+    const project = await api<{ id: string }>('POST', '/api/projects', { name: 'Renaming', settings: { environments: { demo: { baseUrl: `http://127.0.0.1:${DEMO_PORT}` } } } });
+    const added = await api<{ runId: string }>('POST', `/api/projects/${project.id}/pages`, { pages: [{ path: '/login', name: 'Sign in' }], viewports: ['desktop'], environment: 'demo' });
+    const finished = (id: string) => waitFor(async () => (await api('GET', `/api/runs/${id}`)).status === 'completed', 60_000, 'the run did not finish');
+    await finished(added.runId);
+    const [shot] = (await api('GET', `/api/captures?runId=${added.runId}`)).items;
+    await api('POST', '/api/promotions', { items: [{ captureId: shot.id, expectedRevision: 0 }] });
+    const refs = () => api<any[]>('GET', `/api/references?projectId=${project.id}`);
+    const [before] = await refs();
+    const shows = (text: string) => page.waitForFunction((x) => document.body.innerText.includes(x), { timeout: 15_000 }, text);
+
+    await page.goto(`${API}/#/references`, { waitUntil: 'domcontentloaded' });
+    await page.reload({ waitUntil: 'networkidle0' });
+    await page.locator('button[title^="Sign in · sign-in"]').click();
+    await page.locator('::-p-xpath(//aside//button[normalize-space()="Rename"])').click();
+    await page.locator('[role="dialog"] input').fill('login-form');
+    await page.locator('::-p-xpath(//*[@role="dialog"]//button[normalize-space()="Rename"])').click();
+    await shows('Renamed Sign in · sign-in to login-form.');
+    expect(await refs()).toMatchObject([{ id: before.id, key: 'login-form', current_sha256: before.current_sha256 }]);
+
+    await page.goto(`${API}/#/projects?id=${project.id}&scenario=${before.scenario_id}`, { waitUntil: 'domcontentloaded' });
+    await page.locator('::-p-xpath(//*[@data-step-id][contains(., "login-form")])').click();
+    const field = '::-p-xpath(//label[contains(., "Checkpoint key")]//input | //input[@id=//label[contains(., "Checkpoint key")]/@for])';
+    await page.locator(field).fill('sign-in-page');
+    await shows('They move to the new key when you save.');
+    await page.keyboard.down('Control'); await page.keyboard.press('s'); await page.keyboard.up('Control');
+    await shows('Renamed "login-form" to "sign-in-page"');
+    expect(await refs()).toMatchObject([{ id: before.id, key: 'sign-in-page', current_revision: 1 }]);
+
+    // The next run finds the reference under its new name.
+    const next = await api<{ id: string }>('POST', `/api/projects/${project.id}/runs`, { environment: 'demo' });
+    await finished(next.id);
+    expect(await api('GET', `/api/runs/${next.id}/verdict`)).toMatchObject({ verdict: 'pass' });
+  }, 150_000);
+
+  it('opens a capture at its top on a phone, with nothing over the image', async () => {
+    const tall = (await api<any>('GET', `/api/captures?runId=${firstRunId}`)).items.find((c: any) => c.viewport === 'mobile' && c.height > 800);
+    const p = await openAt(390);
+    await p.goto(`${API}/#/review?runId=${firstRunId}&capture=${tall.id}`, { waitUntil: 'networkidle0' });
+    await p.waitForSelector('[data-scroller] img');
+    expect(await p.$eval('[data-scroller]', (el) => [el.scrollHeight > el.clientHeight, el.scrollTop])).toEqual([true, 0]);
+    expect(await p.$('[title^="Minimap"]')).toBeNull();
+    await p.browserContext().close();
+  }, 60_000);
+
+  it('explains a failed page, a lost sign-in and an unreachable server instead of going blank', async () => {
+    const missing = await fetch(`${API}/assets/ScenarioStudio-old.js`);
+    expect(missing.status).toBe(404);
+    expect((await fetch(`${API}/`)).headers.get('cache-control')).toBe('no-cache');
+
+    const project = (await api<any[]>('GET', '/api/projects')).find((x) => x.name === 'Demo Shop');
+    const scenario = (await api<any>('GET', `/api/projects/${project.id}`)).scenarios[0];
+    const p = await openAt(1440);
+    let answer: 'chunk' | 'signed-out' | 'proxy' | 'offline' | null = 'chunk';
+    await p.setRequestInterception(true);
+    p.on('request', (r) => {
+      const isApi = r.url().includes('/api/');
+      if (answer === 'chunk' && /ScenarioStudio.*\.js/.test(r.url())) void r.respond({ status: 404, body: '' });
+      else if (answer === 'signed-out' && isApi) void r.respond({ status: 401, contentType: 'application/json', body: '{"error":"unauthorized"}' });
+      else if (answer === 'proxy' && isApi) void r.respond({ status: 502, contentType: 'text/html', body: '<html>Bad gateway</html>' });
+      else if (answer === 'offline' && isApi) void r.abort();
+      else void r.continue();
+    });
+    const shows = (text: string) => p.waitForFunction((x) => document.body.innerText.includes(x), { timeout: 15_000 }, text);
+    await p.goto(`${API}/#/projects?id=${project.id}&scenario=${scenario.id}`);
+    await shows('This page could not be loaded');
+    answer = null;
+    await p.locator('::-p-xpath(//button[normalize-space()="Reload"])').click();
+    await p.waitForSelector('[role="tab"], [aria-label="Close"], .monaco-editor');
+
+    await p.goto(`${API}/#/runs`);
+    await shows('Demo Shop');
+    for (const [how, text] of [['signed-out', 'Your sign-in has ended'], ['proxy', 'the server answered with an error (HTTP 502)'], ['offline', 'the server cannot be reached']] as const) {
+      answer = how;
+      await shows(text);
+    }
+    await p.browserContext().close();
+  }, 90_000);
+
+  // Last, because it turns sign-in on for the server all tests share.
+  it('keeps the browser signed in when the first token is created, and asks others to sign in', async () => {
+    const p = await openAt(1440);
+    await p.goto(`${API}/#/admin`, { waitUntil: 'networkidle0' });
+    const shows = (text: string) => p.waitForFunction((x) => document.body.innerText.includes(x), { timeout: 15_000 }, text);
+    await shows('No tokens yet');
+    await p.locator('input[placeholder="ci-storefront"]').fill('boss');
+    await p.locator('::-p-xpath(//button[normalize-space()="Create token"])').click();
+    await shows('Copy it now');
+    await p.waitForSelector('table');
+    expect(await p.evaluate(() => document.body.innerText)).not.toMatch(/No tokens yet|sign-in has ended/);
+    const token = await p.$eval('code.select-all', (el) => el.textContent!);
+
+    const other = await openAt(1440);
+    await other.goto(`${API}/#/runs`, { waitUntil: 'networkidle0' });
+    const field = 'input[placeholder^="vrt_"]';
+    await other.locator(field).fill('vrt_not-the-right-token');
+    await other.keyboard.press('Enter');
+    await other.waitForFunction(() => /token is invalid/.test(document.body.innerText));
+    await other.locator(field).fill(token);
+    await other.keyboard.press('Enter');
+    await other.waitForSelector('section[aria-label="Runs"]');
+    await Promise.all([p, other].map((x) => x.browserContext().close()));
   }, 60_000);
 
   it('had no uncaught page errors', () => {

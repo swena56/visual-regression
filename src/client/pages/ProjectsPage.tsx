@@ -15,6 +15,7 @@ export function ProjectsPage({ navigate, initialProjectId = null, initialScenari
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
   const [archived, setArchived] = useState<ProjectSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const selected = initialProjectId ?? (phone ? null : projects?.[0]?.id ?? null);
 
@@ -22,7 +23,7 @@ export function ProjectsPage({ navigate, initialProjectId = null, initialScenari
   const loadArchived = () => api<ProjectSummary[]>('/api/projects?archived=true').then(setArchived).catch((e) => setError(String(e.message)));
   useEffect(() => { void load(); void loadArchived(); }, []);
 
-  const select = (id: string) => { setError(null); navigate(`/projects?id=${id}`); };
+  const select = (id: string) => { setError(null); setNotice(null); navigate(`/projects?id=${id}`); };
   const importFile = async (file: File) => {
     setError(null);
     try {
@@ -44,7 +45,12 @@ export function ProjectsPage({ navigate, initialProjectId = null, initialScenari
       }} />
     </label>
   );
-  const problem = error && <Notice tone="bad" onDismiss={() => setError(null)} className="mb-3">{error}</Notice>;
+  const problem = (
+    <>
+      {error && <Notice tone="bad" onDismiss={() => setError(null)} className="mb-3">{error}</Notice>}
+      {notice && <Notice tone="ok" role="status" onDismiss={() => setNotice(null)} className="mb-3">{notice}</Notice>}
+    </>
+  );
   const item = (p: ProjectSummary, meta: string) => (
     <li key={p.id}>
       <button onClick={() => select(p.id)} aria-current={selected === p.id || undefined} className={cx('ctl w-full rounded-md px-2.5 py-1.5 text-left', selected === p.id ? 'bg-selected' : 'hover:bg-hover')}>
@@ -82,6 +88,7 @@ export function ProjectsPage({ navigate, initialProjectId = null, initialScenari
           {selected ? (
             <ProjectView key={selected} projectId={selected} navigate={navigate} tab={tab} onBack={phone ? () => navigate('/projects') : undefined} onError={setError}
               onArchived={(now) => { if (now) navigate('/projects'); void load(); void loadArchived(); }}
+              onDeleted={async (message) => { await Promise.all([load(), loadArchived()]); setNotice(message); navigate('/projects'); }}
               openScenarioId={initialProjectId ? initialScenarioId : null} />
           ) : projects && (
             <EmptyState title="Create your first project" action={<Button variant="primary" icon="plus" onClick={() => setCreating(true)}>New project</Button>}>

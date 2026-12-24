@@ -11,7 +11,7 @@ What the system does on purpose, and where those choices stop working. Read this
 
 ## Reference integrity
 
-- Reference history is append-only, enforced by a database trigger. Rollbacks add a revision; they never rewrite one.
+- Reference history is append-only, enforced by a database trigger. Rollbacks add a revision; they never rewrite one. The one exception is deleting a whole project, which deletes its history; the audit log keeps a record of the deletion.
 - Retention keeps runs that sourced a promoted reference, so every current reference can be traced to its source run. Deleting such a run requires deleting the reference history, which the app does not offer.
 - Imported projects start with their references as the first revision, attributed to the importer. Their history before the export is not carried over.
 
@@ -19,7 +19,7 @@ What the system does on purpose, and where those choices stop working. Read this
 
 - Sign-in passwords are encrypted with a key derived from `SECRET_KEY`. Losing that key makes stored passwords unrecoverable; back it up separately from the database.
 - Access is by API token or single sign-on (OIDC). Tokens are stored as hashes and shown once; they can expire. Revoking the last admin token is refused.
-- Single sign-on has been checked against a mock provider in the tests, not yet against a real one. The role is fixed at sign-in, so removing someone from a group at the provider takes effect when their session ends (`OIDC_SESSION_HOURS`, default 8). Signing out does not sign out of the provider. Only signed ID tokens (RS, PS and ES algorithms) are accepted. SSO sessions are not included in backups; people sign in again after a restore.
+- Single sign-on is tested against a mock provider, and there is a test for a real Keycloak that CI runs. It has not been tried with the team's own provider. The role is fixed at sign-in, so removing someone from a group at the provider takes effect when their session ends (`OIDC_SESSION_HOURS`, default 8). Signing out does not sign out of the provider. Only signed ID tokens (RS, PS and ES algorithms) are accepted. SSO sessions are not included in backups; people sign in again after a restore.
 - The sign-in cookie is HttpOnly and `SameSite=Strict`. It is `Secure` automatically when the server runs with TLS (`TLS_CERT_FILE`/`TLS_KEY_FILE`). When HTTPS ends at a reverse proxy, set `COOKIE_SECURE=true`; without it the cookie can be sent over plain HTTP.
 - `npm run cert` makes a self-signed certificate for local use. Browsers warn about it, and it is not a substitute for a real certificate on a shared server. Renewed certificate files are reloaded within `TLS_RELOAD_SECONDS` or on SIGHUP, but there is no ACME client: something else (certbot, a proxy) has to obtain and renew the certificate.
 - Open local mode (no tokens and no single sign-on) trusts the `X-Reviewer` header. The server refuses to start that way on an address other machines can reach, unless `ALLOW_OPEN_ACCESS=true`.

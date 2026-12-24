@@ -122,6 +122,10 @@ export function registerAuthRoutes(app: FastifyInstance, deps: { db: Db; cookieS
     }).parse(req.body);
     const token = generateToken();
     const row = await withTx(db, async (tx) => {
+      // The first token turns sign-in on. If it could not manage access, no one could, except on the server itself.
+      if (!oidc && body.role !== 'admin' && !(await tx.query('SELECT 1 FROM api_tokens LIMIT 1')).rowCount) {
+        throw new ValidationError('the first token has to be an admin token, because creating it requires everyone to sign in');
+      }
       const r = await tx.query(
         `INSERT INTO api_tokens (name, role, token_hash, created_by, expires_at)
          VALUES ($1, $2, $3, $4, CASE WHEN $5::int IS NULL THEN NULL ELSE now() + $5::int * interval '1 day' END)

@@ -18,7 +18,7 @@ const when = (s: string | null) => (s ? new Date(s).toLocaleString() : '—');
 const EXPIRY: [string, string][] = [['30', '30 days'], ['90', '90 days'], ['365', '1 year'], ['', 'never']];
 
 /** Administrators only: API tokens and retention cleanup. The server enforces the role; this page just uses it. */
-export function AdminPage({ onError }: { onError: (m: string) => void }) {
+export function AdminPage({ open, onSignedIn, onError }: { open: boolean; onSignedIn: () => void; onError: (m: string) => void }) {
   const [tokens, setTokens] = useState<Token[] | null>(null);
   const [created, setCreated] = useState<{ name: string; token: string } | null>(null);
   const [name, setName] = useState('');
@@ -33,13 +33,19 @@ export function AdminPage({ onError }: { onError: (m: string) => void }) {
     api<Maintenance[]>('/api/maintenance').then(setMaintenance).catch((e) => onError(msg(e)));
   }, [load, onError]);
 
+  /** Creating a token now makes everyone sign in, this browser included. */
+  const first = open && tokens?.length === 0;
   const create = async (e: FormEvent) => {
     e.preventDefault();
     try {
-      const body = { name: name.trim(), role, ...(expires ? { expiresInDays: Number(expires) } : {}) };
+      const body = { name: name.trim(), role: first ? 'admin' : role, ...(expires ? { expiresInDays: Number(expires) } : {}) };
       const r = await api<Token & { token: string }>('/api/tokens', { body });
       setCreated({ name: r.name, token: r.token });
       setName('');
+      if (first) {
+        await api('/api/session', { body: { token: r.token } });
+        onSignedIn();
+      }
       await load();
     } catch (err) { onError(msg(err)); }
   };
@@ -73,10 +79,11 @@ export function AdminPage({ onError }: { onError: (m: string) => void }) {
             <p className="mt-1 max-w-3xl text-sm text-muted">Tokens sign people and CI jobs in. A <b>viewer</b> reads results, an <b>editor</b> manages scenarios, runs and schedules, a <b>reviewer</b> approves captures and promotes references, and an <b>admin</b> manages tokens and retention.</p></div>
           <form onSubmit={create} className="flex flex-wrap items-end gap-3">
             <Field label="Name"><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="ci-storefront" className="w-52" /></Field>
-            <Field label="Role"><Select value={role} onChange={(e) => setRole(e.target.value as (typeof ROLES)[number])}>{ROLES.map((r) => <option key={r}>{r}</option>)}</Select></Field>
+            <Field label="Role"><Select value={first ? 'admin' : role} disabled={first} onChange={(e) => setRole(e.target.value as (typeof ROLES)[number])}>{ROLES.map((r) => <option key={r}>{r}</option>)}</Select></Field>
             <Field label="Expires after"><Select value={expires} onChange={(e) => setExpires(e.target.value)}>{EXPIRY.map(([v, label]) => <option key={v} value={v}>{label}</option>)}</Select></Field>
             <Button variant="primary" disabled={!name.trim()}>Create token</Button>
           </form>
+          {first && <p className="max-w-3xl text-sm text-muted">The first token is an admin token. From then on everyone has to sign in, and this browser is signed in with it.</p>}
           {created && (
             <Notice tone="warn" action={<Button size="sm" onClick={() => setCreated(null)} className="text-fg">I have copied it</Button>}>
               <b>Token for "{created.name}". Copy it now; it is not shown again.</b>

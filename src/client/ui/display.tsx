@@ -9,7 +9,8 @@ const SOFT: Record<Tone, string> = { ok: 'bg-ok-soft text-ok', warn: 'bg-warn-so
 
 /** Every status of a run, a run item, a capture and a review: its colour, and its name when the raw one is not plain words. */
 const STATUS: Record<string, [Tone, string?]> = {
-  queued: ['neutral'], running: ['info'], completed: ['ok'], done: ['ok'], cancelled: ['neutral'],
+  queued: ['neutral'], running: ['info'], done: ['ok'], cancelled: ['neutral'],
+  failed: ['bad'], incomplete: ['warn'], needs_review: ['warn'],
   passed: ['ok'], visual_change: ['warn', 'changed'], missing_reference: ['info'], unstable: ['warn'],
   script_failure: ['bad'], infra_failure: ['bad'],
   pending: ['neutral'], approved: ['ok'], promoted: ['ok'], rejected: ['bad'],

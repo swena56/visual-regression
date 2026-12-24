@@ -60,6 +60,13 @@ afterAll(async () => {
 describe('access control', () => {
   let projectId: string;
 
+  it('refuses a first token that could not manage access', async () => {
+    const r = await app.inject({ method: 'POST', url: '/api/tokens', payload: { name: 'ci-first', role: 'editor' } });
+    expect(r.statusCode).toBe(400);
+    expect(json(r).message).toMatch(/has to be an admin token/);
+    expect(json(await app.inject({ method: 'GET', url: '/api/session' })).authRequired).toBe(false);
+  });
+
   it('stays open for local use until the first token exists', async () => {
     const r = await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'Access Demo', settings: {} }, headers: { 'x-reviewer': 'alice' } });
     expect(r.statusCode).toBe(201);

@@ -14,10 +14,22 @@ function Part({ title, hint, children }: { title: string; hint?: ReactNode; chil
   );
 }
 
-/** Environments, what makes runs repeatable, branches, retention and step groups. The rest is set through the API. */
+interface Screen { name: string; width: string; height: string }
+const LIMITS = { frames: [2, 10], settleMs: [0, 5000], maxAttempts: [1, 10], timeoutS: [1, 900] } as const;
+const inRange = (value: string, [min, max]: readonly [number, number], what: string) => {
+  const n = Number(value);
+  if (value.trim() === '' || !Number.isInteger(n) || n < min || n > max) throw new Error(`${what} must be a whole number from ${min} to ${max}`);
+  return n;
+};
+
+/** Environments, screen sizes, what makes runs repeatable, branches, retention and step groups. */
 export function ProjectSettings({ project, onSaved, onError }: { project: ProjectDetail; onSaved: () => void; onError: (m: string | null) => void }) {
   const [saved, setSaved] = useState(false);
   const [envs, setEnvs] = useState<{ name: string; baseUrl: string }[]>([]);
+  const [screens, setScreens] = useState<Screen[]>([]);
+  const [timezone, setTimezone] = useState('UTC');
+  const [locale, setLocale] = useState('en-US');
+  const [steady, setSteady] = useState({ frames: '', settleMs: '', maxAttempts: '', timeoutS: '' });
   const [retention, setRetention] = useState<string>('');
   /** Frozen time as a datetime-local value, read as UTC. Blank means the real clock. */
   const [frozen, setFrozen] = useState('');
@@ -28,9 +40,14 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
   const [busy, setBusy] = useState(false);
 
   const { environments: e0, retentionDays, frozenTime: f0, randomSeed, comparison, defaultBranch: b0, carryOverApprovals } = project.settings;
-  const stored = JSON.stringify([e0, retentionDays, f0, randomSeed, comparison.maxMismatchPct, b0, carryOverApprovals]);
+  const { viewports: v0, timezone: tz0, locale: l0, stability: s0, scriptTimeoutMs: t0 } = project.settings;
+  const stored = JSON.stringify([v0, tz0, l0, s0, t0, e0, retentionDays, f0, randomSeed, comparison.maxMismatchPct, b0, carryOverApprovals]);
   useEffect(() => {
     setEnvs(Object.entries(project.settings.environments).map(([name, e]) => ({ name, baseUrl: e.baseUrl })));
+    setScreens(Object.entries(v0).map(([name, v]) => ({ name, width: String(v.width), height: String(v.height) })));
+    setTimezone(tz0);
+    setLocale(l0);
+    setSteady({ frames: String(s0.frames), settleMs: String(s0.settleMs), maxAttempts: String(s0.maxAttempts), timeoutS: String(Math.round(t0 / 1000)) });
     setRetention(project.settings.retentionDays ? String(project.settings.retentionDays) : '');
     setFrozen(project.settings.frozenTime ? new Date(project.settings.frozenTime).toISOString().slice(0, 16) : '');
     setSeed(project.settings.randomSeed === undefined ? '' : String(project.settings.randomSeed));
@@ -52,6 +69,20 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
         if (environments[e.name.trim()]) throw new Error(`environment "${e.name}" appears twice`);
         environments[e.name.trim()] = { baseUrl: e.baseUrl.trim() };
       }
+      const viewports: Settings['viewports'] = {};
+      for (const v of screens) {
+        const name = v.name.trim();
+        if (!name && !v.width.trim() && !v.height.trim()) continue;
+        if (!name) throw new Error('give each screen size a name');
+        if (viewports[name]) throw new Error(`screen size "${name}" appears twice`);
+        viewports[name] = { width: inRange(v.width, [160, 7680], `the width of "${name}"`), height: inRange(v.height, [160, 4320], `the height of "${name}"`) };
+      }
+      if (!Object.keys(viewports).length) throw new Error('keep at least one screen size');
+      const stability = {
+        ...s0, frames: inRange(steady.frames, LIMITS.frames, 'matching frames'), settleMs: inRange(steady.settleMs, LIMITS.settleMs, 'the pause between frames'),
+        maxAttempts: inRange(steady.maxAttempts, LIMITS.maxAttempts, 'attempts'),
+      };
+      const timeoutS = inRange(steady.timeoutS, LIMITS.timeoutS, 'the time limit');
       const days = retention.trim() === '' ? undefined : Number(retention);
       if (days !== undefined && (!Number.isInteger(days) || days < 1 || days > 3650)) throw new Error('retention must be a whole number of days, 1 to 3650');
       const seedValue = seed.trim() === '' ? undefined : Number(seed);
@@ -66,7 +97,9 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
       await api(`/api/projects/${project.id}/settings`, {
         method: 'PUT',
         body: {
-          ...rest, environments, comparison: { ...rest.comparison, maxMismatchPct: allowance },
+          ...rest, environments, viewports, stability, timezone: timezone.trim() || 'UTC', locale: locale.trim() || 'en-US',
+          // Shown in whole seconds: an exact value set through the API stays unless it was changed here.
+          scriptTimeoutMs: timeoutS === Math.round(t0 / 1000) ? t0 : timeoutS * 1000, comparison: { ...rest.comparison, maxMismatchPct: allowance },
           defaultBranch: defaultBranch.trim() || 'main', carryOverApprovals: carryOver,
           ...(frozenTime ? { frozenTime } : {}), ...(seedValue !== undefined ? { randomSeed: seedValue } : {}),
           ...(days !== undefined ? { retentionDays: days } : {}),
@@ -87,7 +120,6 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
   };
 
   const groups = Object.entries(project.settings.stepGroups ?? {});
-  const { timezone, locale, stability } = project.settings;
   return (
     <div className="max-w-4xl">
       <Part title="Environments" hint="Where the site runs. Each run uses one of them.">
@@ -100,14 +132,42 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
         ))}
         <Button size="sm" icon="plus" onClick={() => setEnvs([...envs, { name: '', baseUrl: '' }])}>Add environment</Button>
       </Part>
+      <Part title="Screen sizes" hint="Scenarios are captured at the sizes they list. Existing references belong to a size's name.">
+        {screens.map((v, i) => {
+          const set = (change: Partial<Screen>) => setScreens(screens.map((x, j) => (j === i ? { ...x, ...change } : x)));
+          return (
+            <div key={i} className="flex items-center gap-2">
+              <Input aria-label="Screen size name" value={v.name} onChange={(e) => set({ name: e.target.value })} placeholder="laptop" className="w-28 min-w-0 sm:w-36" />
+              <Input aria-label={`Width of ${v.name || 'the new size'}`} value={v.width} onChange={(e) => set({ width: e.target.value })} inputMode="numeric" placeholder="1280" className="w-20" />
+              <span aria-hidden className="text-muted">×</span>
+              <Input aria-label={`Height of ${v.name || 'the new size'}`} value={v.height} onChange={(e) => set({ height: e.target.value })} inputMode="numeric" placeholder="800" className="w-20" />
+              <IconButton icon="trash" label={`Remove ${v.name || 'screen size'}`} onClick={() => setScreens(screens.filter((_, j) => j !== i))} />
+            </div>
+          );
+        })}
+        <Button size="sm" icon="plus" onClick={() => setScreens([...screens, { name: '', width: '', height: '' }])}>Add screen size</Button>
+        <p className="text-sm text-muted">Changing the width or height of a size makes its next captures differ from their references.</p>
+      </Part>
       <Part title="Repeatable runs" hint="Fixed values make a page look the same on every run. Leave one blank to use the real clock or real randomness.">
         <div className="flex flex-wrap gap-4">
           <Field label="Fixed date and time (UTC)"><Input type="datetime-local" name="frozenTime" value={frozen} onChange={(e) => setFrozen(e.target.value)} /></Field>
           <Field label="Random seed"><Input name="randomSeed" value={seed} onChange={(e) => setSeed(e.target.value)} inputMode="numeric" placeholder="off" className="w-28" /></Field>
           <Field label="Allowed difference (%)"><Input name="maxMismatchPct" value={mismatch} onChange={(e) => setMismatch(e.target.value)} inputMode="decimal" className="w-28" /></Field>
         </div>
-        <p className="text-sm text-muted">Changing the date or seed can change how pages look, so existing references may need approving again.</p>
-        <p className="text-sm text-muted">Time zone {timezone}, locale {locale}. A capture is stable when {stability.frames} frames agree, within {plural(stability.maxAttempts, 'attempt')}. These are set through the API.</p>
+        <div className="flex flex-wrap gap-4">
+          <Field label="Time zone"><Input name="timezone" list="time-zones" value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="UTC" className="w-52" /></Field>
+          <datalist id="time-zones">{['UTC', ...Intl.supportedValuesOf('timeZone')].map((z) => <option key={z} value={z} />)}</datalist>
+          <Field label="Locale"><Input name="locale" value={locale} onChange={(e) => setLocale(e.target.value)} placeholder="en-US" className="w-28" /></Field>
+        </div>
+        <p className="text-sm text-muted">Changing the date, seed, time zone or locale can change how pages look, so existing references may need approving again.</p>
+      </Part>
+      <Part title="Waiting for a steady page" hint="A screenshot counts once several frames in a row are the same. A page that never settles is reported as unstable.">
+        <div className="flex flex-wrap gap-4">
+          <Field label="Matching frames"><Input name="frames" value={steady.frames} onChange={(e) => setSteady({ ...steady, frames: e.target.value })} inputMode="numeric" className="w-28" /></Field>
+          <Field label="Pause between (ms)"><Input name="settleMs" value={steady.settleMs} onChange={(e) => setSteady({ ...steady, settleMs: e.target.value })} inputMode="numeric" className="w-28" /></Field>
+          <Field label="Attempts"><Input name="maxAttempts" value={steady.maxAttempts} onChange={(e) => setSteady({ ...steady, maxAttempts: e.target.value })} inputMode="numeric" className="w-28" /></Field>
+          <Field label="Time limit per scenario (s)"><Input name="timeoutS" value={steady.timeoutS} onChange={(e) => setSteady({ ...steady, timeoutS: e.target.value })} inputMode="numeric" className="w-28" /></Field>
+        </div>
       </Part>
       <Part title="Git branches" hint="Runs of other branches keep their own references, so approving a change there does not affect anyone else.">
         <Field label="Default branch" className="w-52"><Input name="defaultBranch" value={defaultBranch} onChange={(e) => setDefaultBranch(e.target.value)} className="mono" /></Field>

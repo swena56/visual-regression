@@ -33,9 +33,9 @@ function CheckpointReferences({ stepKey, savedKey, heads }: { stepKey: string; s
     <section className="space-y-2">
       <h3 className="text-sm text-muted">Current reference</h3>
       {renamedFrom.length > 0 && (
-        <Notice tone="warn">
+        <Notice tone="info">
           Renamed from <code>{savedKey}</code>, which has references ({renamedFrom.map((h) => `${h.viewport} r${h.current_revision}`).join(', ')}).
-          The new key starts with no reference; the next run puts its captures up for review.
+          They move to the new key when you save.
         </Notice>
       )}
       {mine.length > 0 ? (

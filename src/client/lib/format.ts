@@ -2,3 +2,10 @@
 export function plural(n: number, singular: string, pluralForm = `${singular}s`): string {
   return `${n.toLocaleString()} ${n === 1 ? singular : pluralForm}`;
 }
+
+/** How a run stands, decided by the server (services/verdict.ts). */
+export interface RunOutcome { outcome: string; toReview: number; failed: number; missing: number }
+/** What a run leaves to do, such as "2 to review, 1 failed"; empty when nothing. */
+export const outcomeText = (r: RunOutcome) => [
+  r.toReview && `${r.toReview.toLocaleString()} to review`, r.failed && `${r.failed.toLocaleString()} failed`, r.missing && `${r.missing.toLocaleString()} not captured`,
+].filter(Boolean).join(', ');

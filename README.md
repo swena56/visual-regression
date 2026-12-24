@@ -23,7 +23,7 @@ Remaining work is in [docs/ROADMAP.md](docs/ROADMAP.md). Limits and the reasons 
 - Transactional reference promotion: selective, bulk, and filter-based selection; eligibility preview; stale-review detection; all-or-nothing writes; per-head row locks; a confirmation summary showing current and proposed revisions.
 - Immutable reference revision history (a database trigger rejects `UPDATE` and `DELETE`), rollback that appends a new revision, and an audit log of sensitive operations.
 - Monaco code editor with JavaScript and TypeScript checking, Puppeteer and SDK autocomplete (declarations served by the API), `env.` completion from project variables, format, and find and replace (built in).
-- Visual scenario builder: 19 step types (navigate, click, enter text, select, hover, key press, scroll, waits, sign-in, network mock, mask, assertions, capture, custom JavaScript), drag-and-drop ordering, duplicate, live generated code. Any step except a capture can be marked optional: if it fails (a cookie banner that only sometimes appears, say), the run logs it and continues. Steps compile to a normal ES module; the file records its own step model and a body hash.
+- Visual scenario builder: 23 step types (navigate, click, enter text, select, check, hover, key press, scroll, waits, sign-in, cookies and storage, network mock, mask, assertions, capture, step group, custom JavaScript), drag-and-drop ordering, duplicate, live generated code. Any step except a capture can be marked optional: if it fails (a cookie banner that only sometimes appears, say), the run logs it and continues. Steps compile to a normal ES module; the file records its own step model and a body hash.
 - Custom code is detected, not discarded: a script edited by hand becomes read-only in the builder, with a clear notice and explicit choices to keep the code as one step or start over.
 - Reusable sign-in profiles. Passwords are encrypted with AES-256-GCM (key from `SECRET_KEY`), returned only as a flag, and resolved on the server at run time, so they never appear in scripts or API responses.
 - Session sign-in from a pasted cURL command, an alternative to filling a login form: copy a request to your app as cURL from a signed-in browser and paste it into a profile. The server keeps only the cookies, encrypted like passwords, and sets them for the request's host before the scenario runs. Other headers such as `Authorization` are not replayed, because Chromium would send them to every origin. An optional success selector fails the run clearly when the session has expired.
@@ -145,13 +145,15 @@ Project settings (validated on save):
 }
 ```
 
-Environments, `frozenTime`, `randomSeed`, `maxMismatchPct` and `retentionDays` can be edited under **Projects → Settings**; the rest are set through the API. Projects created in the UI start with a fixed clock and random seed unless you clear that option; projects created through the API do not. Environment addresses must start with `http://` or `https://`.
+Most of these can be edited under **Projects → Settings**: environments, screen sizes, clock, seed, time zone, locale, allowed difference, steadiness, time limit, branches and retention. The colour threshold, anti-aliasing and plain `env` values are set through the API. A screen size that a scenario still uses cannot be removed. Projects created in the UI start with a fixed clock and random seed unless you clear that option; projects created through the API do not. Environment addresses must start with `http://` or `https://`.
 
 `maxMismatchPct` defaults to `0`, so any changed pixel is a visual change. Raise it only deliberately, per project, and record why.
 
 **Secret variables.** Keys and tokens a script needs belong under **Secret variables** on the project page, not in `env`. Scripts read both as `env.NAME`. Secret values are encrypted with `SECRET_KEY`, replaced by `[secret]` in stored logs and errors, never returned by the API, and left out of exports. Hiding them in logs is a safety net: a script can still print a changed form of the value.
 
 **Archiving.** **Archive** on a project or scenario stops it from running, schedules included, and takes it out of lists. Runs, references and scripts are kept, and it can be restored from the same page.
+
+**Deleting a project.** **Delete project** (project menu, admin role) asks for the project's name and then removes the project with its scenarios, runs, schedules, references and their history. It cannot be undone except from a backup. Scripts the builder generated are deleted; hand-written ones, and any another project uses, are kept. Images nothing else uses go with the next clean-up. A run in progress has to finish or be cancelled first.
 
 ## Adding pages
 
@@ -187,7 +189,7 @@ export default defineScenario({
 ```
 
 - Open a page before the first checkpoint. A capture taken on an empty tab or on the browser's error page fails with a `script_failure`, so a blank image can never become a reference. The recorder adds the opening step for you.
-- Checkpoint keys are identifiers. Renaming a key creates a new capture definition and new references; renaming a scenario changes nothing.
+- Checkpoint keys name the references. Rename one with **Rename** on the References page, or by changing the key of its step in the builder: the references, their history and past captures follow. In hand-written code, use **Rename** too; it changes `capture('name')` in the script. If the script builds the name (`` capture(`cart-${x}`) ``), change the script first, then rename the reference to match. A checkpoint from a linked step group has to be unlinked first. Restoring an older script revision brings its old key back; rename the reference back to match. Renaming a scenario changes nothing.
 - `waitForReady` is the readiness step: document load, fonts, lazy images (scrolled through once), and the listed selectors. A failure there is a `script_failure`, not a visual result.
 - Each `capture` runs stability checks before comparing: consecutive frames must match under the project's stability policy, up to `maxAttempts`.
 - Make the application's data deterministic. The harness provides a seeded `Math.random` and optionally a frozen clock; it does not fabricate server data.
@@ -243,6 +245,7 @@ All routes are under `/api`. Once access control is on (see below), send `Author
 | GET | `/projects/:id` | Project with scenarios |
 | PUT | `/projects/:id/settings` | Replace settings (validated) |
 | PUT | `/projects/:id/archived`, `/scenarios/:id/archived` | `{ archived }`: archive or restore. `GET /projects?archived=true` lists archived projects |
+| DELETE | `/projects/:id` | `{ name }`: delete the project for good. The name must match (admin role) |
 | PUT / DELETE | `/projects/:id/secrets/:name` | Set `{ value }` or delete a secret variable. Values are never returned |
 | GET | `/maintenance` | Automatic backup and clean-up: settings, last success and last error (admin) |
 | GET | `/scripts` | Script files under `SCRIPTS_DIR` |
@@ -252,8 +255,8 @@ All routes are under `/api`. Once access control is on (see below), send `Author
 | PATCH | `/scenarios/:id` | Rename, retag, or change viewports |
 | GET / PUT | `/scenarios/:id/script` | Read or atomically replace the script file |
 | POST | `/projects/:id/runs` | Start a run: `{ environment, scenarioIds?, tags?, viewports?, priority?, git?: { repository, commit, branch, buildUrl, baseCommits } }` |
-| GET | `/runs?projectId=` | Recent runs |
-| GET | `/runs/:id` | Run with items, diagnostics, and capture counts by status |
+| GET | `/runs?projectId=` | Recent runs, each with its `outcome` (`queued`, `running`, `cancelled`, `failed`, `incomplete`, `needs_review` or `passed`) and the counts `toReview`, `failed` and `missing` |
+| GET | `/runs/:id` | Run with its outcome, items, diagnostics, and capture counts by status |
 | GET | `/runs/:id/verdict` | `pass`, `fail`, `incomplete` or `pending` for the whole run, with reasons and counts |
 | POST | `/runs/:id/cancel` | Cancel queued items and terminate running browsers |
 | GET | `/captures` | Filtered captures (`projectId`, `runId`, `status`, `reviewStatus`, `viewport`, `minMismatchPct`, `limit`, `offset`) |
@@ -264,6 +267,7 @@ All routes are under `/api`. Once access control is on (see below), send `Author
 | GET | `/references?projectId=` | Reference heads |
 | GET | `/references/:headId/revisions` | Full revision history |
 | POST | `/references/retirement` | `{ headIds, retired, comment? }`: retire pages removed on purpose, or bring them back (reviewer role) |
+| POST | `/references/:headId/rename` | `{ key }`: rename the checkpoint in the script and in all of its references (editor role) |
 | POST | `/references/:headId/rollback` | `{ toRevision, expectedRevision, comment }` |
 | GET | `/artifacts/:sha256` | Image bytes, integrity-checked |
 | GET | `/audit` | Recent audit events |
@@ -282,14 +286,14 @@ Until the first API token is created the API runs in open local mode with no aut
 
 ## Access control
 
-People sign in with single sign-on (any OpenID Connect provider) or an API token; CI uses tokens. There are four roles. The server stays in open local mode until the first token exists or single sign-on is configured; either one turns enforcement on for every API route.
+People sign in with single sign-on (any OpenID Connect provider) or an API token; CI uses tokens. There are four roles. The server stays in open local mode until the first token exists or single sign-on is configured; either one turns enforcement on for every API route. The first token has to be an `admin` token. Created on the Access page, it also signs that browser in.
 
 | Role | Can |
 |---|---|
 | `viewer` | Read projects, runs, captures, references, artifacts, the dashboard and the audit log |
 | `editor` | Everything a viewer can, plus scenarios, scripts, settings, step groups, runs, schedules, the recorder and export/import |
 | `reviewer` | Everything a viewer can, plus approve or reject captures, promote references and roll them back |
-| `admin` | Everything, plus token management and retention |
+| `admin` | Everything, plus token management, retention and deleting projects |
 
 ```bash
 npm run token -- create ci-storefront editor     # prints the token once; store it in your CI secrets
@@ -496,6 +500,7 @@ npm run typecheck
 - `tests/isolation.test.ts`: scripts that crash, loop or exit, secrets kept from scripts, several workers on one queue, shutdown, and a database outage during a run.
 - `tests/keycloak.test.ts`: sign-in, roles and refusal with a real Keycloak in a browser. Skipped unless `KEYCLOAK_ISSUER` is set; the file says how to start one.
 - `tests/branches.test.ts`: baselines per branch, merge bases, carrying approvals over, and the CI runner in a Git repository.
+- `tests/manage.test.ts`: deleting projects, renaming checkpoints with their references, and the roles both need.
 - `tests/operations.test.ts`: commit statuses against a stand-in GitHub, automatic backups and clean-up, archiving, and security headers.
 - `tests/sdkPackage.test.ts`: scripts import `@visual-regression/sdk` from any folder; old relative imports still load.
 

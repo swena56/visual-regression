@@ -29,12 +29,13 @@ export function hashToken(token: string): string {
  *  - viewer:   read everything (runs, captures, references, artifacts, dashboard)
  *  - editor:   scenarios, scripts, settings, runs, schedules, recorder, export
  *  - reviewer: approve/reject captures, promote, roll back and retire references
- *  - admin:    everything above, plus tokens and retention
+ *  - admin:    everything above, plus tokens, retention and deleting projects
  */
 export function requirementFor(method: string, url: string): Requirement {
   const p = url.split('?')[0];
   if (p === '/api/health' || p === '/api/live' || p === '/api/session' || p === '/api/auth/oidc/login' || p === '/api/auth/oidc/callback') return 'public';
   if (p.startsWith('/api/tokens') || p.startsWith('/api/retention') || p === '/api/maintenance') return 'admin';
+  if (method === 'DELETE' && /^\/api\/projects\/[^/]+\/?$/.test(p)) return 'admin';
   if (method === 'GET' || method === 'HEAD') return 'viewer';
   // Anyone who can read a capture can build the quick prompt; the route itself limits Claude analysis by role.
   if (/^\/api\/captures\/[^/]+\/ui-prompt$/.test(p)) return 'viewer';

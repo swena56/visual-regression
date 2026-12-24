@@ -344,8 +344,21 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged }: {
     if (!spec || !canSaveBuilder) return;
     onError(null);
     try {
-      const r = await api<{ revision: number }>(`/api/scenarios/${scenario.id}/steps`, { method: 'PUT', body: { spec: cleanSpec(spec), comment: '' } });
-      setNotice(`Saved as revision ${r.revision}`);
+      // Steps keep their id while they are edited, so a changed key is told from a step that was replaced.
+      const renames = spec.steps.flatMap((st) => {
+        const from = st.type === 'capture' ? savedKeys.current.get(idOf(st)) : undefined;
+        return st.type === 'capture' && from && from !== st.key.trim() ? [{ from, to: st.key.trim() }] : [];
+      });
+      const put = (moved: typeof renames) => api<{ revision: number }>(`/api/scenarios/${scenario.id}/steps`, { method: 'PUT', body: { spec: cleanSpec(spec), comment: '', renames: moved } });
+      let moved = renames;
+      const r = await put(renames).catch(async (e) => {
+        if (!(e instanceof ApiError && e.status === 409 && renames.length)) throw e;
+        if (!(await confirmDialog({ title: 'Save without moving the references?', message: `${e.message}.\n\nYou can save anyway: renamed checkpoints then use whatever references their new key has, and those of the old key stay under the old name.`, confirmLabel: 'Save anyway' }))) return null;
+        moved = [];
+        return put([]);
+      });
+      if (!r) return;
+      setNotice(`Saved as revision ${r.revision}.${moved.length ? ` Renamed ${moved.map((m) => `"${m.from}" to "${m.to}"`).join(', ')}; references moved along.` : ''}`);
       setIssues([]);
       onChanged();
       await load();

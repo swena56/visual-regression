@@ -17,7 +17,8 @@ import { SDK_PACKAGE, SDK_PATH } from '../scripts/sdkPackage.js';
 import { registerRecorderRoutes } from './recorder.js';
 import { registerAuthRoutes } from './auth.js';
 import { createRun } from '../services/runs.js';
-import { runVerdict } from '../services/verdict.js';
+import { runOutcomes, runVerdict } from '../services/verdict.js';
+import { deleteProject } from '../services/projects.js';
 import { registerPhase3Routes } from './phase3.js';
 import type { RecorderManager } from '../recorder/session.js';
 import { audit, previewPromotion, promoteCaptures, rollbackReference, ValidationError, setRetired } from '../services/references.js';
@@ -126,12 +127,29 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     });
   }
 
+  // Permanent, unlike archiving. The name is asked for again so that a wrong id deletes nothing.
+  app.delete('/api/projects/:id', async (req) => {
+    const id = uuid.parse((req.params as { id: string }).id);
+    const { name } = z.object({ name: z.string() }).parse(req.body ?? {});
+    const deleted = await deleteProject(db, config.scriptsDir, { id, name, actor: reviewer(req) });
+    return deleted ? { ok: true, ...deleted } : notFound();
+  });
+
   app.put('/api/projects/:id/settings', async (req) => {
     const { id } = req.params as { id: string };
     const body = parseNewSettings(req.body);
     const saved = await updateSettings(db, uuid.parse(id), (stored) => ({
       ...body, ...Object.fromEntries(MANAGED_SETTINGS.map((k) => [k, stored[k]])),
-    }), (tx) => audit(tx, reviewer(req), 'project.settings', id, {}));
+    }), async (tx) => {
+      // Without this check, every run of such a scenario would be refused from now on.
+      const used = (await tx.query<{ name: string; viewport: string }>(
+        `SELECT s.name, v AS viewport FROM scenarios s, unnest(s.viewports) v
+          WHERE s.project_id = $1 AND s.archived_at IS NULL AND v <> ALL($2) ORDER BY s.name, v`, [id, Object.keys(body.viewports)])).rows;
+      if (used.length) {
+        throw new ValidationError(`viewport "${used[0].viewport}" is still used by ${[...new Set(used.filter((u) => u.viewport === used[0].viewport).map((u) => `"${u.name}"`))].join(', ')}; remove it from there first`);
+      }
+      await audit(tx, reviewer(req), 'project.settings', id, {});
+    });
     if (!saved) return notFound();
     return { id, settings: publicSettings(saved, req.role) };
   });
@@ -323,7 +341,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         ORDER BY r.created_at DESC LIMIT $2`,
       [q.projectId ?? null, q.limit],
     );
-    return res.rows;
+    const outcomes = await runOutcomes(db, res.rows.map((r) => r.id));
+    return res.rows.map((r) => ({ ...r, ...outcomes.get(r.id) }));
   });
 
   app.get('/api/runs/:id', async (req) => {
@@ -348,6 +367,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     );
     return {
       ...run.rows[0],
+      ...(await runOutcomes(db, [id])).get(id),
       items: items.rows,
       captureCounts: Object.fromEntries(counts.rows.map((r) => [r.status, r.n])),
     };

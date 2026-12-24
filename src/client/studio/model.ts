@@ -59,7 +59,7 @@ export const FIELDS: Partial<Record<StepType, Field[]>> = {
   assertVisible: [{ key: 'selector', label: 'Selector', kind: 'text', selector: true }],
   assertText: [{ key: 'selector', label: 'Selector', kind: 'text', selector: true }, { key: 'text', label: 'Must contain', kind: 'text' }],
   capture: [
-    { key: 'key', label: 'Checkpoint key', kind: 'text', hint: 'Stable identifier. Changing it creates new references.' },
+    { key: 'key', label: 'Checkpoint key', kind: 'text', hint: 'Names the reference. If you change it, the references follow when you save.' },
     { key: 'fullPage', label: 'Full page', kind: 'bool' },
     { key: 'element', label: 'Element only (optional selector)', kind: 'text', selector: true, optional: true },
     { key: 'mask', label: 'Mask selectors (one per line)', kind: 'list', selector: true },

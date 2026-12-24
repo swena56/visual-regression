@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import { confirmDialog } from '../components/Dialogs';
-import { plural } from '../lib/format';
+import { plural, outcomeText, type RunOutcome } from '../lib/format';
 import { api, ApiError } from '../lib/api';
-import { Button, Cell, cx, EmptyState, Input, Loading, Menu, PageHeader, Row, Select, StatusBadge, Table, Tag } from '../ui';
+import { Button, Cell, cx, EmptyState, Input, Loading, Menu, PageHeader, Row, Select, StatusBadge, Table } from '../ui';
 
 interface Schedule { id: string; environment: string; interval_minutes: number | null; cron: string | null; timezone: string; enabled: boolean; next_run_at: string; last_run_id: string | null; last_attempt_at: string | null; last_error: string | null }
 interface ProjectCard {
-  id: string; name: string; environments: string[]; scenario_count: number; pending_review: number;
-  last_run: { id: string; environment: string; status: string; requested_by: string; created_at: string; items: number; problems: number } | null;
+  id: string; name: string; environments: string[]; scenario_count: number; pending_review: number; review_run_id: string | null;
+  last_run: { id: string; environment: string; status: string; requested_by: string; created_at: string; items: number } & RunOutcome | null;
   schedules: Schedule[];
 }
-interface RecentRun { id: string; project_name: string; environment: string; status: string; requested_by: string; created_at: string; problems: number }
+interface RecentRun extends RunOutcome { id: string; project_name: string; environment: string; status: string; requested_by: string; created_at: string }
 interface Dashboard { projects: ProjectCard[]; recentRuns: RecentRun[] }
 
 const INTERVALS = [15, 60, 240, 1440];
@@ -41,7 +41,7 @@ export function DashboardPage({ navigate, onError }: { navigate: (to: string) =>
   };
 
   // What needs someone first, then what failed, then the rest by name.
-  const urgency = (p: ProjectCard) => (p.pending_review > 0 ? 0 : (p.last_run?.problems ?? 0) > 0 ? 1 : 2);
+  const urgency = (p: ProjectCard) => (p.pending_review > 0 ? 0 : ['failed', 'incomplete'].includes(p.last_run?.outcome ?? '') ? 1 : 2);
   const projects = [...data.projects].sort((a, b) => urgency(a) - urgency(b) || a.name.localeCompare(b.name));
   const waiting = projects.reduce((n, p) => n + p.pending_review, 0);
 
@@ -55,12 +55,12 @@ export function DashboardPage({ navigate, onError }: { navigate: (to: string) =>
         <section>
           <h2 className="mb-1 text-lg font-semibold">Recent runs</h2>
           {data.recentRuns.length === 0 ? <EmptyState title="No runs yet">Start one from a project, or let a schedule or CI do it.</EmptyState> : (
-            <Table head={['Project', 'Status', 'Problems', 'Environment', 'Started by', 'Started']}>
+            <Table head={['Project', 'Result', 'To do', 'Environment', 'Started by', 'Started']}>
               {data.recentRuns.map((r) => (
                 <Row key={r.id}>
                   <Cell><button onClick={() => navigate(`/runs?id=${r.id}`)} className="ctl text-left font-medium hover:underline">{r.project_name}</button></Cell>
-                  <Cell><StatusBadge status={r.status} /></Cell>
-                  <Cell label="Problems" className={r.problems ? undefined : 'text-muted'}>{r.problems}</Cell>
+                  <Cell><StatusBadge status={r.outcome} /></Cell>
+                  <Cell label="To do" className="text-muted">{outcomeText(r) || 'nothing'}</Cell>
                   <Cell label="Environment" className="text-muted">{r.environment}</Cell>
                   <Cell label="Started by" className="text-muted">{r.requested_by}</Cell>
                   <Cell label="Started" className="text-muted" title={fmt(r.created_at)}>{ago(r.created_at)}</Cell>
@@ -91,9 +91,9 @@ function ProjectStatus({ p, navigate, act, onAdded, onError }: {
           <div className="flex flex-wrap items-center gap-x-2 text-sm text-muted">
             {p.last_run ? (
               <>
-                <button onClick={() => navigate(`/runs?id=${p.last_run!.id}`)} className="ctl inline-flex items-center hover:underline" title="Open the last run"><StatusBadge status={p.last_run.status} /></button>
+                <button onClick={() => navigate(`/runs?id=${p.last_run!.id}`)} className="ctl inline-flex items-center hover:underline" title="Open the last run"><StatusBadge status={p.last_run.outcome} /></button>
                 <span>{ago(p.last_run.created_at)} on {p.last_run.environment}</span>
-                {p.last_run.problems > 0 && <Tag tone="bad">{plural(p.last_run.problems, 'problem')}</Tag>}
+                {outcomeText(p.last_run) && <span>· {outcomeText(p.last_run)}</span>}
               </>
             ) : <span>No runs yet</span>}
           </div>
@@ -102,7 +102,7 @@ function ProjectStatus({ p, navigate, act, onAdded, onError }: {
           {failing ? `${plural(failing, 'schedule')} failed to start` : p.schedules.length ? plural(p.schedules.length, 'schedule') : 'No schedule'}
         </Button>
         {p.pending_review > 0
-          ? <Button size="sm" onClick={() => navigate(p.last_run ? `/review?runId=${p.last_run.id}` : '/review')}>Review {plural(p.pending_review, 'checkpoint')}</Button>
+          ? <Button size="sm" onClick={() => navigate(`/review?runId=${p.review_run_id}`)}>Review {plural(p.pending_review, 'checkpoint')}</Button>
           : <span className="text-sm text-muted">Nothing to review</span>}
       </div>
       {open && (

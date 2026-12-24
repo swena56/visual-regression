@@ -92,6 +92,7 @@ export function withDefaults(raw: unknown): ProjectSettingsT {
  * people out of projects saved before the rule existed.
  */
 export function parseNewSettings(raw: unknown): ProjectSettingsT {
+  checkRegion(raw as { timezone?: unknown; locale?: unknown } | null | undefined);
   const environments = (raw as { environments?: unknown } | null | undefined)?.environments;
   if (!environments || typeof environments !== 'object') return withDefaults(raw);
   const checked = Object.fromEntries(Object.entries(environments).map(([name, env]) => {
@@ -103,6 +104,17 @@ export function parseNewSettings(raw: unknown): ProjectSettingsT {
     return [name, { ...(env as object), baseUrl: address.replace(/\/+$/, '') }];
   }));
   return withDefaults({ ...(raw as object), environments: checked });
+}
+
+/** A misspelled time zone or locale would otherwise only show up as a failed run. */
+function checkRegion(s: { timezone?: unknown; locale?: unknown } | null | undefined): void {
+  const valid = (make: () => unknown) => { try { make(); return true; } catch { return false; } };
+  if (typeof s?.timezone === 'string' && !valid(() => new Intl.DateTimeFormat('en-US', { timeZone: s.timezone as string }))) {
+    throw new ValidationError(`"${s.timezone}" is not a time zone; use a name such as UTC or Europe/Berlin`);
+  }
+  if (typeof s?.locale === 'string' && !valid(() => Intl.getCanonicalLocales(s.locale as string))) {
+    throw new ValidationError(`"${s.locale}" is not a locale; use a code such as en-US or de-DE`);
+  }
 }
 
 /** Parts of the settings that have their own routes. A settings form never sends them, so they are carried over. */

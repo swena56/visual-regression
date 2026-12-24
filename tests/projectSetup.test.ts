@@ -66,6 +66,27 @@ describe('environment addresses', () => {
   });
 });
 
+describe('screen sizes and region', () => {
+  it('refuses to remove a screen size that a scenario still uses, and names the scenario', async () => {
+    const { id, settings } = (await create('sizes', 'http://localhost:4040')).json();
+    await app.inject({ method: 'POST', url: `/api/projects/${id}/scenarios`, payload: { name: 'Cart', scriptPath: 'sizes-cart.mjs', viewports: ['mobile'], createTemplate: true } });
+    const put = (viewports: object) => app.inject({ method: 'PUT', url: `/api/projects/${id}/settings`, payload: { ...settings, viewports } });
+    const { mobile, desktop } = settings.viewports;
+    const refused = await put({ desktop });
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json().message).toMatch(/"mobile" is still used by "Cart"/);
+    expect((await put({ mobile, laptop: { width: 1280, height: 800 } })).json().settings.viewports).toEqual({ mobile, laptop: { width: 1280, height: 800 } });
+  });
+
+  it('refuses a time zone or locale that does not exist', async () => {
+    const { id, settings } = (await create('region', 'http://localhost:4040')).json();
+    const put = (change: object) => app.inject({ method: 'PUT', url: `/api/projects/${id}/settings`, payload: { ...settings, ...change } });
+    expect((await put({ timezone: 'Europe/Berlim' })).json().message).toMatch(/not a time zone/);
+    expect((await put({ locale: 'english!' })).json().message).toMatch(/not a locale/);
+    expect((await put({ timezone: 'Europe/Berlin', locale: 'de-DE' })).statusCode).toBe(200);
+  });
+});
+
 describe('validation messages', () => {
   it('says which field is wrong and why, and keeps the structured issues', async () => {
     const r = await app.inject({ method: 'POST', url: '/api/projects', payload: { name: 'x', settings: { comparison: { maxMismatchPct: 250 } } } });

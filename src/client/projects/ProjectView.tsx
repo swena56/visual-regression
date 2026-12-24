@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { AddPages } from '../components/AddPages';
 import { AuthProfiles } from '../components/AuthProfiles';
-import { confirmDialog } from '../components/Dialogs';
+import { confirmDialog, promptDialog } from '../components/Dialogs';
 import type { ScenarioRef } from '../studio/model';
 import { SecretVariables } from '../components/SecretVariables';
 import { api, ApiError } from '../lib/api';
@@ -19,9 +19,10 @@ const TABS = [{ id: 'scenarios', label: 'Scenarios' }, { id: 'access', label: 'S
 type Tab = (typeof TABS)[number]['id'];
 
 /** One project: its scenarios and how to run them, what they need to sign in, and its settings. */
-export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError, onArchived, openScenarioId }: {
+export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError, onArchived, onDeleted, openScenarioId }: {
   projectId: string; navigate: Navigate; tab: string | null; onBack?: () => void;
-  onError: (m: string | null) => void; onArchived: (archived: boolean) => void; openScenarioId?: string | null;
+  onError: (m: string | null) => void; onArchived: (archived: boolean) => void;
+  onDeleted: (message: string) => void; openScenarioId?: string | null;
 }) {
   const tab: Tab = TABS.find((t) => t.id === wanted)?.id ?? 'scenarios';
   const [project, setProject] = useState<ProjectDetail | null>(null);
@@ -59,6 +60,20 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
       if (!archived) void load();
     } catch (err) { onError((err as Error).message); }
   };
+  const deleteProject = async () => {
+    const all = project.scenarios.length + project.archivedScenarios.length;
+    const typed = await promptDialog({
+      title: `Delete "${project.name}"?`, danger: true, confirmLabel: 'Delete project', match: project.name,
+      message: `This cannot be undone. ${all ? `Its ${plural(all, 'scenario')}, runs, references and their history are deleted.` : 'Its runs and settings are deleted.'} Archive it instead to keep them.`,
+      label: `Type ${project.name} to confirm`,
+    });
+    if (typed === null) return;
+    onError(null);
+    try {
+      const r = await api<{ keptScripts: string[] }>(`/api/projects/${projectId}`, { method: 'DELETE', body: { name: project.name } });
+      onDeleted(`Deleted "${project.name}".${r.keptScripts.length ? ` These script files were kept, because they are hand-written or used elsewhere: ${r.keptScripts.join(', ')}.` : ''}`);
+    } catch (err) { onError((err as Error).message); }
+  };
   const setScenarioArchived = async (s: ScenarioRef, archived: boolean) => {
     if (archived && !(await confirmDialog({ title: `Archive "${s.name}"?`, message: 'Runs no longer include it. Its captures, references and script are kept, and you can restore it below the list.', confirmLabel: 'Archive scenario' }))) return;
     onError(null);
@@ -71,7 +86,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
   if (project.archived_at) {
     return (
       <PageHeader title={project.name} meta={`Archived ${new Date(project.archived_at).toLocaleString()}. It does not run, and its history is kept.`}
-        actions={<Button variant="primary" onClick={() => setProjectArchived(false)}>Restore project</Button>} />
+        actions={<><Button variant="danger-quiet" onClick={() => void deleteProject()}>Delete project</Button><Button variant="primary" onClick={() => setProjectArchived(false)}>Restore project</Button></>} />
     );
   }
   const showPages = pagesOpen ?? project.scenarios.length === 0;
@@ -119,6 +134,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
           <Menu iconOnly="more" label="Project actions" items={[
             { label: 'Export', title: 'Settings, scripts and current references. Sign-in profiles and values of variables are left out.', onSelect: () => window.location.assign(`/api/projects/${projectId}/export`) },
             { label: 'Archive project', onSelect: () => void setProjectArchived(true) },
+            { label: 'Delete project', danger: true, onSelect: () => void deleteProject() },
           ]} />
         </>
       )} />

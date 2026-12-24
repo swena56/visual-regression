@@ -89,12 +89,14 @@ export async function buildApp(
   app.decorateRequest('role', 'viewer');
   // Access control: every API route needs a role. Open local mode applies only until the first token exists.
   app.addHook('onRequest', async (req, reply) => {
-    if (!req.url.startsWith('/api/')) return;
+    // The route that matched, not the address as written: the router also accepts /%61pi/… and /api/token%73.
+    const url = req.routeOptions.url ?? req.url;
+    if (!url.startsWith('/api/')) return;
     // In open local mode there is no cookie whose SameSite rule would stop another website from posting here.
     if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers['sec-fetch-site'] === 'cross-site') {
       return reply.code(403).send({ error: 'forbidden', message: 'requests from other websites are not accepted' });
     }
-    const required = requirementFor(req.method, req.url);
+    const required = requirementFor(req.method, url);
     if (required === 'public') return;
     const p = await resolvePrincipal(deps.db, req.headers, { ssoEnabled: !!deps.config.oidc });
     if (!p) return reply.code(401).send({ error: 'unauthorized', message: 'sign in with an API token' });
@@ -106,9 +108,14 @@ export async function buildApp(
   registerApi(app, deps);
 
   if (existsSync(path.join(deps.config.staticDir, 'index.html'))) {
-    await app.register(fastifyStatic, { root: deps.config.staticDir, prefix: '/', wildcard: false });
+    await app.register(fastifyStatic, {
+      root: deps.config.staticDir, prefix: '/', wildcard: false, cacheControl: false,
+      // Built files carry a hash of their content in their name; index.html names the current ones, so it is always checked.
+      setHeaders: (res, file) => { void res.header('cache-control', file.includes(`${path.sep}assets${path.sep}`) ? 'public, max-age=31536000, immutable' : 'no-cache'); },
+    });
     app.setNotFoundHandler((req, reply) => {
-      if (req.method === 'GET' && !req.url.startsWith('/api/')) {
+      // A missing built file is an error. Answering with the page would hide it, for example in a tab left open during an upgrade.
+      if (req.method === 'GET' && !req.url.startsWith('/api/') && !req.url.startsWith('/assets/')) {
         return reply.type('text/html').sendFile('index.html');
       }
       return reply.code(404).send({ error: 'not_found' });

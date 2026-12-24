@@ -8,7 +8,8 @@ import type { Config } from '../config.js';
 import { withTx, type Db, type Tx } from '../db/index.js';
 import { audit, ValidationError } from '../services/references.js';
 import { compileSteps, extractRunBody, readScript } from '../scripts/builder.js';
-import { groupsUsed, ScenarioStepsSchema, type Step } from '../../shared/steps.js';
+import { CheckpointKeySchema, expandGroups, groupsUsed, ScenarioStepsSchema, type Step } from '../../shared/steps.js';
+import { renameCheckpoints, renameInCode, renameInSteps } from '../services/checkpoints.js';
 import { withDefaults } from './schemas.js';
 import { addPages, coveredPages } from '../services/pages.js';
 import { MAX_PAGES } from '../../shared/pages.js';
@@ -116,19 +117,58 @@ export function registerScenarioRoutes(app: FastifyInstance, deps: { db: Db; con
   // Visual builder save: compiles steps to a script and stores both the steps and the code.
   app.put('/api/scenarios/:id/steps', async (req) => {
     const s = await loadScenario((req.params as { id: string }).id);
-    const body = z.object({ spec: ScenarioStepsSchema, comment: z.string().max(500).default('') }).parse(req.body);
+    const body = z.object({
+      spec: ScenarioStepsSchema, comment: z.string().max(500).default(''),
+      /** Checkpoints whose key changed in this save, so that their references follow. */
+      renames: z.array(z.object({ from: z.string().min(1).max(200), to: CheckpointKeySchema })).max(200).default([]),
+    }).parse(req.body);
     const project = await db.query('SELECT settings FROM projects WHERE id = $1', [s.project_id]);
     const settings = withDefaults(project.rows[0]?.settings);
     for (const v of body.spec.viewports) {
       if (!settings.viewports[v]) throw new ValidationError(`viewport "${v}" is not defined for this project`);
     }
     const content = compileSteps(body.spec, SDK_PACKAGE, settings.stepGroups);
+    const keys = new Set(expandGroups(body.spec.steps, settings.stepGroups).steps.flatMap(({ step }) => (step.type === 'capture' ? [step.key] : [])));
+    for (const r of body.renames) {
+      if (!keys.has(r.to)) throw new ValidationError(`no step captures "${r.to}"`);
+      if (keys.has(r.from) && !body.renames.some((o) => o.to === r.from)) throw new ValidationError(`"${r.from}" is still captured by a step, so it was not renamed`);
+    }
     const result = await saveScript(db, config, s, content, reviewer(req), body.comment || 'visual builder', async (tx) => {
+      await renameCheckpoints(tx, s.id, body.renames, reviewer(req));
       await tx.query(
         'UPDATE scenarios SET name = $2, tags = $3, viewports = $4, updated_at = now() WHERE id = $1',
         [s.id, body.spec.name, body.spec.tags, body.spec.viewports]);
     });
     return { ok: true, ...result };
+  });
+
+  // Renames a checkpoint in the script and in the library together, so the next run finds its references. The reference
+  // only names the checkpoint: all of its viewports, browsers and branches are renamed.
+  app.post('/api/references/:headId/rename', async (req) => {
+    const headId = uuid.parse((req.params as { headId: string }).headId);
+    const { key } = z.object({ key: CheckpointKeySchema }).parse(req.body);
+    const row = (await db.query<{ key: string; id: string; script_path: string; settings: unknown }>(
+      `SELECT d.key, s.id, s.script_path, p.settings FROM reference_heads h JOIN capture_definitions d ON d.id = h.capture_definition_id
+         JOIN scenarios s ON s.id = d.scenario_id JOIN projects p ON p.id = s.project_id WHERE h.id = $1`, [headId])).rows[0];
+    if (!row) throw Object.assign(new Error('not found'), { statusCode: 404 });
+    if (row.key === key) return { key, revision: null };
+    const content = await readFile(resolveScriptPath(config.scriptsDir, row.script_path), 'utf8').catch(() => {
+      throw new ValidationError(`the script ${row.script_path} cannot be read, so the checkpoint cannot be renamed`);
+    });
+    const reading = readScript(content);
+    let next: string | null;
+    if (reading.mode === 'visual') {
+      const groups = withDefaults(row.settings).stepGroups;
+      const spec = renameInSteps(reading.spec, groups, row.key, key);
+      next = spec && compileSteps(ScenarioStepsSchema.parse(spec), SDK_PACKAGE, groups);
+    } else next = renameInCode(content, row.key, key);
+    const rename = (tx: Tx) => renameCheckpoints(tx, row.id, [{ from: row.key, to: key }], reviewer(req));
+    if (next === null) {
+      await withTx(db, rename);
+      return { key, revision: null };
+    }
+    const saved = await saveScript(db, config, row, next, reviewer(req), `renamed checkpoint "${row.key}" to "${key}"`, rename);
+    return { key, revision: saved.revision };
   });
 
   // Preview the generated code without saving anything.

@@ -10,7 +10,7 @@ interface Head {
   /** '' is the default branch. */
   branch: string;
   id: string; viewport: string; browser_key: string; current_revision: number; current_sha256: string | null;
-  updated_at: string; retired_at: string | null; retired_by: string | null; key: string; scenario_name: string; project_name: string; project_id: string;
+  updated_at: string; retired_at: string | null; retired_by: string | null; key: string; scenario_id: string; scenario_name: string; project_name: string; project_id: string;
 }
 interface CoverageRow {
   project_name: string; scenario_name: string; key: string; viewport: string; browser_key: string;
@@ -142,6 +142,23 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
     }
   };
 
+  const rename = async (h: Head) => {
+    const others = (heads ?? []).filter((x) => x.project_id === h.project_id && x.scenario_id === h.scenario_id && x.key === h.key).length - 1;
+    const key = (await promptDialog({
+      title: `Rename ${checkpointLabel(h)}?`, label: 'New name', defaultValue: h.key, required: true, confirmLabel: 'Rename',
+      message: `The scenario's script is changed to match, so runs keep using this reference. Its history is kept.${others > 0 ? ` This also renames its ${plural(others, 'other reference')} (other viewports, browsers or branches).` : ''}`,
+    }))?.trim();
+    if (!key || key === h.key) return;
+    try {
+      const r = await api<{ revision: number | null }>(`/api/references/${h.id}/rename`, { body: { key } });
+      setError(null);
+      setNotice(`Renamed ${checkpointLabel(h)} to ${key}.${r.revision ? ` The script was saved as revision ${r.revision}.` : ''}`);
+      load();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
   const setRetired = async (h: Head, retired: boolean) => {
     if (retired) {
       const ok = await confirmDialog({ title: `Retire ${checkpointLabel(h)} (${h.viewport})?`, message: 'Runs will no longer expect this page. The image and its history are kept, and it comes back by itself if a run captures it again.', confirmLabel: 'Retire' });
@@ -190,7 +207,10 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
           ? <a href={artifactUrl(selected.current_sha256) ?? ''} target="_blank" rel="noreferrer" title="Open the full image"><img src={artifactUrl(selected.current_sha256) ?? ''} alt={`current reference for ${checkpointLabel(selected)}`} className="max-h-80 object-contain" /></a>
           : <span className="p-6 text-muted">No reference image yet</span>}
       </div>
-      {selected.current_revision > 0 && <Button size="sm" onClick={() => setRetired(selected, !selected.retired_at)}>{selected.retired_at ? 'Expect it in runs again' : 'Retire this page'}</Button>}
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" onClick={() => void rename(selected)}>Rename</Button>
+        {selected.current_revision > 0 && <Button size="sm" onClick={() => setRetired(selected, !selected.retired_at)}>{selected.retired_at ? 'Expect it in runs again' : 'Retire this page'}</Button>}
+      </div>
 
       <section>
         <h3 className="font-semibold">History</h3>

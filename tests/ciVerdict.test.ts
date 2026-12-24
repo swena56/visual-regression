@@ -86,6 +86,35 @@ async function ci(name: string, outcome: Outcome): Promise<{ code: number; out: 
 
 const verdict = async (runId: string) => (await app.inject({ url: `/api/runs/${runId}/verdict` })).json();
 
+describe.concurrent('run outcome in lists', () => {
+  it.each([
+    ['clean', { captures: [{ status: 'passed', count: 2 }] }, { outcome: 'passed', toReview: 0, failed: 0, missing: 0 }],
+    ['changed', { captures: [{ status: 'visual_change', count: 1 }, { status: 'passed', count: 1 }] }, { outcome: 'needs_review', toReview: 1 }],
+    ['first', { captures: [{ status: 'missing_reference', count: 2 }] }, { outcome: 'needs_review', toReview: 2 }],
+    ['broken', { captures: [], itemStatus: 'script_failure' }, { outcome: 'failed', failed: 1 }],
+    ['empty', { captures: [] }, { outcome: 'incomplete' }],
+    ['lost', { captures: [{ status: 'passed', count: 1 }], approved: 'cart' }, { outcome: 'incomplete', missing: 1 }],
+    ['stopped', { captures: [{ status: 'passed', count: 1 }], itemStatus: 'cancelled', runStatus: 'cancelled' }, { outcome: 'cancelled' }],
+  ] as [string, Outcome, object][])('%s: is the same in the runs list, on the dashboard and on the run', async (name, outcome, want) => {
+    const { runId } = await ci(`outcome-${name}`, outcome);
+    const get = async (u: string) => (await app.inject({ url: u })).json();
+    expect(await get(`/api/runs/${runId}`)).toMatchObject(want);
+    expect((await get('/api/runs?limit=200')).find((r: any) => r.id === runId)).toMatchObject(want);
+    expect((await get('/api/dashboard')).projects.find((p: any) => p.name === `outcome-${name}`).last_run).toMatchObject({ id: runId, ...want });
+  });
+
+  it('passes once the changes were promoted, and links to the run that still waits', async () => {
+    const { runId } = await ci('outcome-promoted', { captures: [{ status: 'visual_change', count: 1 }] });
+    const project = async () => (await app.inject({ url: '/api/dashboard' })).json().projects.find((p: any) => p.name === 'outcome-promoted');
+    // A later run of something else does not hide what waits in this one.
+    await t.db.query(`INSERT INTO runs (project_id, environment, base_url, status, created_at) SELECT project_id, 'test', 'http://x', 'completed', now() + interval '1 hour' FROM runs WHERE id = $1`, [runId]);
+    expect(await project()).toMatchObject({ pending_review: 1, review_run_id: runId });
+    await t.db.query(`UPDATE captures SET review_status = 'promoted' WHERE run_id = $1`, [runId]);
+    expect((await app.inject({ url: `/api/runs/${runId}` })).json()).toMatchObject({ outcome: 'passed', toReview: 0 });
+    expect(await project()).toMatchObject({ pending_review: 0, review_run_id: null });
+  });
+});
+
 describe.concurrent('CI verdict', () => {
   it('exits 0 when every capture passed', async () => {
     const r = await ci('all-passed', { captures: [{ status: 'passed', count: 3 }] });
