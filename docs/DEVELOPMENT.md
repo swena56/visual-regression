@@ -345,6 +345,8 @@ On the same branch, the first token has to be an admin token. The form used to o
 **On branch `quality-pass`**
 
 - Deleting a project, by an admin who types its name. The audit log keeps a record.
+- Deleting a single scenario, under the same rules.
+- Ignoring part of a page: a reviewer draws a box on a capture. It counts from the next run on and covers at most half of the screenshot.
 - Renaming a checkpoint while keeping its references, history and captures.
 - Screen sizes, time zone, locale, steadiness and time limit in the project settings. They needed the API before.
 - A page that fails to load, a lost sign-in and an unreachable server are explained. A failed page used to leave the window blank.
@@ -355,12 +357,11 @@ Deleting and renaming use migration 015, `services/projects.ts`, `services/check
 
 **Left**
 
-- [ ] Draw ignored regions on the image, and set thresholds per checkpoint.
+- [ ] Set thresholds per checkpoint.
 - [ ] Flake rate per checkpoint, and visible quarantine.
 - [ ] Assignment and comment threads.
 - [ ] Live updates instead of polling.
 - [ ] Test with a screen reader, and with touch on a real phone.
-- [ ] Delete a single scenario. Today it can only be archived.
 - [ ] Run the tool on its own interface.
 
 **Done when** the goal is confirmed with a real new reviewer and the main pages pass accessibility checks.
@@ -410,7 +411,7 @@ Recommended order for one trusted team. Sizes are relative: S, M, L.
 | 3 | One real sign-in and one live Claude call | 4 | S | The last untested connections |
 | 4 | Runbooks and a restore test | 10 | S | A backup is unproven until restored |
 | 5 | Preview addresses, packaged CI runner | 8 | M | Daily use on pull requests |
-| 6 | Ignored regions and thresholds per checkpoint, flake rate | 9 | L | Less noise for reviewers |
+| 6 | Thresholds per checkpoint, flake rate | 9 | M | Less noise for reviewers |
 | 7 | Structured logs | 10 | S | Faster diagnosis |
 
 **Owner decisions so far (2026-12-22):** one trusted team; references per Git branch; no Safari.
@@ -439,6 +440,7 @@ Migrations are in `src/server/db/migrations/`, are only ever added, and run at s
 | `014_change_signature` | 9 | Identity of a change, for grouping |
 | `015_delete_projects` | 9 | Project deletion, supporting indexes |
 | `016_notifications` | 8 | Queue of webhook messages, and what has been reported |
+| `017_ignored_areas` | 9 | Areas reviewers excluded from comparison |
 
 ## Testing
 
@@ -452,7 +454,7 @@ Migrations are in `src/server/db/migrations/`, are only ever added, and run at s
 | Operations | `operations`, `cron`, `phase3` |
 | Interface | `ui`, `uiPrompt` |
 
-**Last check, 2026-12-24, on Node 22:** type checks and lint pass, and so do all 288 tests that ran. The two Keycloak tests need a running Keycloak; they passed separately the same day against version 26.8.4. `npm audit` reports no vulnerabilities in what is shipped.
+**Last check, 2026-12-24, on Node 22:** type checks and lint pass, and so do all 293 tests that ran. The two Keycloak tests need a running Keycloak; they passed separately the same day against version 26.8.4. `npm audit` reports no vulnerabilities in what is shipped.
 
 **Not covered:** recovery from a browser crash, a live Claude call, and load.
 

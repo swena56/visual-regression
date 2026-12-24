@@ -250,6 +250,7 @@ All routes are under `/api`. Once access control is on (see below), send `Author
 | PUT | `/projects/:id/settings` | Replace settings (validated) |
 | PUT | `/projects/:id/archived`, `/scenarios/:id/archived` | `{ archived }`: archive or restore. `GET /projects?archived=true` lists archived projects |
 | DELETE | `/projects/:id` | `{ name }`: delete the project for good. The name must match (admin role) |
+| DELETE | `/scenarios/:id` | `{ name }`: delete the scenario with its captures and references for good (admin role) |
 | PUT / DELETE | `/projects/:id/secrets/:name` | Set `{ value }` or delete a secret variable. Values are never returned |
 | GET | `/maintenance` | Automatic backup and clean-up: settings, last success and last error (admin) |
 | GET | `/scripts` | Script files under `SCRIPTS_DIR` |
@@ -265,6 +266,8 @@ All routes are under `/api`. Once access control is on (see below), send `Author
 | POST | `/runs/:id/cancel` | Cancel queued items and terminate running browsers |
 | GET | `/captures` | Filtered captures (`projectId`, `runId`, `status`, `reviewStatus`, `viewport`, `minMismatchPct`, `limit`, `offset`) |
 | GET | `/captures/:id` | Capture with diagnostics and comparison configuration |
+| GET / POST | `/captures/:id/ignored-areas` | List the areas later runs do not compare for this checkpoint and screen size, or add one: `{ x, y, width, height, reason? }` in image pixels (reviewer role) |
+| DELETE | `/ignored-areas/:id` | Compare the area again from the next run on (reviewer role) |
 | POST | `/captures/review` | `{ captureIds, decision: approved or rejected or pending, comment }` |
 | POST | `/promotions/preview` | Eligibility and revisions for `{ captureIds }` (no writes) |
 | POST | `/promotions` | `{ items: [{ captureId, expectedRevision }], comment }`. Returns 409 on conflict and writes nothing |
@@ -384,6 +387,12 @@ Promoting a capture from a branch run changes that branch's references only; the
 ### The same change on many pages
 
 When several captures in the review list changed in exactly the same way, such as a new header, the review page says so and **Select all** picks them for one decision. "Same" means the same pixels changed from and to the same colours; the position on the page may differ. A page that also changed elsewhere is not included and needs its own look. It covers the captures loaded in the list, and captures made before this feature have no such information.
+
+### Ignoring part of a page
+
+Open a capture and choose **More actions → Ignore part of this page**, then draw a box on the screenshot, type its position, or take over the change that was found. From the next run on, that area is not compared for this checkpoint at this screen size, on every branch. Existing results do not change, and each later capture shows what was left out. **Compare again** undoes it. Adding and removing areas is recorded in the audit log.
+
+At most half of a screenshot can be ignored. The area stays where it was drawn: if the page above it grows, move it. For an element that moves or never stops changing, use a mask in the scenario, because the page must still settle before a screenshot counts.
 
 ### Results on commits
 

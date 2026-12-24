@@ -1,3 +1,4 @@
+import { areasOf } from '../services/ignoredAreas.js';
 import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -246,9 +247,10 @@ class CheckpointRecorder {
       `UPDATE reference_heads SET retired_at = NULL, retired_by = NULL
         WHERE capture_definition_id = $1 AND viewport = $2 AND browser_key = $3 AND branch = $4 AND retired_at IS NOT NULL`,
       [captureDefinitionId, this.item.viewport, this.item.browser_key, this.git.branch]);
+    const ignored = await areasOf(db, captureDefinitionId, this.item.viewport);
     const token = this.nextToken++;
     this.pending.set(token, { checkpoint, base });
-    return { token, image: base?.sha256 ? await store.read(base.sha256) : null, ignoreRegions: [] };
+    return { token, image: base?.sha256 ? await store.read(base.sha256) : null, ignoreRegions: ignored.map(({ x, y, width, height }) => ({ x, y, width, height })) };
   }
 
   async record(r: CheckpointResult): Promise<null> {

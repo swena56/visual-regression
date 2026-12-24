@@ -11,8 +11,9 @@ import { DecisionBar } from '../review/DecisionBar';
 import { DetailsPanel } from '../review/DetailsPanel';
 import {
   activeIndexLabel, buildGroups, canvasOf, clampScale, GROUP_H, groupKeyOf, ineligibleReason, isCurrentReference, isNewReference, MODES, PAGE, QUICK, ROW_H, sizeChange, statusOf,
-  type CaptureDetail, type CaptureRow, type Entry, type Fit, type Group, type MaskView, type Mode, type SortKey,
+  type Box, type CaptureDetail, type CaptureRow, type IgnoredArea, type Entry, type Fit, type Group, type MaskView, type Mode, type SortKey,
 } from '../review/model';
+import { IgnoreAreas } from '../review/IgnoreAreas';
 import { PromoteDialog } from '../review/PromoteDialog';
 import { ShortcutHelp } from '../review/ShortcutHelp';
 import { Stage } from '../review/Stage';
@@ -64,6 +65,14 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
   const [detailsSheet, setDetailsSheet] = useState(false);
   const toggleDetails = () => (wide ? setDetailsPinned(!detailsPinned) : setDetailsSheet((o) => !o));
   const [box, setBox] = useState({ w: 0, h: 0 });
+  /** The capture on which areas to ignore are being drawn. Opening another one ends it. */
+  const [drawingOn, setDrawingOn] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Box | null>(null);
+  const [ignored, setIgnored] = useState<IgnoredArea[]>([]);
+  const drawing = drawingOn !== null && drawingOn === activeId;
+  const draw = (id: string | null) => { setDrawingOn(id); setDraft(null); setIgnored([]); };
+  // Also when coming back to the same capture later.
+  useEffect(() => { setDrawingOn((on) => (on === activeId ? on : null)); }, [activeId]);
   const [listView, setListView] = useState({ scroll: 0, height: 600 });
   const [detail, setDetail] = useState<CaptureDetail | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -338,7 +347,7 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
   const { w: dimW, h: dimH } = active ? canvasOf(active) : { w: 1, h: 1 };
   const hasRef = !!active?.reference_sha256;
   // No reference yet: show the current capture on its own (spec 4).
-  const eff: Mode = !hasRef ? 'current' : phone && !PHONE_MODES.includes(mode) ? 'highlight' : mode;
+  const eff: Mode = drawing || !hasRef ? 'current' : phone && !PHONE_MODES.includes(mode) ? 'highlight' : mode;
   const panels = MODES.find((m) => m.id === eff)?.panels ?? 1;
   // Side by side: the two panes share one scale, so fit to the narrower one.
   const availW = eff === 'side' ? Math.max(120, (box.w * Math.min(paneSplit, 100 - paneSplit)) / 100 - 24) : Math.max(120, box.w / panels - 20);
@@ -362,6 +371,8 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const k = e.key;
+      // Nothing is decided by accident while an area is being drawn.
+      if (drawing) { if (k === 'Escape') draw(null); return; }
       if (!singleKeys && !['ArrowDown', 'ArrowUp', 'Escape'].includes(k)) return;
       // Keys that open a dialog with a focused text field must not also type themselves into it.
       if (['p', 'P', 'r', 'u', 'e', '?'].includes(k)) e.preventDefault();
@@ -485,6 +496,7 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
                       { label: 'Edit script', keys: phone ? undefined : 'e', onSelect: () => openScript(active) },
                       { label: 'UI clean-up prompt', keys: phone ? undefined : 'u', onSelect: () => setUiPromptFor(active) },
                       ...(phone ? [] : [{ label: fullscreen ? 'Exit full screen' : 'Full screen', keys: 'f', onSelect: () => setFullscreen((f) => !f) }]),
+                      ...(active.current_sha256 && active.width ? [{ label: 'Ignore part of this page', onSelect: () => draw(active.id) }] : []),
                       'separator' as const,
                       { label: 'Go to the next capture after a decision', checked: guided, onSelect: () => setGuided(!guided) },
                       ...(phone ? [] : [{ label: 'Keyboard shortcuts', keys: '?', onSelect: () => setHelp(true) }]),
@@ -504,7 +516,7 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
                   )}
                   {!active.reference_sha256 && !isCurrentReference(active) && <Notice tone="info">No reference yet. Promote this capture to make it the one that future runs are compared with.</Notice>}
                   {isCurrentReference(active) && active.reference_revision !== active.head_revision && <Notice tone="ok">This capture is the current reference (r{active.head_revision}).</Notice>}
-                  {sameChange.length > 1 && sameChange.some((r) => r.id === active.id) && !sameChange.every((r) => selected.has(r.id)) && (
+                  {!drawing && sameChange.length > 1 && sameChange.some((r) => r.id === active.id) && !sameChange.every((r) => selected.has(r.id)) && (
                     <Notice tone="info" action={<Button size="sm" variant="link" onClick={() => setSelected(new Set(sameChange.map((r) => r.id)))}>Select all {sameChange.length}</Button>}>
                       Exactly the same change appears in {plural(sameChange.length - 1, 'other capture')} in this list.
                     </Notice>
@@ -512,16 +524,18 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
                 </div>
               </header>
 
-              <Toolbar phone={phone} mode={eff} hasRef={hasRef} onMode={setMode} fit={zoom.fit} scale={scale} onZoom={zoomTo} maskView={maskView} onMaskView={setMaskView}
+              {drawing && <IgnoreAreas c={active} draft={draft} onDraft={setDraft} areas={ignored} onAreas={setIgnored} onClose={() => draw(null)} onError={setError} />}
+              <Toolbar drawing={drawing} phone={phone} mode={eff} hasRef={hasRef} onMode={setMode} fit={zoom.fit} scale={scale} onZoom={zoomTo} maskView={maskView} onMaskView={setMaskView}
                 regions={active.regions.length} onRegion={regionNav} opacity={opacity} onOpacity={setOpacity} split={split} onSplit={setSplit} />
               <div className="flex min-h-0 flex-1">
                 <div ref={boxRef} className="flex min-h-0 min-w-0 flex-1 px-3 pb-2">
                   <Stage key={active.id} c={active} mode={eff} scale={scale} fitScale={fitScale} onScaleChange={(s) => zoomTo('custom', s)}
-                    regionCmd={regionCmd} opacity={opacity} split={split} onSplit={setSplit} paneSplit={paneSplit} onPaneSplit={setPaneSplit} maskView={maskView} />
+                    regionCmd={regionCmd} opacity={opacity} split={split} onSplit={setSplit} paneSplit={paneSplit} onPaneSplit={setPaneSplit} maskView={maskView}
+                    drawing={drawing ? { areas: ignored, draft, onDraft: setDraft } : null} />
                 </div>
                 {wide && detailsPinned && <aside aria-label="Details" className="w-80 shrink-0 overflow-auto border-l border-line"><DetailsPanel c={active} detail={detail} /></aside>}
               </div>
-              {decision}
+              {!drawing && decision}
             </>
           ) : (
             <div ref={boxRef} className="flex min-h-0 flex-1 items-center justify-center">

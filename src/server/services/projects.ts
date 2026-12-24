@@ -6,7 +6,7 @@ import { audit, ValidationError } from './references.js';
 
 export interface DeletedProject {
   name: string;
-  /** Script files left in place: hand-written, or used by another project. */
+  /** Script files left in place: hand-written, or used by another scenario. */
   keptScripts: string[];
 }
 
@@ -36,8 +36,40 @@ export async function deleteProject(db: Db, scriptsDir: string, req: { id: strin
     await audit(tx, req.actor, 'project.delete', req.id, { name: project.name, scenarios: files.length });
     return files;
   });
-  if (!scripts) return null;
+  return scripts && { name: req.name, keptScripts: await removeScripts(scriptsDir, scripts) };
+}
 
+/**
+ * Deletes one scenario with its captures, references and their history, and runs that contained nothing else. The same
+ * rules as for a project: the name must match, it must not be running, and a hand-written script file is kept.
+ */
+export async function deleteScenario(db: Db, scriptsDir: string, req: { id: string; name: string; actor: string }): Promise<DeletedProject | null> {
+  const script = await withTx(db, async (tx) => {
+    const s = (await tx.query<{ name: string; project_id: string; script_path: string }>(
+      'SELECT name, project_id, script_path FROM scenarios WHERE id = $1 FOR UPDATE', [req.id])).rows[0];
+    if (!s) return null;
+    if (s.name !== req.name) throw new ValidationError(`the name does not match: this scenario is called "${s.name}"`);
+    // Locked, so a worker cannot claim a queued item meanwhile.
+    const active = (await tx.query(
+      `SELECT 1 FROM run_items WHERE scenario_id = $1 AND status IN ('queued', 'running') FOR UPDATE`, [req.id])).rowCount;
+    if (active) throw new ValidationError('this scenario is waiting or running in a run; cancel the run or wait for it to finish');
+    const shared = !!(await tx.query('SELECT 1 FROM scenarios WHERE script_path = $1 AND id <> $2', [s.script_path, req.id])).rowCount;
+    const runs = (await tx.query<{ id: string }>(
+      `SELECT r.id FROM runs r WHERE r.id IN (SELECT run_id FROM run_items WHERE scenario_id = $1)
+          AND NOT EXISTS (SELECT 1 FROM run_items i WHERE i.run_id = r.id AND i.scenario_id <> $1)`, [req.id])).rows.map((r) => r.id);
+    await tx.query(`SELECT set_config('vr.deleting_project', 'on', true)`);
+    await tx.query('DELETE FROM scenarios WHERE id = $1', [req.id]);
+    await tx.query(`SELECT set_config('vr.deleting_project', '', true)`);
+    // A run left without any scenario would look as if it had checked nothing.
+    await tx.query('DELETE FROM runs WHERE id = ANY($1) AND NOT EXISTS (SELECT 1 FROM reference_revisions v WHERE v.source_run_id = runs.id)', [runs]);
+    await audit(tx, req.actor, 'scenario.delete', req.id, { name: s.name, project: s.project_id });
+    return { script_path: s.script_path, shared };
+  });
+  return script && { name: req.name, keptScripts: await removeScripts(scriptsDir, [script]) };
+}
+
+/** Deletes script files the builder generated. Returns those left in place. */
+async function removeScripts(scriptsDir: string, scripts: { script_path: string; shared: boolean }[]): Promise<string[]> {
   // Files go after the rows commit: a file left behind is harmless, a scenario without its file is not.
   const keptScripts: string[] = [];
   const root = path.resolve(scriptsDir) + path.sep;
@@ -50,5 +82,5 @@ export async function deleteProject(db: Db, scriptsDir: string, req: { id: strin
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') keptScripts.push(s.script_path);
     }
   }
-  return { name: req.name, keptScripts };
+  return keptScripts;
 }

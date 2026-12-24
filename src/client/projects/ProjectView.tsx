@@ -7,7 +7,7 @@ import { SecretVariables } from '../components/SecretVariables';
 import { api, ApiError } from '../lib/api';
 import { plural } from '../lib/format';
 import type { Navigate } from '../lib/prefs';
-import { Button, Cell, Check, EmptyState, Loading, Menu, PageHeader, Popover, Row, Select, Table, TabPanel, Tabs } from '../ui';
+import { Button, Cell, Check, EmptyState, Loading, Menu, Notice, PageHeader, Popover, Row, Select, Table, TabPanel, Tabs } from '../ui';
 import { NewScenarioDialog } from './NewScenarioDialog';
 import { ProjectSettings } from './ProjectSettings';
 import type { ProjectDetail } from './types';
@@ -33,6 +33,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
   const [env, setEnv] = useState('');
   const [viewports, setViewports] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const load = useCallback(() => api<ProjectDetail>(`/api/projects/${projectId}`).then((p) => {
     setProject(p);
@@ -79,6 +80,21 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
     onError(null);
     try {
       await api(`/api/scenarios/${s.id}/archived`, { method: 'PUT', body: { archived } });
+      void load();
+    } catch (err) { onError((err as Error).message); }
+  };
+
+  const deleteScenario = async (s: ScenarioRef) => {
+    const typed = await promptDialog({
+      title: `Delete "${s.name}"?`, danger: true, confirmLabel: 'Delete scenario', match: s.name,
+      message: 'This cannot be undone. Its captures, references and their history are deleted, also from past runs. Archive it instead to keep them.',
+      label: `Type ${s.name} to confirm`,
+    });
+    if (typed === null) return;
+    onError(null);
+    try {
+      const r = await api<{ keptScripts: string[] }>(`/api/scenarios/${s.id}`, { method: 'DELETE', body: { name: s.name } });
+      setNotice(`Deleted "${s.name}".${r.keptScripts.length ? ` Its script ${r.keptScripts[0]} was kept, because it is hand-written or used elsewhere.` : ''}`);
       void load();
     } catch (err) { onError((err as Error).message); }
   };
@@ -143,6 +159,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
         onChange={(t) => navigate(`/projects?id=${projectId}${t === 'scenarios' ? '' : `&tab=${t}`}`, { replace: true })} />
 
       <TabPanel id="project" tab="scenarios" active={tab === 'scenarios'} className="space-y-4">
+        {notice && <Notice tone="ok" role="status" onDismiss={() => setNotice(null)}>{notice}</Notice>}
         <div className="flex flex-wrap items-center gap-2">
           <span className="mr-auto text-sm text-muted">{plural(project.scenarios.length, 'scenario')}</span>
           <Button icon="plus" onClick={() => setAdding(true)}>Add scenario</Button>
@@ -163,7 +180,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
                   <span className="-ml-2 flex items-center gap-1 md:-my-1 md:ml-0 md:justify-end">
                     <Button size="sm" variant="ghost" onClick={() => setEditing(s)}>Open<span className="sr-only"> {s.name}</span></Button>
                     <Button size="sm" variant="ghost" disabled={busy || !env || !viewports.length} onClick={() => startRun([s.id])}>Run<span className="sr-only"> {s.name}</span></Button>
-                    <Menu size="sm" iconOnly="more" label={`More actions for ${s.name}`} items={[{ label: 'Archive', onSelect: () => void setScenarioArchived(s, true) }]} />
+                    <Menu size="sm" iconOnly="more" label={`More actions for ${s.name}`} items={[{ label: 'Archive', onSelect: () => void setScenarioArchived(s, true) }, { label: 'Delete', danger: true, onSelect: () => void deleteScenario(s) }]} />
                   </span>
                 </Cell>
               </Row>
@@ -174,7 +191,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
           <details>
             <summary className="text-sm text-muted">Archived scenarios ({project.archivedScenarios.length})</summary>
             <ul className="mt-1">
-              {project.archivedScenarios.map((s) => <li key={s.id} className="flex items-center gap-2"><span>{s.name}</span><Button size="sm" variant="link" onClick={() => setScenarioArchived(s, false)}>Restore<span className="sr-only"> {s.name}</span></Button></li>)}
+              {project.archivedScenarios.map((s) => <li key={s.id} className="flex items-center gap-2"><span>{s.name}</span><Button size="sm" variant="link" onClick={() => setScenarioArchived(s, false)}>Restore<span className="sr-only"> {s.name}</span></Button><Button size="sm" variant="danger-quiet" onClick={() => void deleteScenario(s)}>Delete<span className="sr-only"> {s.name}</span></Button></li>)}
             </ul>
           </details>
         )}

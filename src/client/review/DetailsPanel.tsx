@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { artifactUrl } from '../lib/api';
 import { statusLabel } from '../ui';
-import { BASELINES, isCurrentReference, sizeChange, type CaptureDetail, type CaptureRow } from './model';
+import { BASELINES, excludedAreas, isCurrentReference, sizeChange, type CaptureDetail, type CaptureRow } from './model';
 
 function Group({ title, rows }: { title: string; rows: ([string, ReactNode] | false)[] }) {
   return (
@@ -20,6 +20,7 @@ function Group({ title, rows }: { title: string; rows: ([string, ReactNode] | fa
 export function DetailsPanel({ c, detail }: { c: CaptureRow; detail: CaptureDetail | null }) {
   const later = (value: ReactNode | undefined) => (detail ? value ?? '–' : '…');
   const sha = (s: string | null) => (s ? <a href={artifactUrl(s)!} target="_blank" rel="noreferrer" title={s} className="mono text-link hover:underline">{s.slice(0, 12)}</a> : '–');
+  const excluded = excludedAreas(c);
   const errors = detail?.diagnostics.pageErrors ?? [];
   return (
     <div className="space-y-5 p-4">
@@ -52,11 +53,11 @@ export function DetailsPanel({ c, detail }: { c: CaptureRow; detail: CaptureDeta
         ['Failed requests', later(detail?.diagnostics.failedRequests?.length)],
       ]} />
       {errors.length > 0 && <ul className="list-disc pl-5 text-sm text-bad">{errors.slice(0, 5).map((e, i) => <li key={i} className="break-words">{e}</li>)}</ul>}
-      {c.mask_regions.length > 0 && (
+      {excluded.length > 0 && (
         <section>
           <h3 className="mb-1.5 font-semibold">Excluded from comparison</h3>
           <ul className="space-y-1 text-sm">
-            {c.mask_regions.map((m, i) => <li key={i} className="break-words"><code className="mono">{m.selector}</code> <span className="text-muted">{m.width}×{m.height} at {m.x},{m.y}</span></li>)}
+            {excluded.map((m, i) => <li key={i} className="break-words"><code className="mono">{m.selector}</code> <span className="text-muted">{m.width}×{m.height} at {m.x},{m.y}</span></li>)}
           </ul>
         </section>
       )}

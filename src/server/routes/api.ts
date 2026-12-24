@@ -18,7 +18,8 @@ import { registerRecorderRoutes } from './recorder.js';
 import { registerAuthRoutes } from './auth.js';
 import { createRun } from '../services/runs.js';
 import { runOutcomes, runVerdict } from '../services/verdict.js';
-import { deleteProject } from '../services/projects.js';
+import { addIgnoredArea, areasForCapture, removeIgnoredArea } from '../services/ignoredAreas.js';
+import { deleteProject, deleteScenario } from '../services/projects.js';
 import { registerPhase3Routes } from './phase3.js';
 import type { RecorderManager } from '../recorder/session.js';
 import { audit, previewPromotion, promoteCaptures, rollbackReference, ValidationError, setRetired } from '../services/references.js';
@@ -132,6 +133,13 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     const id = uuid.parse((req.params as { id: string }).id);
     const { name } = z.object({ name: z.string() }).parse(req.body ?? {});
     const deleted = await deleteProject(db, config.scriptsDir, { id, name, actor: reviewer(req) });
+    return deleted ? { ok: true, ...deleted } : notFound();
+  });
+
+  app.delete('/api/scenarios/:id', async (req) => {
+    const id = uuid.parse((req.params as { id: string }).id);
+    const { name } = z.object({ name: z.string() }).parse(req.body ?? {});
+    const deleted = await deleteScenario(db, config.scriptsDir, { id, name, actor: reviewer(req) });
     return deleted ? { ok: true, ...deleted } : notFound();
   });
 
@@ -441,7 +449,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       `SELECT c.id, c.run_id, c.status, c.review_status, c.review_comment, c.viewport, c.browser_key,
               c.reference_revision, c.current_sha256, c.reference_sha256, c.diff_sha256,
               c.width, c.height, c.reference_width, c.reference_height,
-              c.mismatch_pixels, c.mismatch_pct, c.raw_mismatch_pixels, c.regions, c.mask_regions, c.duration_ms, c.created_at, c.comparison->'alignment' AS alignment,
+              c.mismatch_pixels, c.mismatch_pct, c.raw_mismatch_pixels, c.regions, c.mask_regions, c.duration_ms, c.created_at, c.comparison->'alignment' AS alignment, c.comparison->'ignoreRegions' AS ignore_regions,
               cd.key, s.id AS scenario_id, s.name AS scenario_name, s.tags, p.id AS project_id, p.name AS project_name,
               i.error AS item_error, c.stability->>'reason' AS unstable_reason,
               c.baseline, c.change_signature, r.branch, r.baseline_branch,
@@ -480,6 +488,17 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     );
     if (!res.rows[0]) return notFound();
     return res.rows[0];
+  });
+
+  // Areas of a checkpoint that later runs do not compare, drawn on one of its captures.
+  app.get('/api/captures/:id/ignored-areas', async (req) => (await areasForCapture(db, uuid.parse((req.params as { id: string }).id))) ?? notFound());
+  app.post('/api/captures/:id/ignored-areas', async (req) => {
+    const pixels = z.number().int().min(0).max(100_000);
+    const area = z.object({ x: pixels, y: pixels, width: pixels.min(1), height: pixels.min(1), reason: z.string().trim().max(300).default('') }).parse(req.body);
+    return (await addIgnoredArea(db, uuid.parse((req.params as { id: string }).id), area, reviewer(req))) ?? notFound();
+  });
+  app.delete('/api/ignored-areas/:id', async (req) => {
+    return (await removeIgnoredArea(db, uuid.parse((req.params as { id: string }).id), reviewer(req))) ? { ok: true } : notFound();
   });
 
   // UI clean-up prompt for a capture. mode=ai sends the screenshot to Claude (server-side); mode=template needs no network.

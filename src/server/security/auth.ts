@@ -28,17 +28,18 @@ export function hashToken(token: string): string {
  * Role model:
  *  - viewer:   read everything (runs, captures, references, artifacts, dashboard)
  *  - editor:   scenarios, scripts, settings, runs, schedules, recorder, export
- *  - reviewer: approve/reject captures, promote, roll back and retire references
- *  - admin:    everything above, plus tokens, retention and deleting projects
+ *  - reviewer: approve/reject captures, ignore areas, promote, roll back and retire references
+ *  - admin:    everything above, plus tokens, notifications, retention and deleting projects and scenarios
  */
 export function requirementFor(method: string, url: string): Requirement {
   const p = url.split('?')[0];
   if (p === '/api/health' || p === '/api/live' || p === '/api/session' || p === '/api/auth/oidc/login' || p === '/api/auth/oidc/callback') return 'public';
   if (p.startsWith('/api/tokens') || p.startsWith('/api/retention') || p === '/api/maintenance' || p.startsWith('/api/notifications')) return 'admin';
-  if (method === 'DELETE' && /^\/api\/projects\/[^/]+\/?$/.test(p)) return 'admin';
+  if (method === 'DELETE' && /^\/api\/(projects|scenarios)\/[^/]+\/?$/.test(p)) return 'admin';
   if (method === 'GET' || method === 'HEAD') return 'viewer';
   // Anyone who can read a capture can build the quick prompt; the route itself limits Claude analysis by role.
   if (/^\/api\/captures\/[^/]+\/ui-prompt$/.test(p)) return 'viewer';
+  if (/^\/api\/captures\/[^/]+\/ignored-areas$/.test(p) || p.startsWith('/api/ignored-areas/')) return 'reviewer';
   if (p === '/api/captures/review' || p.startsWith('/api/promotions') || p === '/api/references/retirement' || /^\/api\/references\/[^/]+\/rollback$/.test(p)) {
     return 'reviewer';
   }

@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as RMouse
 import { ResizeHandle } from '../components/ResizeHandle';
 import { artifactUrl } from '../lib/api';
 import { useIsPhone } from '../lib/prefs';
-import { canvasOf, clampScale, type CaptureRow, type MaskView, type Mode } from './model';
+import { AreaLayer } from './IgnoreAreas';
+import { canvasOf, clampScale, excludedAreas, type Box, type CaptureRow, type IgnoredArea, type MaskView, type Mode } from './model';
 
 /** One screenshot on the shared canvas. With a gap, its lower part moves down so it lines up with the other image. */
 function Shot({ src, alt, w, h, scale, gap, opacity }: {
@@ -26,10 +27,12 @@ interface StageProps {
   c: CaptureRow; mode: Mode; scale: number; fitScale: number; onScaleChange: (s: number) => void;
   regionCmd: { dir: number; nonce: number } | null; opacity: number; split: number; onSplit: (v: number) => void;
   paneSplit: number; onPaneSplit: (v: number) => void; maskView: MaskView;
+  /** Set while areas to ignore are being drawn: the current screenshot alone, as it was captured. */
+  drawing?: { areas: IgnoredArea[]; draft: Box | null; onDraft: (b: Box) => void } | null;
 }
 
 /** Image workspace: panes share one scale and one scroll position, with wheel zoom, drag pan, double-click zoom and a minimap. */
-export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opacity, split, onSplit, paneSplit, onPaneSplit, maskView }: StageProps) {
+export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opacity, split, onSplit, paneSplit, onPaneSplit, maskView, drawing }: StageProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollers = useRef<(HTMLDivElement | null)[]>([]);
   const phone = useIsPhone();
@@ -50,7 +53,7 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opac
   const refW = c.reference_width ?? curW;
   const refH = c.reference_height ?? curH;
   const { w: allW, h: allH } = canvasOf(c);
-  const curGap = c.alignment?.kind === 'removed' ? c.alignment : null;
+  const curGap = !drawing && c.alignment?.kind === 'removed' ? c.alignment : null;
   const refGap = c.alignment?.kind === 'added' ? c.alignment : null;
   const sized = (w: number, h: number) => ({ width: Math.round(w * scale), height: Math.round(h * scale) });
 
@@ -217,7 +220,7 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opac
   ));
 
   // Excluded regions are drawn on every pane, including the difference image, so nothing is hidden silently.
-  const maskLayer = () => (maskView === 'hide' ? null : c.mask_regions.map((m, i) => (
+  const maskLayer = () => (maskView === 'hide' ? null : excludedAreas(c).map((m, i) => (
     <div key={`mask-${i}`} title={`Excluded from comparison by "${m.selector}"`}
       className={`pointer-events-none absolute ${maskView === 'outline' ? 'border border-dashed border-violet-500' : 'bg-violet-500/25'}`}
       style={{ left: m.x * scale, top: (m.y + (curGap && m.y >= curGap.y ? curGap.height : 0)) * scale, width: m.width * scale, height: m.height * scale }} />
@@ -236,7 +239,7 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opac
           <div className="relative" style={sized(allW, allH)}>
             <Shot src={src} alt={label} w={w} h={h} scale={scale} gap={gap} />
             {extra}
-            {maskLayer()}
+            {!drawing && maskLayer()}
           </div>
         ) : <div className="p-6 text-muted">No image</div>}
       </div>
@@ -244,7 +247,9 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opac
   );
 
   let body: ReactNode;
-  if (mode === 'side') {
+  if (drawing) {
+    body = pane(0, 'Current', curUrl, curW, curH, null, <AreaLayer w={curW} h={curH} scale={scale} {...drawing} />);
+  } else if (mode === 'side') {
     body = (
       <>
         <div className="flex min-w-0" style={{ flex: `0 0 calc(${paneSplit}% - 4px)` }}>{pane(0, 'Reference', refUrl, refW, refH, refGap)}</div>

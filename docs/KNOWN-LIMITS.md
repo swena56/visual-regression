@@ -6,12 +6,13 @@ What the system does on purpose, and where those choices stop working. Read this
 
 - Any pixel change counts as a visual change by default (`maxMismatchPct` = 0). Raising it is a per-project decision and should be recorded in the project's notes.
 - Images are compared after masks are applied. Masked areas are excluded from the mismatch count but still stored.
+- An ignored area is a fixed rectangle in the image. It does not follow content that moves, and it does not help a page that never settles.
 - Stability is judged by pixel-equal consecutive frames. A page that never settles is reported as `unstable`, not as a change, and is never auto-accepted.
 - The Docker image pins Chromium and the fonts to a dated Debian archive, so security updates for the browser arrive only when someone moves that date (README, Updating the browser). Outside Docker, the browser is whatever Puppeteer or `CHROMIUM_PATH` provides. Each capture and reference records the exact browser version, and the Review Queue points out a difference.
 
 ## Reference integrity
 
-- Reference history is append-only, enforced by a database trigger. Rollbacks add a revision; they never rewrite one. The one exception is deleting a whole project, which deletes its history; the audit log keeps a record of the deletion.
+- Reference history is append-only, enforced by a database trigger. Rollbacks add a revision; they never rewrite one. The one exception is deleting a project or a scenario, which deletes its history; the audit log keeps a record of the deletion.
 - Retention keeps runs that sourced a promoted reference, so every current reference can be traced to its source run. Deleting such a run requires deleting the reference history, which the app does not offer.
 - Imported projects start with their references as the first revision, attributed to the importer. Their history before the export is not carried over.
 
@@ -29,7 +30,7 @@ What the system does on purpose, and where those choices stop working. Read this
 
 ## Operations
 
-- Schedules run only where `WORKER_ENABLED=true`. When a scheduled start fails (for example the environment was removed), the dashboard shows the reason under the schedule until a start succeeds. There is no external alerting (email, chat).
+- Schedules run only where `WORKER_ENABLED=true`. When a scheduled start fails (for example the environment was removed), the dashboard shows the reason under the schedule until a start succeeds. A webhook or Slack channel can be told as well (README, Notifications); there is no email.
 - Backups are logical (JSON per table) plus file copies. All tables come from one database snapshot; image files are copied afterwards, so files from runs that finish during the backup may be included without their rows (harmless, and removed by retention). Scripts edited during the backup may be newer than their revision rows.
 - Restore needs an empty, migrated database. It accepts backups from the same or an older server version (newer columns take their defaults), not from a newer one. Stop the app first.
 - The selector check in the debugger runs the scenario's steps for real against the chosen environment (it clicks, types and submits forms). Point it at a test environment.

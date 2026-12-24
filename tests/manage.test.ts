@@ -1,4 +1,4 @@
-// Deleting projects and renaming checkpoints with their references, through the API.
+// Deleting projects and scenarios, ignored areas, and renaming checkpoints with their references, through the API.
 import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,7 +8,7 @@ import { buildApp } from '../src/server/app.js';
 import { config as baseConfig } from '../src/server/config.js';
 import { RecorderManager } from '../src/server/recorder/session.js';
 import { readScript } from '../src/server/scripts/builder.js';
-import { generateToken, hashToken } from '../src/server/security/auth.js';
+import { generateToken, hashToken, requirementFor } from '../src/server/security/auth.js';
 import { promoteCaptures } from '../src/server/services/references.js';
 import { ArtifactStore } from '../src/server/storage/artifacts.js';
 import { artifact, capture } from './helpers/fixtures.js';
@@ -67,6 +67,77 @@ async function setup(o: { steps?: object[]; code?: string; name?: string } = {})
 }
 const rename = (headId: string, key: string) => call('POST', `/api/references/${headId}/rename`, { key });
 const stepsOf = (content: string) => { const r = readScript(content); if (r.mode !== 'visual') throw new Error(r.reason); return r.spec.steps; };
+
+describe('deleting a scenario', () => {
+  it('removes its captures and references, keeps shared runs and other scenarios, and asks for the name', async () => {
+    const p = await setup({ steps: [cap('home')] });
+    const alone = await p.run(['home'], true);
+    const shared = await p.run(['home'], false);
+    const other = (await call('POST', `/api/projects/${p.project}/scenarios`, { name: 'Other', scriptPath: `other-${++n}.mjs`, createTemplate: true })).json().id;
+    await one(`INSERT INTO run_items (run_id, scenario_id, viewport, browser_key, status) VALUES ($1, $2, 'desktop', 'test-browser', 'done') RETURNING id`, [shared.runId, other]);
+    const url = `/api/scenarios/${p.scenario}`;
+    expect((await call('DELETE', url, { name: 'Shopp' })).statusCode).toBe(400);
+    await t.db.query(`UPDATE run_items SET status = 'queued' WHERE id = $1`, [shared.itemId]);
+    expect((await call('DELETE', url, { name: 'Shop' })).json().message).toContain('waiting or running');
+    await t.db.query(`UPDATE run_items SET status = 'done' WHERE id = $1`, [shared.itemId]);
+    expect((await call('DELETE', url, { name: 'Shop' })).json()).toEqual({ ok: true, name: 'Shop', keptScripts: [] });
+    expect(await exists(p.file)).toBe(false);
+    expect((await call('GET', `/api/projects/${p.project}`)).json().scenarios.map((s: any) => s.name)).toEqual(['Other']);
+    expect((await t.db.query('SELECT id FROM runs WHERE project_id = $1', [p.project])).rows).toEqual([{ id: shared.runId }]);
+    expect((await one('SELECT count(*)::int AS n FROM captures WHERE run_id = ANY($1)', [[alone.runId, shared.runId]])).n).toBe(0);
+    expect(await one(`SELECT details->>'name' AS name FROM audit_events WHERE action = 'scenario.delete' AND target = $1`, [p.scenario])).toEqual({ name: 'Shop' });
+    expect((await call('DELETE', url, { name: 'Shop' })).statusCode).toBe(404);
+    // History is still protected everywhere else.
+    await (await setup({ steps: [cap('home')] })).run(['home'], true);
+    await expect(t.db.query('DELETE FROM reference_revisions')).rejects.toThrow(/append-only/);
+  });
+
+  it('keeps a hand-written script', async () => {
+    const p = await setup({ code: 'export default {};' });
+    expect((await call('DELETE', `/api/scenarios/${p.scenario}`, { name: 'Shop' })).json().keptScripts).toEqual([p.file]);
+    expect(await exists(p.file)).toBe(true);
+  });
+});
+
+describe('ignored areas', () => {
+  const area = { x: 1, y: 2, width: 3, height: 4 };
+
+  it('belong to the checkpoint and screen size, stay inside the screenshot, and cover at most half of it', async () => {
+    const p = await setup({ steps: [cap('home')] });
+    const { captures } = await p.run(['home', 'cart'], false);
+    await t.db.query('UPDATE captures SET width = 20, height = 10 WHERE id = ANY($1)', [Object.values(captures)]);
+    const url = `/api/captures/${captures.home}/ignored-areas`;
+    const add = async (a: object) => { const r = await call('POST', url, a); return [r.statusCode, r.json().message]; };
+    expect((await call('POST', url, { ...area, reason: 'advert' })).json()).toMatchObject([{ ...area, reason: 'advert', created_by: 'local-reviewer' }]);
+    expect((await call('GET', `/api/captures/${captures.cart}/ignored-areas`)).json()).toEqual([]);
+    expect(await add({ x: 18, y: 0, width: 3, height: 1 })).toEqual([400, 'the area does not fit in the screenshot, which is 20×10']);
+    expect(await add({ x: 0, y: 0, width: 10, height: 10 })).toEqual([400, expect.stringContaining('at most half')]);
+    expect((await add({ x: 0, y: 0, width: 0, height: 5 }))[0]).toBe(400);
+    expect((await add({ x: 0, y: 0, width: 8, height: 11 - 1 }))[0]).toBe(200);
+
+    // They go along in an export, and come back with an import.
+    const bundle = (await call('GET', `/api/projects/${p.project}/export`)).json();
+    expect(bundle.scenarios[0].ignoredAreas).toHaveLength(2);
+    bundle.project.name += ' copy';
+    bundle.scenarios[0].scriptPath = `copy-${++n}.mjs`;
+    const copy = (await call('POST', '/api/projects/import', bundle)).json().id;
+    expect(await one(`SELECT count(*)::int AS n, max(a.reason) AS reason FROM ignored_areas a JOIN capture_definitions d ON d.id = a.capture_definition_id
+      JOIN scenarios s ON s.id = d.scenario_id WHERE s.project_id = $1`, [copy])).toEqual({ n: 2, reason: 'advert' });
+
+    const [first] = (await call('GET', url)).json();
+    expect((await call('DELETE', `/api/ignored-areas/${first.id}`)).statusCode).toBe(200);
+    expect((await call('DELETE', `/api/ignored-areas/${first.id}`)).statusCode).toBe(404);
+    expect((await call('GET', url)).json()).toHaveLength(1);
+  });
+
+  it('are for reviewers, and deleting a scenario is for administrators', () => {
+    expect(requirementFor('POST', '/api/captures/x/ignored-areas')).toBe('reviewer');
+    expect(requirementFor('DELETE', '/api/ignored-areas/x')).toBe('reviewer');
+    expect(requirementFor('GET', '/api/captures/x/ignored-areas')).toBe('viewer');
+    expect(requirementFor('DELETE', '/api/scenarios/x')).toBe('admin');
+    expect(requirementFor('PUT', '/api/scenarios/x/steps')).toBe('editor');
+  });
+});
 
 describe('deleting a project', () => {
   it('removes its runs, references, history and generated script, and leaves other projects alone', async () => {

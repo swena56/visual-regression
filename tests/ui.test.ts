@@ -533,6 +533,11 @@ describe('web UI', () => {
             await p.keyboard.press('p');
             await p.waitForFunction(() => /ready|excluded/.test(document.querySelector('[role="dialog"]')?.textContent ?? ''));
             await scan(`${where} promote dialog`);
+            await p.keyboard.press('Escape');
+            await p.locator('button[aria-label="More actions"]').click();
+            await p.locator('::-p-xpath(//*[@role="menuitem"][contains(., "Ignore part of this page")])').click();
+            await p.waitForSelector('[data-area-layer]');
+            await scan(`${where} ignoring an area`);
           }
         }
       }
@@ -588,6 +593,62 @@ describe('web UI', () => {
     await shows('The receiver accepted the test message.');
     await p.browserContext().close();
   }, 60_000);
+
+  it('ignores an area drawn on a screenshot from the next run on, and compares it again when asked', async () => {
+    const project = await api<any>('POST', '/api/projects', { name: 'Adverts', settings: { environments: { demo: { baseUrl: `http://127.0.0.1:${DEMO_PORT}` } } } });
+    const scenario = await api<any>('POST', `/api/projects/${project.id}/scenarios`, { name: 'Advert', scriptPath: 'advert.mjs', viewports: ['desktop'], createTemplate: true });
+    const run = async (colour: string) => {
+      const html = `<body style="margin:0;background:white"><div style="position:absolute;left:200px;top:100px;width:300px;height:100px;background:${colour}"></div></body>`;
+      await api('PUT', `/api/scenarios/${scenario.id}/steps`, { spec: { name: 'Advert', tags: [], viewports: ['desktop'], steps: [
+        { type: 'customJs', code: `await page.setContent(${JSON.stringify(html)});` }, { type: 'capture', key: 'page', fullPage: false, mask: [] },
+      ] } });
+      const { id } = await api<any>('POST', `/api/projects/${project.id}/runs`, { environment: 'demo' });
+      await waitFor(async () => (await api('GET', `/api/runs/${id}`)).status === 'completed', 60_000, 'run did not finish');
+      return (await api<any>('GET', `/api/captures?runId=${id}`)).items[0];
+    };
+    const first = await run('red');
+    await api('POST', '/api/promotions', { items: [{ captureId: first.id, expectedRevision: 0 }], comment: 'base' });
+    const changed = await run('blue');
+    expect(changed.status).toBe('visual_change');
+
+    const p = await openAt(1440);
+    const click = (text: string) => p.locator(`::-p-xpath(//button[normalize-space()="${text}"])`).click();
+    const areas = () => api<any[]>('GET', `/api/captures/${changed.id}/ignored-areas`);
+    await p.goto(`${API}/#/review?runId=${changed.run_id}&capture=${changed.id}`);
+    await p.locator('button[aria-label="More actions"]').click();
+    await p.locator('::-p-xpath(//*[@role="menuitem"][contains(., "Ignore part of this page")])').click();
+    const layer = await p.waitForSelector('[data-area-layer]');
+    const at = await layer!.evaluate((el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, scale: r.width / 1440 }; });
+    await p.mouse.move(at.x + 190 * at.scale, at.y + 90 * at.scale);
+    await p.mouse.down();
+    await p.mouse.move(at.x + 510 * at.scale, at.y + 210 * at.scale, { steps: 5 });
+    await p.mouse.up();
+    // While drawing, the shortcuts for decisions do nothing.
+    await p.keyboard.press('a');
+    await click('Ignore this area');
+    await waitFor(async () => (await areas()).length === 1, 10_000, 'the area was not saved');
+    const [drawn] = await areas();
+    for (const [key, value] of Object.entries({ x: 190, y: 90, width: 320, height: 120 })) expect(Math.abs(drawn[key] - value), key).toBeLessThanOrEqual(4);
+    expect((await api<any>('GET', `/api/captures?runId=${changed.run_id}`)).items[0]).toMatchObject({ status: 'visual_change', review_status: 'pending' });
+
+    // The next run leaves it out, and says so on the capture.
+    const next = await run('green');
+    expect(next).toMatchObject({ status: 'passed', mismatch_pixels: 0, raw_mismatch_pixels: 30_000 });
+    await p.goto(`${API}/#/review?runId=${next.run_id}&capture=${next.id}`);
+    await p.waitForSelector('[title*="ignored area"]');
+
+    // Compared again; then the same with the keyboard's way in: the numbers of the change.
+    await p.goto(`${API}/#/review?runId=${changed.run_id}&capture=${changed.id}`);
+    await p.waitForFunction(() => /changed/.test(document.querySelector('main h2')?.closest('header')?.textContent ?? ''));
+    await p.locator('button[aria-label="More actions"]').click();
+    await p.locator('::-p-xpath(//*[@role="menuitem"][contains(., "Ignore part of this page")])').click();
+    await p.locator('::-p-xpath(//button[starts-with(normalize-space(), "Compare again")])').click();
+    await waitFor(async () => (await areas()).length === 0, 10_000, 'the area was not removed');
+    await click('Use the change');
+    // Changed regions are found in blocks of 8 pixels, so the box can be a little larger than the change.
+    expect(await p.$$eval('section[aria-label="Ignored areas"] input[type="number"]', (els) => els.map((e) => (e as HTMLInputElement).value))).toEqual(['200', '96', '304', '104']);
+    await p.browserContext().close();
+  }, 240_000);
 
   it('gives the screenshots most of the window, with the details in a panel and warnings always in view', async () => {
     const p = await openAt(1440);

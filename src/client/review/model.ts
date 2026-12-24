@@ -13,6 +13,8 @@ export interface CaptureRow {
   /** What it was compared with, and the branch whose references the run uses ('' = default branch). */
   change_signature: string | null;
   baseline: string | null; branch: string | null; baseline_branch: string;
+  /** Areas left out of this comparison, set by a reviewer or in the script. */
+  ignore_regions?: Box[] | null;
   mask_regions: MaskRect[]; head_revision: number | null; head_sha256: string | null;
 }
 
@@ -25,6 +27,11 @@ export const BASELINES: Record<string, string> = {
 export const isCurrentReference = (r: CaptureRow) => !!r.head_revision && !!r.current_sha256 && r.head_sha256 === r.current_sha256;
 /** A painted mask (page coordinates) that was excluded from comparison. */
 export interface MaskRect { selector: string; x: number; y: number; width: number; height: number }
+export interface Box { x: number; y: number; width: number; height: number }
+/** An area that later runs do not compare. */
+export interface IgnoredArea extends Box { id: string; reason: string; created_by: string }
+/** Everything that did not count in this comparison: painted masks and ignored areas. */
+export const excludedAreas = (c: CaptureRow): MaskRect[] => [...c.mask_regions, ...(c.ignore_regions ?? []).map((r) => ({ ...r, selector: 'ignored area' }))];
 export type MaskView = 'hide' | 'translucent' | 'outline';
 /** Advanced fields from GET /api/captures/:id, fetched when a capture is opened. */
 export interface CaptureDetail {

@@ -108,10 +108,10 @@ The largest product gap compared with commercial tools.
 - [x] **Diffs for images of different sizes**: the shared part is compared, added or removed areas count as changed and are highlighted.
 - [x] **Recognise moved content**: one inserted or removed section is found and only it is marked. Not covered: several separate insertions in one page, and content that moves without changing the image height (a page shorter than the screen, or a visible-area capture).
 - [x] **Group identical changes**, so one header change across 80 captures is one decision. Different screen widths count as different changes.
-- [ ] **Ignore regions drawn on the image**, saved to the checkpoint, plus per-checkpoint thresholds.
+- [ ] **Ignore regions drawn on the image**, saved to the checkpoint: done. Left: per-checkpoint thresholds.
 - [ ] **Flake handling**: a per-checkpoint flake rate, and quarantine that stays visible.
 - [ ] Assignment and comment threads.
-- [ ] **Archive and delete** for projects and scenarios (D13): archiving both and deleting projects are done. Left: deleting a single scenario.
+- [x] **Archive and delete** for projects and scenarios (D13).
 - [x] **Readability** ("hard to read ui" in `todo.md`): shared components and colours (`src/client/ui/`), one type scale with nothing below 12 px, a bundled font, and loading, empty and error states on every page. The Review page gives most of the window to the screenshots.
 - [x] **Phone and tablet**: every page works from 390 px up, with 44 px touch targets. Editing code, recording, picking selectors and debugging need a larger screen. Left: pinch zoom and panning on a real phone; only an emulated one was tested.
 - [ ] **Accessibility** to WCAG 2.2 AA. Automated checks (axe) pass on every page at three widths in both themes and run in the tests. Keyboard-only use is tested: focus in dialogs, resizing, tables, and single-key shortcuts that can be turned off. Left: a pass by a person using a screen reader.

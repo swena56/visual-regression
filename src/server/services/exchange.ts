@@ -25,6 +25,10 @@ const Bundle = z.object({
     viewports: z.array(z.string().min(1)).min(1).max(20),
     script: z.string().max(2_000_000),
     captures: z.array(z.string().min(1).max(80)).max(500).default([]),
+    ignoredAreas: z.array(z.object({
+      key: z.string().min(1).max(80), viewport: z.string().min(1), reason: z.string().max(300).default(''),
+      x: z.number().int().min(0), y: z.number().int().min(0), width: z.number().int().min(1), height: z.number().int().min(1),
+    })).max(5000).default([]),
     references: z.array(z.object({
       key: z.string().min(1).max(80),
       viewport: z.string().min(1),
@@ -67,9 +71,12 @@ export async function exportProject(
       const bytes = await store.read(c.current_sha256);
       references.push({ key: c.key, viewport: c.viewport, browserKey: c.browser_key, imageBase64: bytes.toString('base64'), sha256: c.current_sha256 });
     }
+    const ignoredAreas = (await db.query(
+      `SELECT d.key, a.viewport, a.reason, a.x, a.y, a.width, a.height FROM ignored_areas a JOIN capture_definitions d ON d.id = a.capture_definition_id
+        WHERE d.scenario_id = $1 ORDER BY d.key, a.viewport, a.created_at, a.id`, [s.id])).rows;
     out.push({
       name: s.name, scriptPath: s.script_path, tags: s.tags, viewports: s.viewports, script,
-      captures: [...new Set(caps.map((c) => c.key))], references,
+      captures: [...new Set(caps.map((c) => c.key))], ignoredAreas, references,
     });
   }
   return {
@@ -139,6 +146,13 @@ export async function importProject(
         for (const key of s.captures) {
           const d = await tx.query('INSERT INTO capture_definitions (scenario_id, key) VALUES ($1, $2) RETURNING id', [sc.rows[0].id, key]);
           defs.set(key, d.rows[0].id);
+        }
+        for (const a of s.ignoredAreas) {
+          const defId = defs.get(a.key);
+          if (!defId) throw new ValidationError(`the ignored area of "${a.key}" has no matching capture in scenario "${s.name}"`);
+          await tx.query(
+            `INSERT INTO ignored_areas (capture_definition_id, viewport, x, y, width, height, reason, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+            [defId, a.viewport, a.x, a.y, a.width, a.height, a.reason, actor]);
         }
         for (const ref of s.references) {
           const defId = defs.get(ref.key);

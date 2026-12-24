@@ -14,7 +14,9 @@ const FITS: { id: Fit; label: string; keys: string }[] = [
 const MASKS: { id: MaskView; label: string }[] = [{ id: 'outline', label: 'Outlined' }, { id: 'translucent', label: 'Tinted' }, { id: 'hide', label: 'Hidden' }];
 
 /** How the images are compared, how large they are drawn, and moving between the changes. */
-export function Toolbar({ phone, mode, hasRef, onMode, fit, scale, onZoom, maskView, onMaskView, regions, onRegion, opacity, onOpacity, split, onSplit }: {
+export function Toolbar({ phone, mode, hasRef, onMode, fit, scale, onZoom, maskView, onMaskView, regions, onRegion, opacity, onOpacity, split, onSplit, drawing = false }: {
+  /** Only the zoom is of use while areas are drawn on the screenshot. */
+  drawing?: boolean;
   phone: boolean; mode: Mode; hasRef: boolean; onMode: (m: Mode) => void;
   fit: Fit; scale: number; onZoom: (fit: Fit, custom?: number) => void;
   maskView: MaskView; onMaskView: (m: MaskView) => void; regions: number; onRegion: (dir: number) => void;
@@ -35,13 +37,13 @@ export function Toolbar({ phone, mode, hasRef, onMode, fit, scale, onZoom, maskV
   );
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1">
-      <Segmented label="Comparison" value={mode} onChange={onMode} className={cx(phone && 'w-full')}
-        options={main.map((id) => { const m = option(id); return { id, label: m.short, title: `${m.label} (${MODES.indexOf(m) + 1})`, disabled: id !== 'current' && !hasRef }; })} />
-      <Menu size="sm" variant={other ? 'secondary' : 'ghost'} label="More views and masks" items={views}>{other ? other.short : 'View'}</Menu>
-      {(mode === 'overlay' || mode === 'highlight') && !phone && range(mode === 'overlay' ? 'Opacity' : 'Highlight', opacity, onOpacity)}
-      {mode === 'slider' && !phone && range('Split', split, onSplit)}
+      {!drawing && <Segmented label="Comparison" value={mode} onChange={onMode} className={cx(phone && 'w-full')}
+        options={main.map((id) => { const m = option(id); return { id, label: m.short, title: `${m.label} (${MODES.indexOf(m) + 1})`, disabled: id !== 'current' && !hasRef }; })} />}
+      {!drawing && <Menu size="sm" variant={other ? 'secondary' : 'ghost'} label="More views and masks" items={views}>{other ? other.short : 'View'}</Menu>}
+      {!drawing && (mode === 'overlay' || mode === 'highlight') && !phone && range(mode === 'overlay' ? 'Opacity' : 'Highlight', opacity, onOpacity)}
+      {!drawing && mode === 'slider' && !phone && range('Split', split, onSplit)}
       <div className="ml-auto flex items-center gap-3">
-        {regions > 0 && (
+        {!drawing && regions > 0 && (
           <div className="flex items-center">
             <span className="mr-1 text-sm text-muted">{phone ? plural(regions, 'change') : plural(regions, 'changed region')}</span>
             <IconButton size="sm" icon="arrowUp" label="Previous changed region" title="Previous changed region (Shift+n)" onClick={() => onRegion(-1)} />
