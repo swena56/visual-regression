@@ -294,9 +294,9 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
                     </thead>
                     <tbody>
                       {g.items.map((h) => (
-                        <tr key={h.id} onClick={() => setSelectedId(h.id)} aria-selected={selectedId === h.id}
+                        <tr key={h.id} onClick={() => setSelectedId(h.id)}
                           className={`cursor-pointer border-t border-slate-200 dark:border-slate-800 ${selectedId === h.id ? 'bg-blue-50 dark:bg-slate-800' : 'hover:bg-slate-50 dark:hover:bg-slate-900'}`}>
-                          <td className="py-1.5 pr-2">{checkpointLabel(h)}</td>
+                          <td className="py-1.5 pr-2"><button aria-pressed={selectedId === h.id} className="text-left">{checkpointLabel(h)}</button></td>
                           <td className="pr-2">{h.project_name}</td>
                           <td className="pr-2">{h.viewport}</td>
                           <td className="pr-2">{h.browser_key}</td>

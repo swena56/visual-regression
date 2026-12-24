@@ -76,6 +76,8 @@ const identityIs = (want: string) => page.waitForFunction((w) => {
 /** Text of the element, or '' when it is absent. */
 const textOf = (sel: string) => page.$eval(sel, (el) => (el as HTMLElement).innerText).catch(() => '');
 
+const textContent = (sel: string) => page.$eval(sel, (el) => el.textContent ?? '');
+
 async function openReview(runId = firstRunId): Promise<void> {
   await page.goto(`${API}/#/review?runId=${runId}`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('main h2', { timeout: 30_000 });
@@ -423,6 +425,61 @@ describe('web UI', () => {
     await page.waitForFunction(() => document.body.innerText.includes('Promoted 2 references'), { timeout: 15_000 });
     const heads = await api<any[]>('GET', `/api/references?projectId=${project.id}`);
     expect(Object.fromEntries(heads.map((h) => [h.key, h.current_revision]))).toEqual({ home: 2, about: 2, contact: 1 });
+  }, 120_000);
+
+  it('can be used with the keyboard alone', async () => {
+    const focused = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent?.trim() ?? '');
+    const inDialog = () => page.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'));
+    await openReview();
+    await page.locator('::-p-xpath(//button[normalize-space()="All"])').click();
+
+    // Tab stays inside an open dialog, in both directions, and the focus goes back where it was.
+    await page.focus('button[title^="Previous"]');
+    await page.keyboard.type('?');
+    await page.waitForSelector('[role="dialog"][aria-label="Keyboard shortcuts"]');
+    for (let i = 0; i < 6; i++) { await page.keyboard.press('Tab'); expect(await inDialog()).toBe(true); }
+    await page.keyboard.down('Shift');
+    for (let i = 0; i < 6; i++) { await page.keyboard.press('Tab'); expect(await inDialog()).toBe(true); }
+    await page.keyboard.up('Shift');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('[role="dialog"]', { hidden: true });
+    expect(await page.evaluate(() => document.activeElement?.getAttribute('title'))).toMatch(/^Previous/);
+
+    // Shortcuts go on working after a checkbox was ticked, and the open capture is announced.
+    await page.focus('input[aria-label^="Select desktop"]');
+    await page.keyboard.press('Space');
+    const before = await textContent('main [role="status"]');
+    await page.keyboard.press('j');
+    await waitFor(async () => (await textContent('main [role="status"]')) !== before, 10_000, 'j did nothing while a checkbox had the focus');
+
+    // The capture list can be resized.
+    const handle = '[role="separator"][aria-label="Resize capture list"]';
+    const width = () => page.$eval(handle, (el) => Number(el.getAttribute('aria-valuenow')));
+    const old = await width();
+    await page.focus(handle);
+    await page.keyboard.press('ArrowRight');
+    await waitFor(async () => (await width()) === old + 20, 5_000, 'the arrow key did not resize the list');
+
+    // Single-key shortcuts can be turned off, so that a stray key approves nothing.
+    await page.keyboard.type('?');
+    await page.locator('[role="dialog"] input[type="checkbox"]').click();
+    await page.keyboard.press('Escape');
+    const now = await textContent('main [role="status"]');
+    await page.keyboard.press('j');
+    await page.keyboard.press('p');
+    await new Promise((r) => setTimeout(r, 500));
+    expect([await textContent('main [role="status"]'), await page.$('[role="dialog"]')]).toEqual([now, null]);
+    await page.evaluate(() => localStorage.removeItem('vr.review.singleKeys'));
+
+    // A reference can be opened from the table.
+    await page.evaluate(() => localStorage.setItem('vr.refs.view', '"table"'));
+    await page.goto(`${API}/#/references`, { waitUntil: 'domcontentloaded' });
+    await page.reload({ waitUntil: 'networkidle0' });
+    await page.focus('tbody button');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('tbody button[aria-pressed="true"]');
+    expect(await focused()).not.toBe('');
+    await page.evaluate(() => localStorage.removeItem('vr.refs.view'));
   }, 120_000);
 
   it('has no accessibility problems that can be found automatically, in either theme', async () => {

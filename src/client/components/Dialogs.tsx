@@ -1,3 +1,4 @@
+import { useModal } from '../lib/modal';
 import { useEffect, useRef, useState } from 'react';
 
 /**
@@ -64,6 +65,7 @@ function queueKey(r: Request) {
 }
 
 function DialogView({ req, onDone }: { req: Request; onDone: () => void }) {
+  const modalRef = useModal<HTMLDivElement>();
   const { opts } = req;
   const p = req.kind === 'prompt' ? req.opts : null;
   const [value, setValue] = useState(p?.defaultValue ?? '');
@@ -104,7 +106,7 @@ function DialogView({ req, onDone }: { req: Request; onDone: () => void }) {
   return (
     <div className="fixed inset-0 z-[60] flex items-start justify-center bg-slate-950/40 p-4 pt-[14vh] backdrop-blur-[1px]"
       onMouseDown={(e) => { if (e.target === e.currentTarget) finish(false); }}>
-      <div role="dialog" aria-modal="true" aria-labelledby="vr-dialog-title"
+      <div ref={modalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="vr-dialog-title"
         className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
         <h2 id="vr-dialog-title" className="text-base font-semibold">{opts.title}</h2>
         {opts.message && <p className="mt-1.5 whitespace-pre-line text-sm text-slate-600 dark:text-slate-300">{opts.message}</p>}

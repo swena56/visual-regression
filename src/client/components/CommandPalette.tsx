@@ -1,9 +1,11 @@
+import { useModal } from '../lib/modal';
 import { useEffect, useState, type KeyboardEvent } from 'react';
 
 export interface PaletteItem { id: string; label: string; hint?: string; run: () => void }
 
 /** Ctrl+K palette: type to filter, arrows to move, Enter to run, Escape to close. */
 export function CommandPalette({ items, onClose }: { items: PaletteItem[]; onClose: () => void }) {
+  const modalRef = useModal<HTMLDivElement>();
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
   const q = query.trim().toLowerCase();
@@ -20,7 +22,7 @@ export function CommandPalette({ items, onClose }: { items: PaletteItem[]; onClo
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 pt-24" onMouseDown={onClose}>
-      <div role="dialog" aria-label="Command palette" onMouseDown={(e) => e.stopPropagation()}
+      <div ref={modalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Command palette" onMouseDown={(e) => e.stopPropagation()}
         className="w-full max-w-lg overflow-hidden rounded-lg border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
         <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={onKey}
           placeholder="Jump to a page or change a setting…"

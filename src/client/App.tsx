@@ -164,7 +164,7 @@ export function App() {
       </aside>
 
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {notice && <p className="cursor-pointer border-b border-red-200 bg-red-50 px-3 py-1 text-xs text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-200" onClick={() => setNotice(null)}>{notice}</p>}
+        {notice && <div role="alert" className="flex justify-between border-b border-red-200 bg-red-50 px-3 py-1 text-xs text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-200"><span>{notice}</span><button onClick={() => setNotice(null)} aria-label="Dismiss"><Icon name="close" size={14} /></button></div>}
         <div className="min-h-0 flex-1">
           {active === 'dashboard' && <DashboardPage navigate={navigate} onError={onError} />}
           {active === 'projects' && <ProjectsPage navigate={navigate} initialProjectId={params.get('id')} initialScenarioId={params.get('scenario')} />}

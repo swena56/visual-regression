@@ -4,6 +4,8 @@ import { plural } from '../lib/format';
 import { api, ApiError, artifactUrl, thumbUrl } from '../lib/api';
 import { Badge } from './RunsPage';
 import { usePersisted } from '../lib/prefs';
+import { ResizeHandle } from '../components/ResizeHandle';
+import { useModal } from '../lib/modal';
 import { Icon } from '../components/Icon';
 import { UiPromptDialog } from '../components/UiPromptDialog';
 
@@ -190,6 +192,7 @@ export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
   const [uiPromptFor, setUiPromptFor] = useState<CaptureRow | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [help, setHelp] = useState(false);
+  const [singleKeys, setSingleKeys] = usePersisted<boolean>('vr.review.singleKeys', true);
   const [guided, setGuided] = usePersisted<boolean>('vr.review.guided', true);
   const [listWidth, setListWidth] = usePersisted<number>('vr.review.listWidth', 340);
   const [mode, setMode] = usePersisted<Mode>('vr.review.mode', 'side');
@@ -466,12 +469,14 @@ export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
       if (uiPromptFor) return; // the dialog handles its own keys
       if (help) { if (e.key === 'Escape' || e.key === '?') setHelp(false); return; }
       const t = e.target as HTMLElement;
-      if (t.closest('input, textarea, select, [contenteditable="true"]')) {
+      // A ticked checkbox keeps the focus; the shortcuts must go on working then.
+      if (t.closest('input:not([type="checkbox"]), textarea, select, [contenteditable="true"]')) {
         if (e.key === 'Escape') t.blur();
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const k = e.key;
+      if (!singleKeys && !['ArrowDown', 'ArrowUp', 'Escape'].includes(k)) return;
       // Keys that open a dialog with a focused text field must not also type themselves into it.
       if (['p', 'P', 'r', 'u', 'e', '?'].includes(k)) e.preventDefault();
       if (k === 'j' || k === 'ArrowDown') { e.preventDefault(); moveActive(1, e.shiftKey); }
@@ -518,7 +523,7 @@ export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
           </div>
           <div className="flex flex-wrap gap-1">
             {QUICK.map((q) => (
-              <button key={q.id} onClick={() => { setQuick(q.id); setOffset(0); }}
+              <button key={q.id} aria-pressed={quick === q.id} onClick={() => { setQuick(q.id); setOffset(0); }}
                 className={`rounded-full border px-2 py-0.5 ${quick === q.id ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-300 text-slate-600 hover:border-slate-400 dark:border-slate-700 dark:text-slate-300'}`}>
                 {q.label}
               </button>
@@ -642,18 +647,13 @@ export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
       </section>
 
       {!fullscreen && (
-        <div role="separator" aria-orientation="vertical" aria-label="Resize capture list" title="Drag to resize"
-          onPointerDown={(e: RPointerEvent) => {
-            const startX = e.clientX, startW = listWidth;
-            const move = (ev: PointerEvent) => setListWidth(Math.min(640, Math.max(240, startW + ev.clientX - startX)));
-            const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
-            window.addEventListener('pointermove', move);
-            window.addEventListener('pointerup', up);
-          }}
-          className="w-1 shrink-0 cursor-col-resize hover:bg-blue-400/60" />
+        <ResizeHandle label="Resize capture list" value={listWidth} min={240} max={640} step={20} onChange={setListWidth}
+          fromPointer={(e) => { const startX = e.clientX; return (x) => listWidth + x - startX; }} />
       )}
 
       <section className="flex min-w-0 flex-1 flex-col">
+        {/* Read out by screen readers: the result of an action, and which capture is open now. */}
+        <p role="status" className="sr-only">{notice} {active && `${active.scenario_name}, ${active.key}, ${active.viewport}, ${active.status.replace('_', ' ')}, ${activeIndexLabel(allOrder, active.id)}`}</p>
         {error && <div role="alert" className="m-2 flex items-start justify-between gap-2 rounded border border-red-300 bg-red-50 p-2 text-xs text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
           <span>{error}</span><button onClick={() => setError(null)} aria-label="Dismiss" className="shrink-0"><Icon name="close" size={14} /></button></div>}
         {notice && !error && <div className="flex items-center justify-between px-3 pt-2 text-xs text-emerald-700 dark:text-emerald-300"><span>{notice}</span>
@@ -857,7 +857,7 @@ export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
             void load();
           }} />
       )}
-      {help && <ShortcutHelp onClose={() => setHelp(false)} />}
+      {help && <ShortcutHelp enabled={singleKeys} onEnable={setSingleKeys} onClose={() => setHelp(false)} />}
     </div>
   );
 }
@@ -1080,16 +1080,8 @@ function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opacity, sp
     body = (
       <>
         <div className="flex min-w-0" style={{ flex: `0 0 calc(${paneSplit}% - 4px)` }}>{pane(0, 'Reference', refUrl, refW, refH, refGap)}</div>
-        <div role="separator" aria-orientation="vertical" aria-label="Resize comparison panels" title="Drag to resize the panels"
-          onPointerDown={() => {
-            const box = rootRef.current?.getBoundingClientRect();
-            if (!box) return;
-            const move = (ev: PointerEvent) => onPaneSplit(Math.min(80, Math.max(20, ((ev.clientX - box.left) / box.width) * 100)));
-            const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
-            window.addEventListener('pointermove', move);
-            window.addEventListener('pointerup', up);
-          }}
-          className="w-1 shrink-0 cursor-col-resize rounded hover:bg-blue-400/60" />
+        <ResizeHandle label="Resize comparison panels" value={paneSplit} min={20} max={80} step={5} onChange={onPaneSplit} className="rounded"
+          fromPointer={() => { const box = rootRef.current!.getBoundingClientRect(); return (x) => ((x - box.left) / box.width) * 100; }} />
         <div className="flex min-w-0 flex-1">{pane(1, 'Current', curUrl, curW, curH, curGap)}</div>
       </>
     );
@@ -1175,18 +1167,23 @@ function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opacity, sp
   );
 }
 
-function ShortcutHelp({ onClose }: { onClose: () => void }) {
+function ShortcutHelp({ enabled, onEnable, onClose }: { enabled: boolean; onEnable: (on: boolean) => void; onClose: () => void }) {
+  const ref = useModal<HTMLDivElement>();
   const [q, setQ] = useState('');
   const shown = SHORTCUTS.filter(([keys, desc]) => `${keys} ${desc}`.toLowerCase().includes(q.trim().toLowerCase()));
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-6" onMouseDown={onClose}>
-      <div role="dialog" aria-label="Keyboard shortcuts" onMouseDown={(e) => e.stopPropagation()}
+      <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" onMouseDown={(e) => e.stopPropagation()}
         className="flex max-h-[80vh] w-full max-w-md flex-col rounded-lg border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
         <div className="space-y-2 border-b border-slate-200 p-3 dark:border-slate-800">
           <div className="flex items-center justify-between"><h2 className="font-semibold">Keyboard shortcuts</h2>
             <button onClick={onClose} aria-label="Close" className="text-muted"><Icon name="close" size={16} /></button></div>
           <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search shortcuts"
             className="w-full rounded border border-slate-300 bg-transparent px-2 py-1 text-sm dark:border-slate-700" />
+          <label className="flex items-start gap-2 text-xs">
+            <input type="checkbox" className="mt-0.5" checked={enabled} onChange={(e) => onEnable(e.target.checked)} />
+            <span>Use these single-key shortcuts <span className="block text-muted">Turn off if you use speech input or press keys by accident. The up and down arrows and Esc always work.</span></span>
+          </label>
         </div>
         <ul className="overflow-auto p-2 text-sm">
           {shown.map(([keys, desc]) => (
@@ -1204,6 +1201,7 @@ function ShortcutHelp({ onClose }: { onClose: () => void }) {
 function PromoteDialog({ captureIds, approveFirst, onClose, onDone }: {
   captureIds: string[]; approveFirst: boolean; onClose: () => void; onDone: (n: number, ids: string[]) => void;
 }) {
+  const ref = useModal<HTMLDivElement>();
   const [preview, setPreview] = useState<PreviewRow[] | null>(null);
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false);
@@ -1265,7 +1263,7 @@ function PromoteDialog({ captureIds, approveFirst, onClose, onDone }: {
   }, []);
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-6" role="dialog" aria-modal="true" aria-label="Promote to reference">
+    <div ref={ref} tabIndex={-1} className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-6 outline-none" role="dialog" aria-modal="true" aria-label="Promote to reference">
       <div className="flex max-h-[85vh] w-full max-w-4xl flex-col rounded-lg bg-white shadow-2xl dark:bg-slate-900">
         <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
           <h2 className="font-semibold">{approveFirst ? 'Approve and promote to reference' : 'Promote to reference'}</h2>

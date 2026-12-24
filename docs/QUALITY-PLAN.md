@@ -113,7 +113,7 @@ The largest product gap compared with commercial tools.
 - [ ] Assignment and comment threads.
 - [ ] **Archive and delete** for projects and scenarios (D13): archiving is done. Left: deleting.
 - [ ] **Readability** ("hard to read ui" in `todo.md`): contrast is fixed; left: type scale, density, empty and error states.
-- [ ] **Accessibility** to WCAG 2.2 AA. Automated checks (axe) pass on every page in both themes and run in the tests. Left: a manual pass with a screen reader and keyboard only.
+- [ ] **Accessibility** to WCAG 2.2 AA. Automated checks (axe) pass on every page in both themes and run in the tests. Keyboard-only use is tested: focus in dialogs, resizing, tables, and single-key shortcuts that can be turned off. Left: a pass by a person using a screen reader.
 - [ ] Live updates by Server-Sent Events instead of polling.
 - [ ] Split `ReviewPage.tsx` (1,233 lines) and `ScenarioStudio.tsx` (1,171) before adding to them.
 - [ ] Run the tool on its own UI.

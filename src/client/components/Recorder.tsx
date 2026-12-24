@@ -1,3 +1,4 @@
+import { useModal } from '../lib/modal';
 import { useEffect, useRef, useState } from 'react';
 import { plural } from '../lib/format';
 import { api, ApiError } from '../lib/api';
@@ -440,8 +441,9 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
 }
 
 function Shell({ title, children, onClose, wide }: { title: string; children: React.ReactNode; onClose: () => void; wide?: boolean }) {
+  const modalRef = useModal<HTMLDivElement>();
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-auto bg-black/50 p-4" role="dialog" aria-label={title}>
+    <div ref={modalRef} tabIndex={-1} className="fixed inset-0 z-50 flex items-start justify-center overflow-auto bg-black/50 p-4 outline-none" role="dialog" aria-modal="true" aria-label={title}>
       <div className={`mt-8 w-full rounded-lg bg-white p-4 shadow-xl dark:bg-slate-900 ${wide ? 'max-w-6xl' : 'max-w-2xl'}`}>
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-lg font-semibold">{title}</h2>

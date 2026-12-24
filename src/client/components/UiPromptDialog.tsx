@@ -1,3 +1,4 @@
+import { useModal } from '../lib/modal';
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, artifactUrl } from '../lib/api';
 
@@ -11,6 +12,7 @@ interface AiStatus { available: boolean; model: string; dailyLimit: number; used
 export function UiPromptDialog({ captureId, title, screenshotSha, onClose }: {
   captureId: string; title: string; screenshotSha: string | null; onClose: () => void;
 }) {
+  const modalRef = useModal<HTMLDivElement>();
   const [ai, setAi] = useState<AiStatus | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const [result, setResult] = useState<UiPromptResult | null>(null);
@@ -74,7 +76,7 @@ export function UiPromptDialog({ captureId, title, screenshotSha, onClose }: {
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-6" role="dialog" aria-modal="true" aria-label="UI clean-up prompt"
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-6" ref={modalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="UI clean-up prompt"
       onMouseDown={onClose}>
       <div className="flex max-h-[85vh] w-full max-w-3xl flex-col rounded-lg bg-white shadow-2xl dark:bg-slate-900" onMouseDown={(e) => e.stopPropagation()}>
         <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">

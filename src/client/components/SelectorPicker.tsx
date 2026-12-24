@@ -1,3 +1,4 @@
+import { useModal } from '../lib/modal';
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../lib/api';
 import { useLiveFrame } from '../lib/liveFrame';
@@ -40,6 +41,7 @@ export function SelectorPicker({ projectId, environments, viewports, defaultView
   startPath: string; initial: string; title: string;
   onPick: (selector: string) => void; onClose: () => void;
 }) {
+  const modalRef = useModal<HTMLDivElement>();
   const [env, setEnv] = useState(live?.environment ?? environments[0] ?? '');
   const [viewport, setViewport] = useState(live?.viewport ?? (defaultViewport && viewports.includes(defaultViewport) ? defaultViewport : viewports[0] ?? ''));
   const [path, setPath] = useState(startPath);
@@ -160,7 +162,7 @@ export function SelectorPicker({ projectId, environments, viewports, defaultView
   const typedView = typedCheck && typedCheck.selector === typed.trim() ? describeCheck(typedCheck) : null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-auto bg-black/50 p-4" role="dialog" aria-label="Pick a selector">
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-auto bg-black/50 p-4" ref={modalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Pick a selector">
       <div className={`mt-8 w-full rounded-lg bg-white p-4 shadow-xl dark:bg-slate-900 ${live ? 'max-w-6xl' : 'max-w-2xl'}`}>
         <div className="mb-3 flex items-center justify-between">
           <h2 className="font-semibold">{title}</h2>
