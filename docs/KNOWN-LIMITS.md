@@ -4,11 +4,15 @@ What the system does on purpose, and where those choices stop working. Read this
 
 ## Visual comparison
 
-- Any pixel change counts as a visual change by default (`maxMismatchPct` = 0). Raising it is a per-project decision and should be recorded in the project's notes.
+- Any pixel change counts as a visual change by default (`maxMismatchPct` = 0). It can be raised for the project, or for one checkpoint with a reason.
 - Images are compared after masks are applied. Masked areas are excluded from the mismatch count but still stored.
+- A mask is as large as the element it covers. If the changing text also changes the size of the element, the mask changes with it and the page still does not settle: mask a parent with a fixed size instead.
 - An ignored area is a fixed rectangle in the image. It does not follow content that moves, and it does not help a page that never settles.
 - Stability is judged by pixel-equal consecutive frames. A page that never settles is reported as `unstable`, not as a change, and is never auto-accepted.
 - The Docker image pins Chromium and the fonts to a dated Debian archive, so security updates for the browser arrive only when someone moves that date (README, Updating the browser). Outside Docker, the browser is whatever Puppeteer or `CHROMIUM_PATH` provides. Each capture and reference records the exact browser version, and the Review Queue points out a difference.
+
+- Setting a checkpoint aside means a real change there can be released unnoticed until the end date. It is limited to 90 days and always listed, but nothing reminds you when it ends: the checkpoint simply counts again.
+- A pass on retry counts as a pass. It is labelled, and the first result stays visible, so check **Insights** for checkpoints that need it often.
 
 ## What changed on a page
 
@@ -56,6 +60,7 @@ What the system does on purpose, and where those choices stop working. Read this
 - Without **Carry approvals over**, a change approved on a branch is approved again after the merge. With it, an identical image is accepted even if that branch was never merged.
 - References of merged or abandoned branches are kept, with their images, because the history is append-only.
 - Commit statuses are sent to GitHub only.
+- When a run for another commit starts on a side branch, unfinished runs for that branch stop. Starting CI again for an old commit therefore stops the run of the newest one.
 
 ## Data
 

@@ -8,6 +8,5 @@
 - [x] enter key to answer promote model
 - [x] cleaner polished ui
 - [x] hard to read ui
-- [ ] optional navigation scripting
+- [x] optional navigation scripting (Start with…, a step group that runs before a scenario)
 - [x] set browser data by pasting a curl command, alternative to login
-- [ ] 

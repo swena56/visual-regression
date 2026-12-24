@@ -7,6 +7,8 @@ Written 2026-12-22 from a review of the working tree (uncommitted changes on top
 
 **2026-12-24.** Changes and failures are now explained, and trends are measured. What follows for review, noise and CI is in [VISUAL-QUALITY-ROADMAP.md](VISUAL-QUALITY-ROADMAP.md).
 
+**1.0.** The unchecked boxes below are not planned for 1.0. The reasons are in [ROADMAP.md](ROADMAP.md#not-in-10).
+
 ## Where it stands
 
 The core is strong: distinct failure classes, strict stability checks, all-or-nothing promotion, append-only history, SSO, backup and restore. Typecheck and build pass, and so do all 151 tests.

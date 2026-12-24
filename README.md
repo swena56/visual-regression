@@ -6,7 +6,7 @@ A self-hosted visual regression workstation: author Puppeteer capture scripts, r
 
 This covers **Phases 1, 2 and 3** of the product brief.
 
-Remaining work is in [docs/ROADMAP.md](docs/ROADMAP.md). Limits and the reasons for current choices are in [docs/KNOWN-LIMITS.md](docs/KNOWN-LIMITS.md). Everything listed under "Built" is covered by automated tests (unit, PostgreSQL-backed, and end-to-end against real Chrome).
+Changes are in [CHANGELOG.md](CHANGELOG.md), and what 1.0 leaves out is in [docs/ROADMAP.md](docs/ROADMAP.md). Limits and the reasons for current choices are in [docs/KNOWN-LIMITS.md](docs/KNOWN-LIMITS.md). Everything listed under "Built" is covered by automated tests (unit, PostgreSQL-backed, and end-to-end against real Chrome).
 
 **Built**
 - Projects with environments, viewports, comparison and stability settings (validated JSON).
@@ -230,11 +230,18 @@ Changes are rated **high** (a control or heading was removed, the page became wi
 
 The rating helps you review. It never decides whether a capture passes: that depends on the pixels alone. A change has no rating when the page behind its reference is not known, which is the case for references made before this was added. They get one with the next run that matches them exactly.
 
-For an unstable page, the panel names the element that keeps changing and the selector that would mask it.
+For an unstable page, the panel names the element that keeps changing. **Mask** adds it to the capture step as a new script revision (editor role). In a hand-written script or a shared step group nothing is changed for you: you are shown what to add and where. After masking, the next run may need one new approval, because the mask itself changes the image.
+
+### A checkpoint that is noisy
+
+**More actions → Limits and setting aside** (reviewer role) has two ways to deal with one unreliable checkpoint without making the whole project less strict. Both apply to all its screen sizes, from the next run on, and are in the audit log.
+
+- **Limits**: its own allowed difference and colour tolerance, with a reason. Each capture stores the values it was compared with.
+- **Set aside**: until a date (90 days at most) and with a reason, it is still captured and listed but does not make a run fail. A script that fails and a page that is not captured still count, and a run in which everything is set aside is `incomplete`. Results of earlier runs do not change. Insights lists what is set aside.
 
 ## Insights
 
-**Projects → Insights** shows, for the last 14 to 365 days: checkpoints that are unreliable, components that change most, how long decisions take, how long scenarios run, and how much is covered. Everything is counted from stored runs, so runs deleted by retention are missing. *Came and went* means a checkpoint changed once and passed again right after, against the same reference and with the same script.
+**Projects → Insights** shows, for the last 14 to 365 days: checkpoints that are unreliable, components that change most, how long decisions take, how long scenarios run, and how much is covered. Everything is counted from stored runs, so runs deleted by retention are missing. *Came and went* means a checkpoint changed once and passed again right after, against the same reference and with the same script; the elements that differed are named.
 
 ## UI clean-up prompts
 
@@ -278,10 +285,15 @@ All routes are under `/api`. Once access control is on (see below), send `Author
 | GET | `/runs/:id` | Run with its outcome, items, diagnostics, and capture counts by status |
 | GET | `/runs/:id/verdict` | `pass`, `fail`, `incomplete` or `pending` for the whole run, with reasons and counts |
 | POST | `/runs/:id/cancel` | Cancel queued items and terminate running browsers |
-| GET | `/captures` | Filtered captures (`projectId`, `runId`, `status`, `reviewStatus`, `viewport`, `minMismatchPct`, `limit`, `offset`) |
+| POST | `/runs/:id/retry` | Repeat what failed or was unstable in a finished run |
+| GET | `/captures` | Filtered captures (`projectId`, `runId`, `status`, `reviewStatus`, `viewport`, `minMismatchPct`, `aside`, `superseded`, `limit`, `offset`) |
 | GET | `/captures/:id` | Capture with diagnostics and comparison configuration |
 | GET / POST | `/captures/:id/ignored-areas` | List the areas later runs do not compare for this checkpoint and screen size, or add one: `{ x, y, width, height, reason? }` in image pixels (reviewer role) |
 | DELETE | `/ignored-areas/:id` | Compare the area again from the next run on (reviewer role) |
+| GET | `/captures/:id/checkpoint` | The limits of its checkpoint, and whether it is set aside |
+| PUT | `/captures/:id/limits` | `{ maxMismatchPct, colorThreshold, reason }`; null for the project's value (reviewer role) |
+| PUT / DELETE | `/captures/:id/aside` | `{ until, reason }`: set the checkpoint aside, or count it again (reviewer role) |
+| POST | `/captures/:id/mask` | `{ selector }`: mask an element that kept the page from settling (editor role) |
 | POST | `/captures/review` | `{ captureIds, decision: approved or rejected or pending, comment }` |
 | POST | `/promotions/preview` | Eligibility and revisions for `{ captureIds }` (no writes) |
 | POST | `/promotions` | `{ items: [{ captureId, expectedRevision }], comment }`. Returns 409 on conflict and writes nothing |
@@ -363,6 +375,10 @@ VR_TOKEN=$VR_CI_TOKEN node scripts/vr-ci.mjs --url https://vr.example.internal -
 | 2 | No result: the run was cancelled, did not finish or took no captures, or there was a usage, network, authorization or server error |
 
 **Missing pages.** A run that finishes without capturing an approved page of the scenarios it ran is `incomplete` (exit code 2), and the output names each page. This catches a deleted capture step or a screen size taken off a scenario. If the page was removed on purpose, choose **Retire** on the run page or on the References page: its image and history are kept, and it comes back by itself if a run captures it again. A run limited to some scenarios, tags or viewports only answers for those. A scenario that loses its tag is not noticed by a run filtered on that tag, so run the whole project regularly.
+
+**Repeating what failed.** `--retry-failed 2` repeats scenario runs that failed or had a capture that never settled, up to two times, and **Retry failed** on the run page does the same by hand. Changed pages are never repeated, because a change that disappears the second time is a problem to look at. The earlier results stay on the run page but no longer count, and a pass on retry is named as such in the output, on the run and in the commit status.
+
+**Outdated commits.** A run for another commit of the same branch cancels unfinished runs of the same project, environment and selection. The older run has no result (exit code 2). This never happens on the default branch or to runs without a commit, and can be turned off in the project settings (**Stop runs for outdated commits**). The server cannot tell which commit is newer: the run started last wins.
 
 The server decides the result over the whole run (`GET /api/runs/:id/verdict`), so use the `vr-ci.mjs` that matches your server version: against an older server without that route it exits 2.
 
@@ -491,6 +507,8 @@ Projects → **Export** downloads one JSON file with the settings, scripts, capt
 
 ## Backup and restore
 
+Step by step instructions for an upgrade, going back, a restore, a full disk and a lost key are in [docs/RUNBOOK.md](docs/RUNBOOK.md).
+
 `npm run backup -- <new-directory>` writes everything the app needs: every table as JSON with checksums, the artifact images, the scripts and a manifest. It refuses to overwrite an existing directory. It runs against any reachable PostgreSQL, so `pg_dump` is not required. Tables are read from one consistent snapshot and streamed row by row, so it can run while the app is up and memory use stays flat for large projects.
 
 ```bash
@@ -542,6 +560,9 @@ npm run typecheck
 - `tests/phase3.test.ts`: access control and token expiry, interval and cron schedules, retention, backup and restore (including from an older schema), export and import, the CI runner, HTTPS and certificate reload, the UI-prompt cache and daily cap, and the image-size backfill.
 - `tests/oidc.test.ts`: single sign-on against a mock OpenID Connect provider: PKCE, state, nonce, signature, audience and expiry checks, role mapping, open-redirect protection, sign-out and session expiry.
 - `tests/explain.test.ts`, `tests/explainUi.test.ts`, `tests/pageDiff.test.ts`, `tests/redact.test.ts`: what changed on a page and its severity, unstable elements, failure screenshots and timelines, removal of secrets, and how all of it looks in the browser.
+- `tests/noise.test.ts`: limits per checkpoint, setting aside, and masking from a result.
+- `tests/retry.test.ts`: repeating what failed without counting anything twice, and stopping outdated runs.
+- `tests/startScript.test.ts`: step groups that run before a scenario.
 - `tests/insights.test.ts`: what counts as flaky, time to a decision, components and coverage.
 - `tests/isolation.test.ts`: scripts that crash, loop or exit, secrets kept from scripts, several workers on one queue, shutdown, and a database outage during a run.
 - `tests/keycloak.test.ts`: sign-in, roles and refusal with a real Keycloak in a browser. Skipped unless `KEYCLOAK_ISSUER` is set; the file says how to start one.

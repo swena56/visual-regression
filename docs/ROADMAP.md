@@ -1,5 +1,21 @@
 # Roadmap: remaining work
 
+**1.0 is done when one trusted team can depend on it.** That is what is built. The list below is left out on purpose, and nothing in it is needed for that goal. It takes precedence over the open items in [QUALITY-PLAN.md](QUALITY-PLAN.md) and [VISUAL-QUALITY-ROADMAP.md](VISUAL-QUALITY-ROADMAP.md).
+
+## Not in 1.0
+
+| Left out | Why | Pick it up when |
+|---|---|---|
+| Comment threads, owners, routing of messages | A small team talks elsewhere, and each capture has one comment | Reviews are divided between people |
+| GitLab and other commit statuses | The team uses GitHub; `vr-ci.mjs` runs anywhere | The code moves |
+| JUnit output and a published CLI | The run page explains a failure better than a test report | Another CI tool has to read results |
+| Firefox, WebKit, high-density screens | One pinned browser is what makes runs repeatable | A fault is missed because it shows in one browser only |
+| A container per script, network allowlists | Scripts are trusted code, written by the team | People outside the team write scripts |
+| Roles per project | Everybody may see every project | A second team joins |
+| S3 storage | Images fit on one disk, and backups include them | They no longer do |
+| A public, versioned API | Only the app and `vr-ci.mjs` use it | Others build on it |
+| ACME, local passwords, single logout | A proxy or certbot, the identity provider and tokens cover these | One of them is refused |
+
 Status as of 2026-12-18, evening (Phases 1–3 built, release checks and an upgrade rehearsal passed). Items are grouped by what blocks them, not by phase number.
 
 ## 1. Release checks: done
@@ -42,9 +58,8 @@ Still open:
 - **Multi-browser and device matrix.** Only the pinned Chromium is used. The `browser_key` column exists for this, but there is no second browser.
 - ~~**Dashboard depth.**~~ Trends, unreliable checkpoints and time to a decision are on the Insights tab of a project (2026-12-24).
 
-## 4. Suggested order
+## 4. To check with real accounts
 
 1. Configure single sign-on against the team's identity provider and test one real sign-in (the code is checked against a mock provider only).
 2. One live Claude call to confirm UI-prompt analysis end to end (VERIFICATION.md I-4).
-3. The remaining section 2 items as they come up in use.
-4. Section 3 only with an explicit decision from the owner.
+3. Pinch zoom in the Review page on a real phone.

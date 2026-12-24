@@ -4,6 +4,8 @@ Written 2026-12-24 from the code on `quality-pass` (`1f9bafc`). The aim is to sh
 
 [QUALITY-PLAN.md](QUALITY-PLAN.md) tracks delivery, security and operations. This document covers review, diagnosis, noise and measurement, and says what each phase needs before it counts as done.
 
+**1.0.** Phases A and B are built, and from phase D repeating what failed and stopping outdated runs. The rest is not planned for 1.0; see [ROADMAP.md](ROADMAP.md#not-in-10).
+
 ## What the review found
 
 The architecture is sound and stays as it is: a Fastify API and worker, PostgreSQL as store and queue, one process and browser per scenario run, images stored by content, and an append-only reference history. No rewrite is needed for anything below.
@@ -69,7 +71,7 @@ The architecture is sound and stays as it is: a Fastify API and worker, PostgreS
 
 **Tests.** `pageDiff`, `redact`, `explain` (real scripts, browser and database), `insights`, and `explainUi` (the web pages, with accessibility checks at 390, 820 and 1440 px).
 
-## Phase B: Less noise
+## Phase B: Less noise (built)
 
 **Depends on** A, for causes, selectors and the flake measure.
 
