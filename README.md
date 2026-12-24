@@ -24,18 +24,19 @@ Remaining work is in [docs/ROADMAP.md](docs/ROADMAP.md). Limits and the reasons 
 - Immutable reference revision history (a database trigger rejects `UPDATE` and `DELETE`), rollback that appends a new revision, and an audit log of sensitive operations.
 - Monaco code editor with JavaScript and TypeScript checking, Puppeteer and SDK autocomplete (declarations served by the API), `env.` completion from project variables, format, and find and replace (built in).
 - Visual scenario builder: 19 step types (navigate, click, enter text, select, hover, key press, scroll, waits, sign-in, network mock, mask, assertions, capture, custom JavaScript), drag-and-drop ordering, duplicate, live generated code. Any step except a capture can be marked optional: if it fails (a cookie banner that only sometimes appears, say), the run logs it and continues. Steps compile to a normal ES module; the file records its own step model and a body hash.
-- Custom code is detected, not discarded: a script edited by hand becomes read-only in the builder, with a clear notice and an explicit "start over" action.
+- Custom code is detected, not discarded: a script edited by hand becomes read-only in the builder, with a clear notice and explicit choices to keep the code as one step or start over.
 - Reusable sign-in profiles. Passwords are encrypted with AES-256-GCM (key from `SECRET_KEY`), returned only as a flag, and resolved on the server at run time, so they never appear in scripts or API responses.
 - Session sign-in from a pasted cURL command, an alternative to filling a login form: copy a request to your app as cURL from a signed-in browser and paste it into a profile. The server keeps only the cookies, encrypted like passwords, and sets them for the request's host before the scenario runs. Other headers such as `Authorization` are not replayed, because Chromium would send them to every origin. An optional success selector fails the run clearly when the session has expired.
 - Script revision history: every save is kept (append-only, enforced by trigger). View and restore; restoring appends a revision.
 - Network mocking (`mockResponse`) and run-wide masks (`mask`) usable from scripts and the builder.
-- Interactive recorder: "Record on live page" opens a headless browser for the chosen environment and viewport, streams a live view, and records clicks, typing, key presses, scrolling, navigation and checkpoints as builder steps. Mask mode marks elements without clicking them; inspect mode lists the selector candidates for an element, each with its match count, so you can pick a unique one. Each recorded step can be tested on the live page, have its selector edited, or be removed. Steps join the scenario only when you choose "Add to scenario".
+- Interactive recorder: **Record** opens a headless browser for the chosen environment and viewport, streams a live view, and records clicks, typing, key presses, scrolling, navigation and checkpoints as builder steps. Mask mode marks elements without clicking them; inspect mode lists the selector candidates for an element, each with its match count, so you can pick a unique one. Each recorded step can be tested on the live page, have its selector edited, or be removed. Steps join the scenario only when you choose "Add to scenario".
 - Recorder limits: sessions live in server memory (a restart ends them), at most `RECORDER_MAX_SESSIONS` run at once (default 2), idle sessions close after 10 minutes, and navigation is limited to the environment's origin.
 - React + Vite + Tailwind client served by the API process; light and dark themes persisted in localStorage.
 
 **Also built** (each has its own section below)
 - Step-by-step debugging of scenario steps and reusable step groups.
 - Access control with API tokens and `viewer`, `editor`, `reviewer` and `admin` roles. Until the first token is created the app runs in open local mode and trusts the reviewer name typed in the UI, so keep it on a private network until then.
+- Works on a phone and a tablet: check runs, approve changes and edit steps. Editing code, recording, picking selectors and debugging need a larger screen.
 - Dashboard with per-project status, schedules (fixed interval or cron in a time zone), and recent runs.
 - CI runner (`scripts/vr-ci.mjs`), storage retention with a cleanup preview, backup and restore, and project export and import.
 - HTTPS (`npm run cert` for a local certificate), a command palette (`Ctrl+K`), light and dark themes, and UI clean-up prompts built from a capture, optionally analysed by Claude.
@@ -92,7 +93,7 @@ npm run demo:site           # demo storefront on :4040
 node examples/seed-demo.mjs # creates the "Demo Shop" project and its scenario
 ```
 
-Open http://127.0.0.1:5173, go to **Projects → Demo Shop → Run all scenarios**, then review in **Review Queue**.
+Open http://127.0.0.1:5173, go to **Projects → Demo Shop → Run all scenarios**, then review in **Review**.
 
 ## Configuration
 
@@ -144,7 +145,7 @@ Project settings (validated on save):
 }
 ```
 
-Environments, `frozenTime`, `randomSeed`, `maxMismatchPct` and `retentionDays` can be edited under **Projects → Project settings**; the rest are set through the API. Projects created in the UI start with a fixed clock and random seed unless you clear that option; projects created through the API do not. Environment addresses must start with `http://` or `https://`.
+Environments, `frozenTime`, `randomSeed`, `maxMismatchPct` and `retentionDays` can be edited under **Projects → Settings**; the rest are set through the API. Projects created in the UI start with a fixed clock and random seed unless you clear that option; projects created through the API do not. Environment addresses must start with `http://` or `https://`.
 
 `maxMismatchPct` defaults to `0`, so any changed pixel is a visual change. Raise it only deliberately, per project, and record why.
 
@@ -207,23 +208,29 @@ Renewed certificates are picked up without a restart: the server checks both fil
 
 ## Editing scenario scripts
 
-Open **Projects**, pick a project, then **Open studio** on a scenario. The studio has the visual step builder, a Monaco code editor with revision history, the recorder, and the step debugger. From the Review Queue, **Edit script** (or `e`) opens the studio for the scenario that made the selected capture.
+Open **Projects**, pick a project, then **Open** on a scenario. The studio fills the window: the steps are on the left, the settings of the chosen step on the right. **Add step** (or `/`) lists every kind of step. **Code** and **History** show the script and its saved revisions, and **Record** and **Debug** use a live page. The code generated from the steps is at the bottom, closed until you open it. From the Review page, **Edit script** (or `e`) opens the studio for the scenario that made the selected capture.
+
+## The Review page
+
+The screenshots take most of the window. The line above them names the checkpoint and says what changed; warnings that affect your decision (unstable, compared with an older reference, other browser version, no reference yet) are always shown there. Everything else about the capture is in the details panel (`i`). The buttons under the image decide on the open capture, or on all selected ones. `?` lists the keyboard shortcuts.
+
+On a phone, tap a capture in the list to open it, pinch to zoom, and use Back to return to the list. One image is shown at a time: the highlights, a slider, the reference or the current one.
 
 ## UI clean-up prompts
 
-In the Review Queue, **UI prompt** (or `u`) turns the selected capture into a prompt for a coding agent. **Quick prompt** is built from the capture details (changed regions, masks, viewport, reviewer comment) with no network call. **Analyze with Claude** sends the screenshot, and the diff image when there is one, to `claude-opus-5-5` from the server, and returns a prioritised list of specific fixes. Only the images and capture details are sent, never environment variables or sign-in passwords. It needs Claude credentials on the server: `ant auth login` plus `AI_ASSIST=true`, or `ANTHROPIC_API_KEY`.
+In the Review page, **UI prompt** in the menu at the top right (or `u`) turns the selected capture into a prompt for a coding agent. **Quick prompt** is built from the capture details (changed regions, masks, viewport, reviewer comment) with no network call. **Analyze with Claude** sends the screenshot, and the diff image when there is one, to `claude-opus-5-5` from the server, and returns a prioritised list of specific fixes. Only the images and capture details are sent, never environment variables or sign-in passwords. It needs Claude credentials on the server: `ant auth login` plus `AI_ASSIST=true`, or `ANTHROPIC_API_KEY`.
 
 Cost controls: analysis needs the editor, reviewer or admin role (viewers get the quick prompt). Each capture's result is saved, so reopening the dialog shows it again at no cost; **Analyze again** asks Claude for a fresh one. The server allows `AI_DAILY_LIMIT` analyses per rolling 24 hours (default 50), and the dialog shows how many have been used. **Cancel** stops waiting, though a request that already reached Claude still finishes on the server and is saved. Each analysis is recorded in the audit log.
 
 ## Reviewing and promoting
 
-1. Filter the Review Queue by status, review state, viewport, or minimum diff percentage.
+1. Filter the Review page by status, review state, viewport, or minimum diff percentage.
 2. Use `j` and `k` to move, `1` to `8` to switch comparison modes (`m` cycles them), `0` to fit to screen, `w` or `h` to fit width or height, `9` for 100%, the mouse wheel to zoom at the pointer, `n` and `Shift+N` for changed regions, and `f` for full screen. Press `?` for the full list, `/` to search, and `Ctrl+K` to jump between pages.
 3. Approve (`a`) or reject with a comment (`r`; Enter confirms, Esc cancels). `d` defers a capture and moves on. With guided review on (the default), a decision moves to the next unreviewed capture. Reviews are recorded on the capture.
 4. Select captures (`x`, the checkboxes, or Shift-click for a range) and press `p`. The dialog previews each change: current revision, proposed image, and eligibility. Ineligible captures (failed, unstable, already promoted, or stale) are listed and excluded. `Shift+P` approves and then promotes.
 5. Confirm. Promotion runs in one transaction. If any reference moved since the comparison, nothing is written and the dialog shows exactly which captures conflict.
 
-Reference history is in **Reference Library**. Restoring an earlier revision appends a new revision that points at the old image.
+Reference history is in **References**. Restoring an earlier revision appends a new revision that points at the old image.
 
 ## HTTP API
 
@@ -291,7 +298,7 @@ npm run token -- list
 npm run token -- revoke ci-storefront
 ```
 
-Tokens are stored as SHA-256 hashes. The last active admin token cannot be revoked. A token can expire (`--expires-days`, or **Expires** on the Admin page, which suggests 90 days): after that it signs no one in, and a sign-in cookie never lasts longer than its token. Expired tokens still count as existing, so the server never falls back to open local mode because tokens lapsed. If every admin token has expired, create a new one with `npm run token -- create` on the server. The web UI signs in with a token and keeps it in an HttpOnly cookie (`SameSite=Strict`). `COOKIE_SECURE` defaults to on when the server runs with TLS; set it to `true` yourself when HTTPS ends at a reverse proxy. Under access control, the reviewer name comes from the token or the signed-in user, and the `X-Reviewer` header is ignored. Every sign-in is written to the audit log (`session.sign_in`, with the method and role).
+Tokens are stored as SHA-256 hashes. The last active admin token cannot be revoked. A token can expire (`--expires-days`, or **Expires** on the Access page, which suggests 90 days): after that it signs no one in, and a sign-in cookie never lasts longer than its token. Expired tokens still count as existing, so the server never falls back to open local mode because tokens lapsed. If every admin token has expired, create a new one with `npm run token -- create` on the server. The web UI signs in with a token and keeps it in an HttpOnly cookie (`SameSite=Strict`). `COOKIE_SECURE` defaults to on when the server runs with TLS; set it to `true` yourself when HTTPS ends at a reverse proxy. Under access control, the reviewer name comes from the token or the signed-in user, and the `X-Reviewer` header is ignored. Every sign-in is written to the audit log (`session.sign_in`, with the method and role).
 
 ### Single sign-on (OIDC)
 
@@ -312,7 +319,7 @@ The sign-in page then shows **Sign in with single sign-on**. The server runs the
 
 ## Scheduled runs
 
-On the Dashboard, add a schedule to a project: an environment and either an interval (5 minutes to 7 days) or a cron expression in a time zone. An interval schedule's first run starts at the next scheduler tick (within 30 seconds), then every interval.
+On the Dashboard, open a project's schedules and add one: an environment and either an interval (5 minutes to 7 days) or a cron expression in a time zone. An interval schedule's first run starts at the next scheduler tick (within 30 seconds), then every interval.
 
 A cron schedule has five fields, `minute hour day-of-month month day-of-week`, evaluated in an IANA time zone (default `UTC`; the form suggests the browser's zone). Fields accept `*`, numbers, ranges, lists, steps and names: `0 6 * * mon-fri` runs at 06:00 on weekdays, `*/30 8-18 * * *` every half hour during the working day, `0 2 1 * *` at 02:00 on the 1st. When both day fields are restricted, either one matching is enough, as in classic cron. A wall-clock time skipped by a daylight-saving jump does not fire that day; one repeated by the jump back fires twice. Expressions that would fire more often than every 5 minutes are refused. The API takes `{"environment": "staging", "cron": "0 6 * * 1-5", "timezone": "Europe/Berlin"}` instead of `intervalMinutes`, and `PATCH /api/schedules/<id>` can switch a schedule between the two kinds. Schedules run only in servers with `WORKER_ENABLED=true`. Pausing a schedule stops it; resuming it waits one full interval rather than running every missed slot. Scheduled runs are attributed to `schedule:<id>` in the audit trail. If a start fails (the environment was removed, the project has no scenarios), the dashboard shows the reason under the schedule until the next successful start.
 
@@ -330,7 +337,7 @@ VR_TOKEN=$VR_CI_TOKEN node scripts/vr-ci.mjs --url https://vr.example.internal -
 | 1 | At least one visual change, missing baseline, unstable capture, or failed script |
 | 2 | No result: the run was cancelled, did not finish or took no captures, or there was a usage, network, authorization or server error |
 
-**Missing pages.** A run that finishes without capturing an approved page of the scenarios it ran is `incomplete` (exit code 2), and the output names each page. This catches a deleted capture step or a screen size taken off a scenario. If the page was removed on purpose, choose **Retire** on the run page or in the Reference Library: its image and history are kept, and it comes back by itself if a run captures it again. A run limited to some scenarios, tags or viewports only answers for those. A scenario that loses its tag is not noticed by a run filtered on that tag, so run the whole project regularly.
+**Missing pages.** A run that finishes without capturing an approved page of the scenarios it ran is `incomplete` (exit code 2), and the output names each page. This catches a deleted capture step or a screen size taken off a scenario. If the page was removed on purpose, choose **Retire** on the run page or on the References page: its image and history are kept, and it comes back by itself if a run captures it again. A run limited to some scenarios, tags or viewports only answers for those. A scenario that loses its tag is not noticed by a run filtered on that tag, so run the whole project regularly.
 
 The server decides the result over the whole run (`GET /api/runs/:id/verdict`), so use the `vr-ci.mjs` that matches your server version: against an older server without that route it exits 2.
 
@@ -344,7 +351,7 @@ A missing baseline counts as needing review, so a new capture fails the build un
 
 ### Branches
 
-Each Git branch has its own references, so two pull requests can change the same page without affecting each other. Set the project's **Default branch** (Projects → Project settings, `main` unless changed). Runs of that branch, and runs without a branch such as those started in the UI or by a schedule, use the project's main references.
+Each Git branch has its own references, so two pull requests can change the same page without affecting each other. Set the project's **Default branch** (Projects → Settings, `main` unless changed). Runs of that branch, and runs without a branch such as those started in the UI or by a schedule, use the project's main references.
 
 A run of any other branch is compared with, in this order:
 
@@ -362,7 +369,7 @@ A run of any other branch is compared with, in this order:
     VR_TOKEN: ${{ secrets.VR_CI_TOKEN }}
 ```
 
-Promoting a capture from a branch run changes that branch's references only; the dialog names the branch. Retiring a page from a branch's run page also affects only that branch. The Reference Library shows the default branch and has a **Branch** filter once other branches have references.
+Promoting a capture from a branch run changes that branch's references only; the dialog names the branch. Retiring a page from a branch's run page also affects only that branch. The References page shows the default branch and has a **Branch** filter once other branches have references.
 
 **After a merge**, the default branch's next run shows the change again, to be approved once more. Turn on **Carry approvals over after a merge** to accept it automatically when the image is identical, to the byte, to one approved on a branch in the last 90 days. The revision is marked `merge` and names the original reviewer. It does not check that the branch was really merged. An image the default branch had before is never brought back this way.
 
@@ -387,7 +394,7 @@ To free the CI job while the tests run, add `--no-wait` and make the status a **
 
 ## Retention
 
-Set `retentionDays` on a project (Projects → Project settings). `npm run retention` previews what would be deleted; `npm run retention -- --apply` deletes it. Or use Access → Preview cleanup in the UI. Set `RETENTION_INTERVAL_HOURS` (for example `24`) to do it automatically; look at the preview first.
+Set `retentionDays` on a project (Projects → Settings). `npm run retention` previews what would be deleted; `npm run retention -- --apply` deletes it. Or use Access → Preview cleanup in the UI. Set `RETENTION_INTERVAL_HOURS` (for example `24`) to do it automatically; look at the preview first.
 
 - Finished runs older than the period are deleted, with their captures.
 - Runs that sourced a promoted reference are kept, so the reference history stays traceable.
@@ -400,7 +407,7 @@ The Docker image pins its base image by digest, and Chromium and the fonts by a 
 
 1. In the `Dockerfile`, set `DEBIAN_SNAPSHOT` to a recent date and update the digest in `NODE_IMAGE` (`docker buildx imagetools inspect node:22-bookworm-slim` prints the current one).
 2. Rebuild, start, and run every project once against pages that have not changed.
-3. In the Review Queue, captures from the new browser say so. Promote the ones that differ only in rendering.
+3. In the Review page, captures from the new browser say so. Promote the ones that differ only in rendering.
 
 ## Export and import
 
@@ -482,7 +489,7 @@ npm run typecheck
 - `tests/compare.test.ts`, `tests/artifacts.test.ts`, `tests/stability.test.ts`: pixel accuracy, dimension handling, ignored regions, artifact integrity and atomicity, unstable classification, and threshold non-relaxation.
 - `tests/references.test.ts`: selective and bulk promotion, all-or-nothing rejection, concurrent promotions of the same head, rollback history, and append-only enforcement.
 - `tests/e2e.test.ts`: starts the real API process and demo site; checks first-run baselines, three consecutive zero-change repeats, the intentional visual change, per-viewport selective promotion, stale-review conflicts, cancellation with browser termination, script-failure classification, the recorder, the step debugger and the selector re-check.
-- `tests/ui.test.ts`: drives the built web UI with Puppeteer: viewer sizing for first-run captures, `j`/`k`, `?`, promote with `p` and Enter, edit-script with `e` (Monaco loads on the Code tab), and the dashboard's pending count. It rebuilds `dist/client` first when the client source is newer.
+- `tests/ui.test.ts`: drives the built web UI with Puppeteer: viewer sizing for first-run captures, `j`/`k`, `?`, promote with `p` and Enter, edit-script with `e` (Monaco loads on the Code tab), the dashboard's pending count, approving a change on a phone, and an accessibility and sideways-scroll check of every page at 390, 820 and 1440 px in both themes. It rebuilds `dist/client` first when the client source is newer.
 - `tests/cron.test.ts`: cron parsing, time zones, and daylight-saving transitions.
 - `tests/phase3.test.ts`: access control and token expiry, interval and cron schedules, retention, backup and restore (including from an older schema), export and import, the CI runner, HTTPS and certificate reload, the UI-prompt cache and daily cap, and the image-size backfill.
 - `tests/oidc.test.ts`: single sign-on against a mock OpenID Connect provider: PKCE, state, nonce, signature, audience and expiry checks, role mapping, open-redirect protection, sign-out and session expiry.
@@ -509,7 +516,7 @@ Not yet covered by automated tests: browser crash recovery.
 - **`script failed to load: Cannot find package ...`**: the scenario imports something that does not resolve from `SCRIPTS_DIR`. Import the SDK as `@visual-regression/sdk`; the server installs it into `SCRIPTS_DIR/node_modules` when it starts, so check that the directory is writable. Other npm packages are not available to scripts unless you install them in `SCRIPTS_DIR`.
 - **`readiness timeout` or a waiting-for-selector error in run detail**: the page did not reach the expected state. Check the item's console and request diagnostics, then fix `waitFor`. Do not raise timeouts to hide a broken page.
 - **`unstable`**: the page kept changing between frames. `stability.changingRegions` on the capture shows where. Mask the dynamic element, freeze its source, or wait for the real end state.
-- **Tiny differences on every run**: usually font rendering or a different browser build. The Review Queue says when a reference was made with another browser version. Pin `BROWSER_KEY`, use the same Chrome everywhere, and avoid comparing across different OS font stacks.
+- **Tiny differences on every run**: usually font rendering or a different browser build. The Review page says when a reference was made with another browser version. Pin `BROWSER_KEY`, use the same Chrome everywhere, and avoid comparing across different OS font stacks.
 - **Chrome fails to start in Docker**: `CHROMIUM_NO_SANDBOX=true` and `shm_size: 1gb` are already set in the image and Compose file.
 - **Runs stuck in `queued`**: check `WORKER_ENABLED` and the server log. Items of cancelled runs are never claimed.
 - **409 on promotion**: a reference changed since the capture was compared. Re-run the scenario or review again; the response lists the stale captures.
@@ -519,7 +526,7 @@ Not yet covered by automated tests: browser crash recovery.
 ```
 src/server/                 Fastify API, worker, capture engine, comparison, storage, services
 src/server/db/migrations/   Append-only SQL migrations (applied at startup)
-src/client/                 React review, runs, projects, and reference UI
+src/client/                 React UI: pages/, review/, projects/ and studio/, built from the shared components in ui/
 sdk/                        Capture SDK (plain ESM, no runtime dependencies)
 demo-site/                  Deterministic demo storefront (DEMO_VARIANT=2 introduces an intentional change)
 examples/                   Example scenario and seed script

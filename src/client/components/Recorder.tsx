@@ -1,9 +1,9 @@
-import { useModal } from '../lib/modal';
 import { useEffect, useRef, useState } from 'react';
 import { plural } from '../lib/format';
 import { api, ApiError } from '../lib/api';
 import { useLiveFrame } from '../lib/liveFrame';
 import { confirmDialog } from './Dialogs';
+import { Button, Dialog, Field, IconButton, Input, Notice, Segmented, Select, Tag, cx } from '../ui';
 import type { Step } from '../../shared/steps';
 
 interface Candidate { selector: string; strategy: string; count: number; unique: boolean }
@@ -267,147 +267,132 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
     await api(`/api/recorder/sessions/${sessionRef.current}/steps`, { body: { type: 'click', selector } });
   });
 
+  const problem = error && <Notice tone="bad" className="mt-3">{error}</Notice>;
+  const title = debugSteps ? 'Debug steps' : 'Record a scenario';
   if (!session) {
     return (
-      <Shell title={debugSteps ? 'Debug steps' : 'Record a scenario'} onClose={cancel}>
+      <Dialog size="lg" title={title} description="The browser stays on the environment's address; links to other sites are blocked." onClose={() => void cancel()} footer={(
+        <>
+          <Button onClick={cancel}>Cancel</Button>
+          <Button variant="primary" disabled={busy || !env || !viewport} onClick={start}>{busy ? 'Starting…' : debugSteps ? (runTo ? `Start and run to step ${runTo + 1}` : 'Start debugging') : 'Start recording'}</Button>
+        </>
+      )}>
         <div className="grid gap-3 sm:grid-cols-3">
-          <label className="text-sm">Environment
-            <select value={env} onChange={(e) => setEnv(e.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900">
-              {environments.map((n) => <option key={n}>{n}</option>)}
-            </select>
-          </label>
-          <label className="text-sm">Viewport
-            <select value={viewport} onChange={(e) => setViewport(e.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900">
-              {viewports.map((n) => <option key={n}>{n}</option>)}
-            </select>
-          </label>
-          <label className="text-sm">Start path
-            <input value={startPath} onChange={(e) => setStartPath(e.target.value)} className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900" />
-          </label>
+          <Field label="Environment"><Select value={env} onChange={(e) => setEnv(e.target.value)}>{environments.map((n) => <option key={n}>{n}</option>)}</Select></Field>
+          <Field label="Viewport"><Select value={viewport} onChange={(e) => setViewport(e.target.value)}>{viewports.map((n) => <option key={n}>{n}</option>)}</Select></Field>
+          <Field label="Start path"><Input value={startPath} onChange={(e) => setStartPath(e.target.value)} /></Field>
         </div>
-        <p className="mt-3 text-sm text-muted">The browser stays on the environment's address; links to other sites are blocked.</p>
-        {debugSteps && runTo !== undefined && runTo > 0 && (
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">Steps 1–{runTo} run automatically after the page opens, then the debugger stops at step {runTo + 1}.</p>
-        )}
-        {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
-        <div className="mt-4 flex justify-end gap-2">
-          <button onClick={cancel} className="rounded border border-slate-300 px-3 py-1.5 text-sm dark:border-slate-700">Cancel</button>
-          <button disabled={busy || !env || !viewport} onClick={start} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40">{busy ? 'Starting…' : debugSteps ? (runTo ? `Start and run to step ${runTo + 1}` : 'Start debugging') : 'Start recording'}</button>
-        </div>
-      </Shell>
+        {debugSteps && runTo !== undefined && runTo > 0 && <p className="mt-3 text-muted">Steps 1–{runTo} run automatically after the page opens, then the debugger stops at step {runTo + 1}.</p>}
+        {problem}
+      </Dialog>
     );
   }
 
-  const modeBtn = (m: Mode, label: string) => (
-    <button key={m} onClick={() => setMode(m)} disabled={busy}
-      className={`rounded px-3 py-1.5 text-sm ${session.mode === m ? 'bg-blue-600 text-white' : 'border border-slate-300 dark:border-slate-700'}`}>{label}</button>
-  );
-
+  const allRun = session.cursor >= session.steps.length;
+  const applies = !!onApply && changedIdx.length > 0;
   return (
-    <Shell title={debugSteps ? 'Debug steps' : 'Record a scenario'} onClose={debugSteps ? closeDebugger : cancel} wide>
+    <Dialog wide title={title} onClose={() => void (debugSteps ? closeDebugger() : cancel())} footer={debugSteps ? (
+      <>
+        <span className="mr-auto text-sm text-muted">{onApply ? 'Selectors fixed here can be applied to the scenario. Nothing is saved until you save it.' : 'Debugging does not change the scenario.'}</span>
+        <Button variant={applies ? 'secondary' : 'primary'} onClick={closeDebugger}>Close debugger</Button>
+        {applies && <Button variant="primary" onClick={applyChanges} disabled={busy}>Apply {plural(changedIdx.length, 'change')}</Button>}
+      </>
+    ) : (
+      <>
+        <span className="mr-auto text-sm text-muted">Nothing is added to the scenario until you choose to.</span>
+        <Button onClick={cancel}>Discard</Button>
+        <Button variant="primary" onClick={finish} disabled={session.steps.length === 0 || busy}>Add {plural(session.steps.length, 'step')} to scenario</Button>
+      </>
+    )}>
       {debugSteps && (
-        <div className="mb-3 flex flex-wrap items-center gap-2 rounded border border-blue-300 bg-blue-50 p-2 text-sm dark:bg-blue-950">
-          <span className="mr-auto">
-            {session.cursor >= session.steps.length
-              ? 'All steps have run.'
-              : `Next: step ${session.cursor + 1} of ${session.steps.length}`}
-            <span className="ml-2 text-xs text-muted">Steps run on the live page. Nothing is added to the scenario.</span>
-          </span>
-          <button disabled={busy || session.cursor >= session.steps.length} onClick={() => stepOnce(false)} className="rounded bg-blue-600 px-3 py-1 text-white disabled:opacity-40">Run next step</button>
-          <button disabled={busy || session.cursor >= session.steps.length} onClick={runAll} className="rounded border border-slate-300 px-3 py-1 disabled:opacity-40 dark:border-slate-700">Run to end</button>
-          <button disabled={busy || session.cursor >= session.steps.length} onClick={() => stepOnce(true)} className="rounded border border-slate-300 px-3 py-1 disabled:opacity-40 dark:border-slate-700">Skip step</button>
-          <button disabled={busy || session.cursor >= session.steps.length} onClick={checkSelectors}
-            title="Run the remaining steps and report selectors that match nothing or more than one element"
-            className="rounded border border-slate-300 px-3 py-1 disabled:opacity-40 dark:border-slate-700">Check selectors</button>
-          {checkSummary && <span className="w-full text-xs">{checkSummary}</span>}
+        <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-surface p-2 pl-3">
+          <span className="mr-auto font-medium">{allRun ? 'All steps have run' : `Next: step ${session.cursor + 1} of ${session.steps.length}`}</span>
+          <Button size="sm" disabled={busy || allRun} onClick={() => stepOnce(false)}>Run next step</Button>
+          <Button size="sm" variant="ghost" disabled={busy || allRun} onClick={runAll}>Run to end</Button>
+          <Button size="sm" variant="ghost" disabled={busy || allRun} onClick={() => stepOnce(true)}>Skip step</Button>
+          <Button size="sm" variant="ghost" disabled={busy || allRun} onClick={checkSelectors} title="Run the remaining steps and report selectors that match nothing or more than one element">Check selectors</Button>
+          {checkSummary && <span role="status" className="w-full text-sm">{checkSummary}</span>}
         </div>
       )}
-      <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_340px]">
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
         <div>
-          <div className="mb-2 flex flex-wrap items-center gap-2">
-            {modeBtn('act', 'Act')}{modeBtn('mask', 'Mask elements')}{modeBtn('inspect', 'Inspect selectors')}
-            <span className="ml-auto truncate text-xs text-muted" title={session.url}>{session.url}</span>
+          <div className="mb-2 flex flex-wrap items-center gap-3">
+            <Segmented label="What a click does" value={session.mode} onChange={(m) => void setMode(m)}
+              options={([['act', 'Use the page'], ['mask', 'Mask elements'], ['inspect', 'Inspect selectors']] as const).map(([id, label]) => ({ id, label, disabled: busy }))} />
+            <span className="ml-auto min-w-0 truncate text-sm text-muted" title={session.url}>{session.url}</span>
           </div>
-          <div className="overflow-auto rounded border border-slate-300 bg-slate-100 dark:border-slate-700 dark:bg-slate-950" style={{ maxHeight: '60vh' }}
-            onWheel={onWheel}>
+          <div className="max-h-[60vh] overflow-auto rounded-md border border-line bg-surface" onWheel={onWheel}>
             {frame.lost ? (
-              <p className="p-6 text-sm text-muted">The live view stopped. Close and start a new recording.</p>
+              <p className="p-6 text-muted">The live view stopped. Close and start again.</p>
             ) : frame.src ? (
               <img ref={imgRef} alt="Live page" onClick={onFrameClick} src={frame.src} draggable={false}
                 className={`block w-full select-none ${session.mode === 'mask' ? 'cursor-cell' : 'cursor-crosshair'}`} />
             ) : (
               // Keeps the page's shape while the first frame loads, so the panel does not jump.
-              <div className="flex w-full items-center justify-center text-sm text-muted"
-                style={{ aspectRatio: `${session.viewport.width} / ${session.viewport.height}` }}>Loading live view…</div>
+              <div className="flex w-full items-center justify-center text-muted" style={{ aspectRatio: `${session.viewport.width} / ${session.viewport.height}` }}>Loading live view…</div>
             )}
           </div>
-          <p className="mt-1 text-xs text-muted">
+          <p className="mt-1 text-sm text-muted">
             {session.mode === 'act' && 'Click to act and record. Scroll over the page to record scrolling.'}
             {session.mode === 'mask' && 'Click elements to mask them in every capture. Nothing is clicked.'}
             {session.mode === 'inspect' && 'Click an element to see its selector options. Nothing is clicked.'}
           </p>
           {session.mode === 'inspect' && info && (
-            <div className="mt-2 rounded border border-slate-300 p-2 text-sm dark:border-slate-700">
-              <div className="mb-1 text-xs text-muted">&lt;{info.tag}&gt; {info.text && `“${info.text}”`}</div>
+            <div className="mt-2 rounded-md bg-surface p-3">
+              <div className="mb-1 text-sm text-muted">&lt;{info.tag}&gt; {info.text && `“${info.text}”`}</div>
               {info.candidates.map((c) => (
                 <div key={c.selector} className="flex items-center gap-2 py-0.5">
-                  <code className="min-w-0 flex-1 truncate text-xs">{c.selector}</code>
-                  <span className={`rounded px-1.5 text-[12px] ${c.unique ? 'bg-green-100 text-green-800' : 'bg-amber-100 text-amber-800'}`}>
-                    {c.unique ? 'unique' : `${c.count} matches`}
-                  </span>
-                  {c.unique && <button onClick={() => addFromInspect(c.selector)} disabled={busy} className="text-xs text-link underline">add click</button>}
+                  <code className="min-w-0 flex-1 truncate text-sm" title={c.selector}>{c.selector}</code>
+                  <Tag tone={c.unique ? 'ok' : 'warn'}>{c.unique ? 'unique' : `${c.count} matches`}</Tag>
+                  {c.unique && <Button size="sm" variant="link" onClick={() => addFromInspect(c.selector)} disabled={busy}>Add click</Button>}
                 </div>
               ))}
             </div>
           )}
           <div className="mt-3 grid gap-2 sm:grid-cols-2">
             <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); const t = typeText; setTypeText(''); void act(() => input({ type: 'text', text: t })); }}>
-              <input value={typeText} onChange={(e) => setTypeText(e.target.value)} placeholder="Type into the focused field"
-                className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900" />
-              <button disabled={busy || !typeText} className="rounded border border-slate-300 px-2 text-sm disabled:opacity-40 dark:border-slate-700">Type</button>
+              <Input value={typeText} onChange={(e) => setTypeText(e.target.value)} placeholder="Type into the focused field" aria-label="Text to type" className="flex-1" />
+              <Button disabled={busy || !typeText}>Type</Button>
             </form>
-            <div className="flex flex-wrap gap-2">
-              {['Enter', 'Tab', 'Escape'].map((k) => (
-                <button key={k} disabled={busy} onClick={() => act(() => input({ type: 'key', key: k }))} className="rounded border border-slate-300 px-2 py-1 text-sm dark:border-slate-700">{k}</button>
-              ))}
+            <div className="flex flex-wrap gap-1">
+              {['Enter', 'Tab', 'Escape'].map((k) => <Button key={k} variant="ghost" disabled={busy} title={`Press ${k} on the page`} onClick={() => act(() => input({ type: 'key', key: k }))}>{k}</Button>)}
             </div>
             <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); void act(() => input({ type: 'navigate', url: navText })); }}>
-              <input value={navText} onChange={(e) => setNavText(e.target.value)} className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900" />
-              <button disabled={busy} className="rounded border border-slate-300 px-2 text-sm dark:border-slate-700">Go</button>
+              <Input value={navText} onChange={(e) => setNavText(e.target.value)} aria-label="Address to open" className="flex-1" />
+              <Button disabled={busy}>Go</Button>
             </form>
             <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); const k = checkKey; setCheckKey(''); void act(() => input({ type: 'checkpoint', key: k })); }}>
-              <input value={checkKey} onChange={(e) => setCheckKey(e.target.value)} placeholder="Checkpoint key, e.g. product-list"
-                className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900" />
-              <button disabled={busy || !checkKey} className="rounded border border-slate-300 px-2 text-sm disabled:opacity-40 dark:border-slate-700">Add checkpoint</button>
+              <Input value={checkKey} onChange={(e) => setCheckKey(e.target.value)} placeholder="Checkpoint, e.g. product-list" aria-label="Checkpoint key" className="flex-1" />
+              <Button disabled={busy || !checkKey}>Add checkpoint</Button>
             </form>
           </div>
         </div>
 
         <aside className="min-h-0">
-          <h3 className="mb-1 text-sm font-semibold">{debugSteps ? 'Scenario steps' : 'Recorded steps'} ({session.steps.length})</h3>
-          <ol className="max-h-[70vh] space-y-1 overflow-auto text-sm">
-            {session.steps.length === 0 && <li className="text-muted">Nothing yet. Interact with the page on the left.</li>}
+          <h3 className="mb-2 font-semibold">{debugSteps ? 'Scenario steps' : 'Recorded steps'} ({session.steps.length})</h3>
+          <ol className="max-h-[70vh] space-y-0.5 overflow-auto">
+            {session.steps.length === 0 && <li className="text-muted">Nothing yet. Use the page on the left.</li>}
             {session.steps.map((step, i) => (
-              <li key={i} className={`rounded border p-2 ${debugSteps && i === session.cursor ? 'border-blue-500 bg-blue-50 dark:bg-blue-950' : 'border-slate-200 dark:border-slate-800'}`}>
+              <li key={i} className={cx('rounded-md p-2', debugSteps && i === session.cursor && 'bg-selected')}>
                 <div className="flex items-start gap-2">
-                  <span className="w-5 text-right text-xs text-muted">{i + 1}</span>
+                  <span className="tabular w-5 text-right text-sm text-muted">{i + 1}</span>
                   <span className="min-w-0 flex-1 break-words">{describe(step)}</span>
-                  {debugSteps && changedIdx.includes(i) && <span title="Changed in the debugger" className="rounded bg-amber-100 px-1.5 text-[11px] text-amber-800 dark:bg-amber-950 dark:text-amber-200">changed</span>}
-                  <button title="Test on the live page" disabled={busy} onClick={() => testStep(i)} className="text-xs text-link underline">test</button>
-                  {!debugSteps && <button title="Remove" disabled={busy} onClick={() => removeStep(i)} className="text-xs text-red-600">×</button>}
+                  {debugSteps && changedIdx.includes(i) && <Tag tone="warn" title="Changed in the debugger">changed</Tag>}
+                  <Button size="sm" variant="link" title="Test on the live page" disabled={busy} onClick={() => testStep(i)} className="-my-1">Test</Button>
+                  {!debugSteps && <IconButton size="sm" icon="close" label={`Remove step ${i + 1}`} disabled={busy} onClick={() => removeStep(i)} className="-my-1" />}
                 </div>
                 {'selector' in step && editing?.index === i ? (
                   <div className="mt-1 flex gap-1">
-                    <input value={editing.value} onChange={(e) => setEditing({ index: i, value: e.target.value })} className="min-w-0 flex-1 rounded border border-slate-300 px-1 text-xs dark:border-slate-700 dark:bg-slate-900" />
-                    <button onClick={saveSelector} className="text-xs text-link">save</button>
-                    <button onClick={() => setEditing(null)} className="text-xs text-muted">cancel</button>
+                    <Input value={editing.value} onChange={(e) => setEditing({ index: i, value: e.target.value })} aria-label="Selector" className="mono h-7 flex-1" />
+                    <Button size="sm" onClick={saveSelector}>Save</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
                   </div>
                 ) : 'selector' in step ? (
-                  <button onClick={() => setEditing({ index: i, value: (step as { selector: string }).selector })} className="mt-1 text-xs text-muted underline">edit selector</button>
+                  <Button size="sm" variant="link" onClick={() => setEditing({ index: i, value: (step as { selector: string }).selector })} className="ml-6">Edit selector</Button>
                 ) : null}
-                {results[i] && <div className={`mt-1 text-xs ${results[i].startsWith('ok') ? 'text-green-700' : 'text-red-600'}`}>{results[i]}</div>}
+                {results[i] && <div className={cx('mt-1 pl-7 text-sm', results[i].startsWith('failed') ? 'text-bad' : 'text-ok')}>{results[i]}</div>}
                 {selectorChecks?.[i]?.map((c, k) => (
-                  <div key={k} className={`mt-1 break-all text-xs ${c.problem ? 'text-amber-700 dark:text-amber-300' : 'text-green-700'}`}>
+                  <div key={k} className={cx('mt-1 break-all pl-7 text-sm', c.problem ? 'text-warn' : 'text-ok')}>
                     {c.group && <span className="text-muted">group "{c.group.name}" step {c.group.position}: </span>}<code>{c.selector}</code>: {c.problem ?? (c.count === 1 ? 'unique match' : `${c.count} matches`)}
                   </div>
                 ))}
@@ -416,41 +401,7 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
           </ol>
         </aside>
       </div>
-      {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
-      <div className="mt-4 flex items-center justify-end gap-2">
-        {debugSteps ? (
-          <>
-            <span className="mr-auto text-xs text-muted">
-              {onApply ? 'Selector fixes made here can be applied to the builder. Nothing is saved until you save the builder.' : 'Debugging does not change the scenario. Edit steps in the builder, then save.'}
-            </span>
-            {onApply && changedIdx.length > 0 && (
-              <button onClick={applyChanges} disabled={busy} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40">Apply {plural(changedIdx.length, 'change')} to builder</button>
-            )}
-            <button onClick={closeDebugger} className={`rounded px-3 py-1.5 text-sm ${onApply && changedIdx.length > 0 ? 'border border-slate-300 dark:border-slate-700' : 'bg-blue-600 text-white'}`}>Close debugger</button>
-          </>
-        ) : (
-          <>
-            <span className="mr-auto text-xs text-muted">Steps are added to the scenario only when you choose Add to scenario.</span>
-            <button onClick={cancel} className="rounded border border-slate-300 px-3 py-1.5 text-sm dark:border-slate-700">Discard</button>
-            <button onClick={finish} disabled={session.steps.length === 0 || busy} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40">Add {plural(session.steps.length, 'step')} to scenario</button>
-          </>
-        )}
-      </div>
-    </Shell>
-  );
-}
-
-function Shell({ title, children, onClose, wide }: { title: string; children: React.ReactNode; onClose: () => void; wide?: boolean }) {
-  const modalRef = useModal<HTMLDivElement>();
-  return (
-    <div ref={modalRef} tabIndex={-1} className="fixed inset-0 z-50 flex items-start justify-center overflow-auto bg-black/50 p-4 outline-none" role="dialog" aria-modal="true" aria-label={title}>
-      <div className={`mt-8 w-full rounded-lg bg-white p-4 shadow-xl dark:bg-slate-900 ${wide ? 'max-w-6xl' : 'max-w-2xl'}`}>
-        <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-lg font-semibold">{title}</h2>
-          <button onClick={onClose} className="text-sm text-muted">Close</button>
-        </div>
-        {children}
-      </div>
-    </div>
+      {problem}
+    </Dialog>
   );
 }

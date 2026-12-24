@@ -36,8 +36,13 @@ export function usePersisted<T extends string | number | boolean>(key: string, i
   return [value, set];
 }
 
+export interface Navigate {
+  /** With `replace`, the address changes without a new entry in the browser history. */
+  (to: string, opts?: { replace?: boolean }): void;
+}
+
 /** Hash router: '#/review?runId=…' → { path: 'review', params }. */
-export function useHashRoute(): { path: string; params: URLSearchParams; navigate: (to: string) => void } {
+export function useHashRoute(): { path: string; params: URLSearchParams; navigate: Navigate } {
   const read = () => {
     const raw = window.location.hash.replace(/^#\/?/, '');
     const [path, query = ''] = raw.split('?');
@@ -49,5 +54,28 @@ export function useHashRoute(): { path: string; params: URLSearchParams; navigat
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
-  return { ...state, navigate: (to: string) => { window.location.hash = to; } };
+  const navigate = useCallback<Navigate>((to, opts) => {
+    if (!opts?.replace) { window.location.hash = to; return; }
+    // replaceState does not fire hashchange.
+    window.history.replaceState(null, '', `#${to}`);
+    setState(read());
+  }, []);
+  return { ...state, navigate };
 }
+
+/** Follows a media query, for differences that CSS alone cannot make. */
+export function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    const onChange = () => setMatches(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [query]);
+  return matches;
+}
+/** Below 768 px: one pane at a time. */
+export const useIsPhone = () => useMediaQuery('(max-width: 767px)');
+/** 1280 px and up: room for a third column. */
+export const useIsWide = () => useMediaQuery('(min-width: 1280px)');

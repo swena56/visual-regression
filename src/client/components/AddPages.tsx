@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { checkPages, MAX_PAGES, parsePageLines } from '../../shared/pages';
 import { api, ApiError } from '../lib/api';
 import { plural } from '../lib/format';
+import { Button, Check, Field, Input, Notice, Select, Textarea } from '../ui';
 
-const field = 'rounded border border-slate-300 bg-transparent px-2 py-1 dark:border-slate-700';
 
 /** Splits a simple list (".time, .ad"). A selector with brackets may hold commas of its own, so it is kept whole. */
 const selectorList = (text: string) => (/[([]/.test(text) ? [text] : text.split(',')).map((s) => s.trim()).filter(Boolean);
@@ -64,21 +64,20 @@ export function AddPages({ projectId, environments, viewports, profiles, onAdded
   };
 
   return (
-    <form onSubmit={submit} aria-label="Add pages" className="mb-3 space-y-3 rounded-lg border border-slate-200 p-3 text-sm dark:border-slate-800">
-      <div className="grid gap-3 lg:grid-cols-2">
-        <label className="block text-xs">Pages, one per line. Add a name after a comma if you like.
-          <textarea name="pages" value={text} onChange={(e) => setText(e.target.value)} rows={8} spellCheck={false}
-            placeholder={'/\n/products, Product list\n/account'} className={`mono mt-1 block w-full ${field}`} />
-        </label>
-        <div className="text-xs">What will be added
+    <form onSubmit={submit} aria-label="Add pages" className="space-y-4 rounded-lg bg-surface p-4">
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Field label="Pages, one per line. Add a name after a comma if you like.">
+          <Textarea name="pages" value={text} onChange={(e) => setText(e.target.value)} rows={7} spellCheck={false} placeholder={'/\n/products, Product list\n/account'} className="mono" />
+        </Field>
+        <div><span className="text-sm text-muted">What will be added</span>
           <ul className="mt-1 max-h-44 space-y-1 overflow-auto" aria-live="polite">
             {pages.map((p, i) => (
               <li key={i} className="flex gap-2">
                 <span className="w-5 shrink-0 text-right text-muted">{i + 1}</span>
                 <span className="min-w-0 break-words">
-                  <span className="font-medium">{p.name}</span> <span className="mono text-muted">{p.path}</span>
-                  {p.problem ? <span className="block text-red-700 dark:text-red-300">{p.problem}</span>
-                    : covered.has(p.path) && <span className="block text-muted">already in “{covered.get(p.path)}”, will be skipped</span>}
+                  <span className="font-medium">{p.name}</span> <span className="mono text-sm text-muted">{p.path}</span>
+                  {p.problem ? <span className="block text-sm text-bad">{p.problem}</span>
+                    : covered.has(p.path) && <span className="block text-sm text-muted">already in “{covered.get(p.path)}”, will be skipped</span>}
                 </span>
               </li>
             ))}
@@ -86,47 +85,26 @@ export function AddPages({ projectId, environments, viewports, profiles, onAdded
           </ul>
         </div>
       </div>
-      <div className="flex flex-wrap items-end gap-x-6 gap-y-3 text-xs">
-        <fieldset><legend className="mb-1">Screen sizes</legend>
-          <div className="flex gap-3">
-            {viewports.map((v) => (
-              <label key={v} className="flex items-center gap-1">
-                <input type="checkbox" checked={vps.includes(v)} onChange={(e) => setVps((cur) => (e.target.checked ? [...cur, v] : cur.filter((x) => x !== v)))} />{v}
-              </label>
-            ))}
+      <div className="flex flex-wrap items-start gap-x-8 gap-y-3">
+        <fieldset><legend className="mb-1 text-sm text-muted">Screen sizes</legend>
+          <div className="flex flex-wrap gap-x-4 gap-y-1">
+            {viewports.map((v) => <Check key={v} checked={vps.includes(v)} onChange={(e) => setVps((cur) => (e.target.checked ? [...cur, v] : cur.filter((x) => x !== v)))} label={v} />)}
           </div>
         </fieldset>
-        <fieldset><legend className="mb-1">Capture</legend>
-          <div className="flex gap-3">
-            <label className="flex items-center gap-1"><input type="radio" name="area" checked={fullPage} onChange={() => setFullPage(true)} />full page</label>
-            <label className="flex items-center gap-1"><input type="radio" name="area" checked={!fullPage} onChange={() => setFullPage(false)} />visible area only</label>
+        <fieldset><legend className="mb-1 text-sm text-muted">Capture</legend>
+          <div className="flex flex-wrap gap-x-4 gap-y-1">
+            <Check type="radio" name="area" checked={fullPage} onChange={() => setFullPage(true)} label="full page" />
+            <Check type="radio" name="area" checked={!fullPage} onChange={() => setFullPage(false)} label="visible area only" />
           </div>
         </fieldset>
-        <label>Sign in as
-          <select value={profile} onChange={(e) => setProfile(e.target.value)} className={`mt-1 block ${field}`}>
-            <option value="" className="dark:bg-slate-900">no sign-in</option>
-            {profiles.map((p) => <option key={p} className="dark:bg-slate-900">{p}</option>)}
-          </select>
-        </label>
-        <label>Hide elements (CSS selectors, optional)
-          <input name="hide" value={hide} onChange={(e) => setHide(e.target.value)} placeholder=".timestamp, .ad-banner" className={`mono mt-1 block w-60 ${field}`} />
-        </label>
-        {envNames.length > 1 && (
-          <label>First run on
-            <select value={env} onChange={(e) => setEnv(e.target.value)} className={`mt-1 block ${field}`}>
-              {envNames.map((n) => <option key={n} className="dark:bg-slate-900">{n}</option>)}
-            </select>
-          </label>
-        )}
+        <Field label="Sign in as"><Select value={profile} onChange={(e) => setProfile(e.target.value)}><option value="">no sign-in</option>{profiles.map((p) => <option key={p}>{p}</option>)}</Select></Field>
+        <Field label="Hide elements (CSS selectors, optional)"><Input name="hide" value={hide} onChange={(e) => setHide(e.target.value)} placeholder=".timestamp, .ad-banner" className="mono w-60" /></Field>
+        {envNames.length > 1 && <Field label="First run on"><Select value={env} onChange={(e) => setEnv(e.target.value)}>{envNames.map((n) => <option key={n}>{n}</option>)}</Select></Field>}
       </div>
-      {error && <p role="alert" className="text-xs text-red-700 dark:text-red-300">{error}</p>}
-      <div className="flex items-center gap-3">
-        <button disabled={busy || !!blocked || fresh === 0} className="rounded bg-blue-600 px-3 py-1.5 text-white disabled:opacity-40">
-          {busy ? 'Adding…' : 'Add pages and run'}
-        </button>
-        <span className="text-xs text-muted">
-          {blocked ?? (fresh > 0 ? `${plural(fresh, 'page')} × ${plural(vps.length, 'size')} = ${plural(fresh * vps.length, 'screenshot')}` : '')}
-        </span>
+      {error && <Notice tone="bad">{error}</Notice>}
+      <div className="flex flex-wrap items-center gap-3">
+        <Button variant="primary" disabled={busy || !!blocked || fresh === 0}>{busy ? 'Adding…' : 'Add pages and run'}</Button>
+        <span className="text-sm text-muted">{blocked ?? (fresh > 0 ? `${plural(fresh, 'page')} × ${plural(vps.length, 'size')} = ${plural(fresh * vps.length, 'screenshot')}` : '')}</span>
       </div>
     </form>
   );

@@ -78,6 +78,18 @@ const textOf = (sel: string) => page.$eval(sel, (el) => (el as HTMLElement).inne
 
 const textContent = (sel: string) => page.$eval(sel, (el) => el.textContent ?? '');
 
+/** Opens one of the tabs of a project. */
+const openTab = (on: Page, name: string) => on.locator(`::-p-xpath(//*[@role="tab"][normalize-space()="${name}"])`).click();
+
+/** A page of its own at the given width, with nothing remembered from other tests. */
+async function openAt(width: number): Promise<Page> {
+  const touch = width < 1000;
+  const p = await (await browser!.createBrowserContext()).newPage();
+  await p.setViewport({ width, height: touch ? 844 : 900, isMobile: touch, hasTouch: touch });
+  p.on('pageerror', (err) => (globalThis as any).__uiConsoleErrors.push(`${width} px: ${String(err)}`));
+  return p;
+}
+
 async function openReview(runId = firstRunId): Promise<void> {
   await page.goto(`${API}/#/review?runId=${runId}`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('main h2', { timeout: 30_000 });
@@ -194,7 +206,7 @@ describe('web UI', () => {
     await page.waitForFunction(() => /This capture is the current reference \(r1\)/.test(document.querySelector('main h2')?.closest('header')?.textContent ?? ''), { timeout: 15_000 });
     const header = await page.$eval('main h2', (el) => (el.closest('header') as HTMLElement).innerText);
     expect(header).not.toMatch(/Historical result/);
-    expect(header).not.toMatch(/No reference has been established/);
+    expect(header).not.toMatch(/No reference yet/);
   });
 
   it('opens the scenario script with e, on the Code tab for a hand-written script', async () => {
@@ -203,8 +215,8 @@ describe('web UI', () => {
     await page.waitForFunction(() => location.hash.startsWith('#/projects?id='), { timeout: 15_000 });
     // Monaco is loaded on demand when the Code tab opens.
     await page.waitForSelector('.monaco-editor', { timeout: 60_000 });
-    const active = await page.$$eval('button.bg-blue-600', (els) => els.map((e) => e.textContent?.trim()));
-    expect(active).toContain('code');
+    const active = await page.$$eval('[role="group"][aria-label="View"] button[aria-pressed="true"]', (els) => els.map((e) => e.textContent?.trim()));
+    expect(active).toEqual(['Code']);
   });
 
   it('counts pending checkpoints once on the dashboard, not once per run', async () => {
@@ -252,7 +264,7 @@ describe('web UI', () => {
     expect(created).toMatchObject({ randomSeed: 42, environments: { dev: { baseUrl: 'http://localhost:4040' } } });
     expect(created.frozenTime).toMatch(/T12:00:00\.000Z$/);
 
-    await press('Project settings');
+    await openTab(page, 'Settings');
     await page.waitForSelector('input[name="maxMismatchPct"]');
     await fill('input[name="maxMismatchPct"]', '0.5');
     await fill('input[name="randomSeed"]', '7');
@@ -482,37 +494,98 @@ describe('web UI', () => {
     await page.evaluate(() => localStorage.removeItem('vr.refs.view'));
   }, 120_000);
 
-  it('has no accessibility problems that can be found automatically, in either theme', async () => {
+  it('has no accessibility problems that can be found automatically and never scrolls sideways, at any width, in either theme', async () => {
     const axe = await readFile(path.join(repo, 'node_modules', 'axe-core', 'axe.min.js'), 'utf8');
     const project = (await api<any[]>('GET', '/api/projects')).find((p) => p.name === 'Shared header') ?? (await api<any[]>('GET', '/api/projects'))[0];
     const scenario = (await api<any>('GET', `/api/projects/${project.id}`)).scenarios[0];
+    const captureId = (await api<any>('GET', `/api/captures?runId=${firstRunId}`)).items[0].id;
+    const routes = ['dashboard', 'projects', `projects?id=${project.id}`, `projects?id=${project.id}&tab=access`, `projects?id=${project.id}&tab=settings`,
+      `projects?id=${project.id}&scenario=${scenario.id}`, 'runs', `runs?id=${firstRunId}`, `review?runId=${firstRunId}`, `review?runId=${firstRunId}&capture=${captureId}`, 'references', 'admin'];
     const problems: string[] = [];
-    const scan = async (where: string) => {
-      await page.evaluate(axe);
-      const found = await page.evaluate(async () => (await (window as any).axe.run(document, {
-        runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'],
-      })).violations.flatMap((v: any) => v.nodes.map((n: any) => `${v.id} | ${n.target.join(' ')} | ${n.html.slice(0, 160)} | ${n.any[0]?.message ?? n.all[0]?.message ?? ''}`)));
-      problems.push(...found.map((f: string) => `${where}: ${f}`));
-    };
-    await page.goto(`${API}/`, { waitUntil: 'domcontentloaded' });
-    for (const theme of ['light', 'dark']) {
-      for (const route of ['dashboard', 'projects', `projects?id=${project.id}`, `projects?id=${project.id}&scenario=${scenario.id}`, 'runs', `runs?id=${firstRunId}`, `review?runId=${firstRunId}`, 'references', 'admin']) {
-        await page.evaluate((t) => localStorage.setItem('vr.theme', t), theme);
-        await page.goto(`${API}/#/${route}`, { waitUntil: 'domcontentloaded' });
-        await page.reload({ waitUntil: 'networkidle0' });
-        expect(await page.evaluate(() => document.documentElement.classList.contains('dark')), `${theme} theme`).toBe(theme === 'dark');
-        await scan(`${theme} ${route.split('?')[0]}`);
-        if (route.startsWith('review')) {
-          // The open capture may already be approved by an earlier test; the others are not.
-          await page.locator('::-p-xpath(//button[normalize-space()="Select all eligible"])').click();
-          await page.keyboard.press('p');
-          await page.waitForFunction(() => /ready|excluded/.test(document.querySelector('[role="dialog"]')?.textContent ?? ''));
-          await scan(`${theme} promote dialog`);
+    const visit = async (width: number) => {
+      const p = await openAt(width);
+      const scan = async (where: string) => {
+        await p.evaluate(axe);
+        const found = await p.evaluate(async () => (await (window as any).axe.run(document, {
+          runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'],
+        })).violations.flatMap((v: any) => v.nodes.map((n: any) => `${v.id} | ${n.target.join(' ')} | ${n.html.slice(0, 160)} | ${n.any[0]?.message ?? n.all[0]?.message ?? ''}`)));
+        problems.push(...found.map((f: string) => `${where}: ${f}`));
+        const over = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        if (over > 0) problems.push(`${where}: scrolls sideways by ${over} px`);
+      };
+      await p.goto(`${API}/`, { waitUntil: 'domcontentloaded' });
+      for (const theme of ['light', 'dark']) {
+        for (const route of routes) {
+          await p.evaluate((x) => localStorage.setItem('vr.theme', x), theme);
+          await p.goto(`${API}/#/${route}`, { waitUntil: 'domcontentloaded' });
+          await p.reload({ waitUntil: 'networkidle0' });
+          // Nothing below counts for a page that did not render.
+          await p.waitForFunction(() => { const s = document.querySelector('#root')?.textContent ?? ''; return s.length > 20 && !/Loading/.test(s); }, { timeout: 15_000 });
+          expect(await p.evaluate(() => document.documentElement.classList.contains('dark')), `${theme} theme`).toBe(theme === 'dark');
+          const where = `${width} px ${theme} ${route}`;
+          await scan(where);
+          if (width >= 1280 && route === `review?runId=${firstRunId}`) {
+            // The open capture may already be approved by an earlier test; the others are not.
+            await p.locator('::-p-xpath(//button[normalize-space()="Select all eligible"])').click();
+            await p.keyboard.press('p');
+            await p.waitForFunction(() => /ready|excluded/.test(document.querySelector('[role="dialog"]')?.textContent ?? ''));
+            await scan(`${where} promote dialog`);
+          }
         }
       }
-    }
+      await p.browserContext().close();
+    };
+    await Promise.all([390, 820, 1440].map(visit));
     expect(problems.join('\n')).toBe('');
-  }, 120_000);
+  }, 420_000);
+
+  it('gives the screenshots most of the window, with the details in a panel and warnings always in view', async () => {
+    const p = await openAt(1440);
+    await p.goto(`${API}/#/review?runId=${firstRunId}`, { waitUntil: 'domcontentloaded' });
+    await p.waitForSelector('[data-scroller] img', { timeout: 30_000 });
+    expect(await p.$eval('[data-scroller]', (el) => el.clientHeight)).toBeGreaterThanOrEqual(630); // 70% of 900
+    const details = 'aside[aria-label="Details"]';
+    expect(await p.$(details)).toBeNull();
+    // The first capture that has no reference says so while the panel is closed.
+    for (let i = 0; i < 12 && !(await p.evaluate(() => /No reference yet/.test(document.querySelector('main h2')?.closest('header')?.textContent ?? ''))); i++) {
+      await p.keyboard.press('j');
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    expect(await p.$eval('main h2', (el) => el.closest('header')!.textContent)).toMatch(/No reference yet/);
+    await p.keyboard.press('i');
+    await p.waitForSelector(details);
+    await p.keyboard.press('i');
+    await p.waitForSelector(details, { hidden: true });
+    await p.browserContext().close();
+  }, 60_000);
+
+  it('can be used to approve a change on a phone', async () => {
+    const run = await api<any>('GET', `/api/runs/${firstRunId}`);
+    const p = await openAt(390);
+    const press = (label: string) => p.locator(`::-p-xpath(//button[normalize-space()="${label}"])`).click();
+    await p.goto(`${API}/#/runs`, { waitUntil: 'domcontentloaded' });
+    await p.locator(`section[aria-label="Runs"] ::-p-xpath(//button[contains(., "${run.project_name}")])`).click();
+    await press('Open in review');
+    const list = 'section[aria-label="Captures"]';
+    await p.waitForSelector(`${list} img`);
+    expect(await p.$('main h2')).toBeNull(); // the list on its own, until a capture is opened
+    const pending = (await api<any>('GET', `/api/captures?runId=${await p.evaluate(() => new URLSearchParams(location.hash.split('?')[1]).get('runId'))}`)).items
+      .filter((c: any) => c.review_status === 'pending');
+    expect(pending.length).toBeGreaterThan(0);
+    await p.locator(`[data-capture="${pending[0].id}"]`).click();
+    await p.waitForSelector('main h2');
+    await p.waitForSelector(list, { hidden: true });
+    expect(await p.evaluate(() => location.hash)).toContain(`capture=${pending[0].id}`);
+    await press('Approve');
+    // Back straight away, while the approval is still being saved: the next capture must not open over the list.
+    await p.goBack();
+    await p.waitForSelector(list);
+    await waitFor(async () => (await api<any>('GET', `/api/captures/${pending[0].id}`)).review_status === 'approved', 15_000, 'the capture was not approved');
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(await p.$('main h2')).toBeNull();
+    expect(await p.$(list)).not.toBeNull();
+    await p.browserContext().close();
+  }, 60_000);
 
   it('saves a secret variable without showing it again, and archives and restores a scenario and a project', async () => {
     const project = await api<{ id: string }>('POST', '/api/projects', { name: 'Housekeeping', settings: { environments: { demo: { baseUrl: `http://127.0.0.1:${DEMO_PORT}` } } } });
@@ -520,6 +593,7 @@ describe('web UI', () => {
     await page.goto(`${API}/#/projects?id=${project.id}`, { waitUntil: 'domcontentloaded' });
     await page.reload({ waitUntil: 'networkidle0' });
 
+    await openTab(page, 'Sign-in & secrets');
     const secrets = 'section[aria-label="Secret variables"]';
     await page.locator(`${secrets} input[name="secretName"]`).fill('API_TOKEN');
     await page.locator(`${secrets} input[name="secretValue"]`).fill('do-not-show-this');
@@ -528,8 +602,13 @@ describe('web UI', () => {
     expect(JSON.stringify(await api('GET', `/api/projects/${project.id}`))).not.toContain('do-not-show-this');
 
     const click = (text: string) => page.locator(`::-p-xpath(//button[normalize-space()="${text}"])`).click();
-    await page.locator('::-p-xpath(//button[contains(normalize-space(), "Project settings")])').click();
+    await openTab(page, 'Settings');
     await page.locator('input[name="defaultBranch"]').fill('trunk');
+    // Looking at another tab does not lose what was typed.
+    await openTab(page, 'Scenarios');
+    await page.waitForSelector('input[name="defaultBranch"]', { hidden: true });
+    await openTab(page, 'Settings');
+    expect(await page.$eval('input[name="defaultBranch"]', (el) => (el as HTMLInputElement).value)).toBe('trunk');
     await page.locator('input[name="carryOverApprovals"]').click();
     await click('Save settings');
     await waitFor(async () => {
@@ -537,10 +616,16 @@ describe('web UI', () => {
       return settings.defaultBranch === 'trunk' && settings.carryOverApprovals === true && 'API_TOKEN' in settings.secretEnv;
     }, 15_000, 'the branch settings were not saved');
     const shows = (text: string) => page.waitForFunction((x) => document.body.innerText.includes(x), { timeout: 15_000 }, text);
-    await page.locator('table ::-p-xpath(//td//button[normalize-space()="Archive"])').click();
+    await openTab(page, 'Scenarios');
+    const menu = async (label: string, item: string) => {
+      await page.locator(`button[aria-label="${label}"]`).click();
+      await page.locator(`::-p-xpath(//*[@role="menu"]//button[normalize-space()="${item}"])`).click();
+      await page.waitForSelector('[role="menu"]', { hidden: true });
+    };
+    await menu('More actions for Old page', 'Archive');
     await click('Archive scenario');
     await shows('Archived scenarios (1)');
-    await page.locator('::-p-xpath(//button[normalize-space()="Archive"])').click();
+    await menu('Project actions', 'Archive project');
     await click('Archive project');
     await shows('Archived (1)');
     expect((await api<any[]>('GET', '/api/projects')).map((p) => p.name)).not.toContain('Housekeeping');

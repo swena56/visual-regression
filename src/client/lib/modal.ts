@@ -4,21 +4,29 @@ const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:
 /** Open dialogs, the topmost last. Only that one holds the focus. */
 const open: HTMLElement[] = [];
 
+/** True while any dialog, sheet or menu is open: page shortcuts must do nothing then. */
+export const modalOpen = () => open.length > 0;
+
 /**
  * Keyboard focus for a dialog: it moves in when the dialog opens, Tab stays inside, and it returns to where it was
  * when the dialog closes. Put the returned ref on the dialog together with tabIndex={-1}.
+ * With `onEscape`, Escape closes the topmost dialog and goes no further.
  */
-export function useModal<T extends HTMLElement>(): RefObject<T | null> {
+export function useModal<T extends HTMLElement>(onEscape?: () => void): RefObject<T | null> {
   const ref = useRef<T>(null);
   // Read while rendering: a field with autoFocus has already taken the focus when effects run.
   const [opener] = useState(() => document.activeElement as HTMLElement | null);
+  const escape = useRef(onEscape);
+  escape.current = onEscape;
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     open.push(el);
     if (!el.contains(document.activeElement)) el.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Tab' || open.at(-1) !== el) return;
+      if (open.at(-1) !== el) return;
+      if (e.key === 'Escape' && escape.current) { e.preventDefault(); e.stopImmediatePropagation(); escape.current(); return; }
+      if (e.key !== 'Tab') return;
       const items = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => x.getClientRects().length > 0);
       if (!items.length) { e.preventDefault(); return; }
       const at = document.activeElement;

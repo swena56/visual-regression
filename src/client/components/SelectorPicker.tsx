@@ -1,7 +1,7 @@
-import { useModal } from '../lib/modal';
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../lib/api';
 import { useLiveFrame } from '../lib/liveFrame';
+import { Button, Check, Dialog, Field, Input, Notice, Segmented, Select, Tag } from '../ui';
 import type { Step } from '../../shared/steps';
 
 /** A live browser session the studio keeps open for picking and checking selectors. */
@@ -27,7 +27,7 @@ export function describeCheck(c: SelectorCheck): { text: string; tone: 'ok' | 'w
   return { text: `matches ${c.count} elements on the live page (the first is used)`, tone: 'warn' };
 }
 
-export const CHECK_TONE = { ok: 'text-green-700 dark:text-green-400', warn: 'text-amber-700 dark:text-amber-300', bad: 'text-red-700 dark:text-red-300' } as const;
+export const CHECK_TONE = { ok: 'text-ok', warn: 'text-warn', bad: 'text-bad' } as const;
 
 /**
  * Picks a selector by clicking an element on the live page. The session is kept by the studio after
@@ -41,7 +41,6 @@ export function SelectorPicker({ projectId, environments, viewports, defaultView
   startPath: string; initial: string; title: string;
   onPick: (selector: string) => void; onClose: () => void;
 }) {
-  const modalRef = useModal<HTMLDivElement>();
   const [env, setEnv] = useState(live?.environment ?? environments[0] ?? '');
   const [viewport, setViewport] = useState(live?.viewport ?? (defaultViewport && viewports.includes(defaultViewport) ? defaultViewport : viewports[0] ?? ''));
   const [path, setPath] = useState(startPath);
@@ -150,131 +149,89 @@ export function SelectorPicker({ projectId, environments, viewports, defaultView
     return () => ro.disconnect();
   }, [live, frame.src]);
 
-  // Escape closes the picker (the dialogs' own handlers stop Escape before it gets here).
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
   const use = (selector: string) => { onPick(selector); onClose(); };
-  const field = 'mt-1 w-full rounded border border-slate-300 px-2 py-1.5 dark:border-slate-700 dark:bg-slate-900';
   const typedView = typedCheck && typedCheck.selector === typed.trim() ? describeCheck(typedCheck) : null;
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-auto bg-black/50 p-4" ref={modalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Pick a selector">
-      <div className={`mt-8 w-full rounded-lg bg-white p-4 shadow-xl dark:bg-slate-900 ${live ? 'max-w-6xl' : 'max-w-2xl'}`}>
-        <div className="mb-3 flex items-center justify-between">
-          <h2 className="font-semibold">{title}</h2>
-          <button onClick={onClose} className="text-sm text-muted hover:text-slate-800 dark:hover:text-slate-200">Close</button>
+  const problem = error && <Notice tone="bad" className="mt-3">{error}</Notice>;
+  if (!live) {
+    return (
+      <Dialog size="lg" label="Pick a selector" title={title} onClose={onClose} description="The page stays open while the scenario is open, so you can pick more selectors and have them checked against it."
+        footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!!busy || !env || !viewport} onClick={start}>{busy ?? 'Open live page'}</Button></>}>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Field label="Environment"><Select value={env} onChange={(e) => setEnv(e.target.value)}>{environments.map((n) => <option key={n}>{n}</option>)}</Select></Field>
+          <Field label="Viewport"><Select value={viewport} onChange={(e) => setViewport(e.target.value)}>{viewports.map((n) => <option key={n}>{n}</option>)}</Select></Field>
+          <Field label="Start path"><Input value={path} onChange={(e) => setPath(e.target.value)} /></Field>
         </div>
-
-        {!live ? (
-          <>
-            <div className="grid gap-3 sm:grid-cols-3 text-sm">
-              <label>Environment
-                <select value={env} onChange={(e) => setEnv(e.target.value)} className={field}>
-                  {environments.map((n) => <option key={n}>{n}</option>)}
-                </select>
-              </label>
-              <label>Viewport
-                <select value={viewport} onChange={(e) => setViewport(e.target.value)} className={field}>
-                  {viewports.map((n) => <option key={n}>{n}</option>)}
-                </select>
-              </label>
-              <label>Start path
-                <input value={path} onChange={(e) => setPath(e.target.value)} className={field} />
-              </label>
-            </div>
-            {prepSteps.length > 0 && (
-              <label className="mt-3 flex items-start gap-2 text-sm">
-                <input type="checkbox" className="mt-1" checked={replay} onChange={(e) => setReplay(e.target.checked)} />
-                <span>Replay the {prepSteps.length === 1 ? 'step' : `${prepSteps.length} steps`} before this one first
-                  <span className="block text-xs text-muted">So the page is in the state this step sees (signed in, menu open, and so on).</span></span>
-              </label>
-            )}
-            <p className="mt-3 text-xs text-muted">The page stays open while the studio is open, so you can pick more selectors and the builder can check selector fields against it.</p>
-            {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
-            <div className="mt-4 flex justify-end gap-2">
-              <button onClick={onClose} className="rounded border border-slate-300 px-3 py-1.5 text-sm dark:border-slate-700">Cancel</button>
-              <button disabled={!!busy || !env || !viewport} onClick={start} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40">{busy ?? 'Open live page'}</button>
-            </div>
-          </>
-        ) : (
-          <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_360px]">
-            <div>
-              <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
-                {(['inspect', 'act'] as const).map((m) => (
-                  <button key={m} onClick={() => switchMode(m)}
-                    className={`rounded px-3 py-1.5 ${mode === m ? 'bg-blue-600 text-white' : 'border border-slate-300 dark:border-slate-700'}`}>
-                    {m === 'inspect' ? 'Pick element' : 'Use the page'}
-                  </button>
-                ))}
-                <form className="flex min-w-0 flex-1 gap-1" onSubmit={(e) => { e.preventDefault(); void go(); }}>
-                  <input value={url} onChange={(e) => setUrl(e.target.value)} className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900" />
-                  <button className="rounded border border-slate-300 px-2 text-xs dark:border-slate-700">Go</button>
-                </form>
-              </div>
-              <div className="relative overflow-auto rounded border border-slate-300 bg-slate-100 dark:border-slate-700 dark:bg-slate-950" style={{ maxHeight: '62vh' }} onWheel={onWheel}>
-                {frame.lost ? (
-                  <p className="p-6 text-sm text-muted">The live view stopped. <button className="underline" onClick={stop}>Start a new session</button>.</p>
-                ) : frame.src ? (
-                  <div className="relative">
-                    <img ref={imgRef} alt="Live page" src={frame.src} draggable={false} onClick={onFrameClick}
-                      className={`block w-full select-none ${mode === 'inspect' ? 'cursor-crosshair' : 'cursor-pointer'}`} />
-                    {info && mode === 'inspect' && (
-                      <div className="pointer-events-none absolute border-2 border-blue-500 bg-blue-500/10"
-                        style={{ left: info.box.x * scale, top: info.box.y * scale, width: info.box.width * scale, height: info.box.height * scale }} />
-                    )}
-                  </div>
-                ) : (
-                  <div className="flex w-full items-center justify-center text-sm text-muted" style={{ aspectRatio: `${live.width} / ${live.height}` }}>Loading live view…</div>
+        {prepSteps.length > 0 && <Check className="mt-4" checked={replay} onChange={(e) => setReplay(e.target.checked)}
+          label={`Replay the ${prepSteps.length === 1 ? 'step' : `${prepSteps.length} steps`} before this one first`} hint="So the page is in the state this step sees: signed in, menu open, and so on." />}
+        {problem}
+      </Dialog>
+    );
+  }
+  return (
+    <Dialog wide label="Pick a selector" title={title} onClose={onClose}>
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]">
+        <div>
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <Segmented label="What a click does" value={mode} onChange={(m) => void switchMode(m)} options={[{ id: 'inspect', label: 'Pick element' }, { id: 'act', label: 'Use the page' }]} />
+            <form className="flex min-w-0 flex-1 gap-1" onSubmit={(e) => { e.preventDefault(); void go(); }}>
+              <Input value={url} onChange={(e) => setUrl(e.target.value)} aria-label="Address" className="flex-1" />
+              <Button>Go</Button>
+            </form>
+          </div>
+          <div className="relative max-h-[62vh] overflow-auto rounded-md border border-line bg-surface" onWheel={onWheel}>
+            {frame.lost ? (
+              <div className="p-6 text-muted">The live view stopped. <Button variant="link" onClick={stop}>Start a new session</Button></div>
+            ) : frame.src ? (
+              <div className="relative">
+                <img ref={imgRef} alt="Live page" src={frame.src} draggable={false} onClick={onFrameClick} className={`block w-full select-none ${mode === 'inspect' ? 'cursor-crosshair' : 'cursor-pointer'}`} />
+                {info && mode === 'inspect' && (
+                  <div className="pointer-events-none absolute border-2 border-accent bg-accent/10"
+                    style={{ left: info.box.x * scale, top: info.box.y * scale, width: info.box.width * scale, height: info.box.height * scale }} />
                 )}
               </div>
-              <p className="mt-1 text-xs text-muted">
-                {mode === 'inspect' ? 'Click an element to see selectors for it. Nothing is clicked on the page.' : 'Clicks go to the page, to open menus or move to another screen. Switch back to pick.'}
-                {' '}Live page: {live.environment} · {live.viewport}. <button className="underline" onClick={stop}>New session…</button>
-              </p>
-              {busy && <p className="mt-1 text-sm text-muted">{busy}</p>}
-              {replayNote && <p className="mt-1 text-sm text-amber-700 dark:text-amber-300">{replayNote}</p>}
-              {error && <p className="mt-1 text-sm text-red-600">{error}</p>}
-            </div>
-
-            <aside className="space-y-3 text-sm">
-              <div>
-                <div className="text-xs font-semibold uppercase text-muted">Selector</div>
-                <div className="mt-1 flex gap-1">
-                  <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Type or pick a selector" aria-label="Selector"
-                    className="mono min-w-0 flex-1 rounded border border-slate-300 px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900" />
-                  <button disabled={!typed.trim()} onClick={() => use(typed.trim())} className="rounded bg-blue-600 px-2 text-xs text-white disabled:opacity-40">Use</button>
-                </div>
-                {typedView && <div className={`mt-1 text-xs ${CHECK_TONE[typedView.tone]}`}>{typedView.text}</div>}
-              </div>
-              {info ? (
-                <div>
-                  <div className="text-xs font-semibold uppercase text-muted">Picked element</div>
-                  <div className="mb-1 truncate text-xs text-muted">&lt;{info.tag}&gt; {info.text && `“${info.text}”`}</div>
-                  <ul className="space-y-1">
-                    {info.candidates.map((c) => (
-                      <li key={c.selector} className="flex items-center gap-2">
-                        <code className="min-w-0 flex-1 truncate text-xs" title={c.selector}>{c.selector}</code>
-                        <span className={`shrink-0 rounded px-1.5 text-[11px] ${c.unique ? 'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200'}`}>
-                          {c.unique ? 'unique' : `${c.count} matches`}
-                        </span>
-                        <button onClick={() => use(c.selector)} className="shrink-0 text-xs text-link underline">use</button>
-                        <button onClick={() => setTyped(c.selector)} title="Copy into the selector box to edit it" className="shrink-0 text-xs text-muted underline">edit</button>
-                      </li>
-                    ))}
-                  </ul>
-                  <p className="mt-2 text-xs text-muted">Prefer data-testid, aria-label, id or name. Path selectors (html &gt; body &gt; …) break easily when the page changes.</p>
-                </div>
-              ) : (
-                <p className="text-xs text-muted">Click an element on the page to list selectors for it, with how many elements each one matches.</p>
-              )}
-            </aside>
+            ) : (
+              <div className="flex w-full items-center justify-center text-muted" style={{ aspectRatio: `${live.width} / ${live.height}` }}>Loading live view…</div>
+            )}
           </div>
-        )}
+          <p className="mt-1 text-sm text-muted">
+            {mode === 'inspect' ? 'Click an element to see selectors for it. Nothing is clicked on the page.' : 'Clicks go to the page, to open menus or move to another screen. Switch back to pick.'}
+            {' '}Live page: {live.environment}, {live.viewport}. <button className="text-link hover:underline" onClick={stop}>Start a new session</button>
+          </p>
+          {busy && <p role="status" className="mt-1 text-muted">{busy}</p>}
+          {replayNote && <Notice tone="warn" className="mt-2">{replayNote}</Notice>}
+          {problem}
+        </div>
+
+        <aside className="space-y-5">
+          <div>
+            <form className="flex items-end gap-2" onSubmit={(e) => { e.preventDefault(); if (typed.trim()) use(typed.trim()); }}>
+              <Field label="Selector" className="flex-1"><Input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Type or pick a selector" aria-label="Selector" className="mono" /></Field>
+              <Button variant="primary" disabled={!typed.trim()}>Use</Button>
+            </form>
+            {typedView && <div className={`mt-1 text-sm ${CHECK_TONE[typedView.tone]}`}>{typedView.text}</div>}
+          </div>
+          {info ? (
+            <div>
+              <h3 className="font-semibold">Picked element</h3>
+              <div className="mb-1 truncate text-sm text-muted">&lt;{info.tag}&gt; {info.text && `“${info.text}”`}</div>
+              <ul>
+                {info.candidates.map((c) => (
+                  <li key={c.selector} className="flex items-center gap-1 py-0.5">
+                    <code className="min-w-0 flex-1 truncate text-sm" title={c.selector}>{c.selector}</code>
+                    <Tag tone={c.unique ? 'ok' : 'warn'}>{c.unique ? 'unique' : `${c.count} matches`}</Tag>
+                    <Button size="sm" variant="link" onClick={() => use(c.selector)}>Use</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setTyped(c.selector)} title="Copy into the selector box to edit it">Edit</Button>
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-2 text-sm text-muted">Prefer data-testid, aria-label, id or name. Path selectors (html &gt; body &gt; …) break easily when the page changes.</p>
+            </div>
+          ) : (
+            <p className="text-sm text-muted">Click an element on the page to list selectors for it, with how many elements each one matches.</p>
+          )}
+        </aside>
       </div>
-    </div>
+    </Dialog>
   );
 }

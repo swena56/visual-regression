@@ -1,0 +1,53 @@
+import { useRef, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
+import { cx, Menu, Tag } from '../ui';
+import type { Step } from '../../shared/steps';
+import { catalogFor, idOf, summary } from './model';
+
+/** The steps in order. Drag to reorder, or use the keyboard; each step's menu has the same actions. */
+export function StepList({ listRef, steps, selected, focusId, problems, onKeyDown, onClickRow, onMoveTo, onMove, onDuplicate, onToggle, onRemove }: {
+  listRef: RefObject<HTMLOListElement | null>; steps: Step[]; selected: Set<number>; focusId: number | null; problems?: Record<number, Record<string, string[]>>;
+  onKeyDown: (e: KeyboardEvent) => void; onClickRow: (e: MouseEvent, i: number) => void; onMoveTo: (from: number, to: number) => void;
+  onMove: (dir: -1 | 1, i: number) => void; onDuplicate: (i: number) => void; onToggle: (i: number) => void; onRemove: (i: number) => void;
+}) {
+  const dragFrom = useRef<number | null>(null);
+  return (
+    <ol ref={listRef} tabIndex={0} onKeyDown={onKeyDown} aria-label="Scenario steps" className="min-h-0 flex-1 space-y-0.5 overflow-auto p-2 focus-visible:-outline-offset-2">
+      {steps.map((st, i) => {
+        const id = idOf(st);
+        const own = problems?.[i];
+        const bad = own ? Object.values(own).reduce((n, m) => n + m.length, 0) : 0;
+        const isSel = selected.has(id);
+        const text = summary(st);
+        const label = st.type === 'useGroup' ? 'Use group' : text.split(':')[0];
+        const rest = text.slice(label.length + 1).trim();
+        return (
+          <li key={id} data-step-id={id} draggable
+            onDragStart={() => { dragFrom.current = i; }}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={() => { if (dragFrom.current !== null) onMoveTo(dragFrom.current, i); dragFrom.current = null; }}
+            onClick={(e) => onClickRow(e, i)}
+            className={cx('flex min-h-10 cursor-pointer select-none items-center gap-3 rounded-md py-1 pl-2 pr-1', isSel ? 'bg-selected' : 'hover:bg-hover', focusId === id && isSel && 'ring-1 ring-inset ring-info-dot')}>
+            <span className="tabular w-5 shrink-0 text-right text-sm text-muted">{i + 1}</span>
+            <span className={cx('min-w-0 flex-1', st.disabled && 'line-through opacity-70')}>
+              <span className="block truncate" title={text}><span className="font-medium" title={catalogFor(st.type).group}>{label}</span>{rest && <span className="text-muted"> {rest}</span>}</span>
+              {st.note && <span className="block truncate text-sm text-muted">{st.note}</span>}
+            </span>
+            {bad > 0 && <Tag tone="bad" title={Object.entries(own!).map(([f, m]) => `${f || 'step'}: ${m.join(', ')}`).join('\n')}>{bad === 1 ? '1 problem' : `${bad} problems`}</Tag>}
+            {st.disabled && <Tag title="Kept in the scenario but skipped when it runs">disabled</Tag>}
+            {'optional' in st && st.optional && <Tag title="If this step fails, the run logs it and continues">optional</Tag>}
+            <span onClick={(e) => e.stopPropagation()}>
+              <Menu size="sm" iconOnly="more" label={`Actions for step ${i + 1}`} items={[
+                { label: 'Move up', keys: 'Alt ↑', disabled: i === 0, onSelect: () => onMove(-1, i) },
+                { label: 'Move down', keys: 'Alt ↓', disabled: i === steps.length - 1, onSelect: () => onMove(1, i) },
+                { label: 'Duplicate', keys: 'Ctrl D', onSelect: () => onDuplicate(i) },
+                { label: st.disabled ? 'Enable' : 'Disable', keys: 'Ctrl /', onSelect: () => onToggle(i) },
+                'separator', { label: 'Delete', keys: 'Del', danger: true, onSelect: () => onRemove(i) },
+              ]} />
+            </span>
+          </li>
+        );
+      })}
+      {steps.length === 0 && <li className="p-8 text-center text-muted">No steps yet. Add the first one, or press / to search for it.</li>}
+    </ol>
+  );
+}

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { confirmDialog } from '../components/Dialogs';
 import { plural } from '../lib/format';
 import { api, ApiError } from '../lib/api';
-import { Badge } from './RunsPage';
+import { Button, Cell, cx, EmptyState, Input, Loading, Menu, PageHeader, Row, Select, StatusBadge, Table, Tag } from '../ui';
 
 interface Schedule { id: string; environment: string; interval_minutes: number | null; cron: string | null; timezone: string; enabled: boolean; next_run_at: string; last_run_id: string | null; last_attempt_at: string | null; last_error: string | null }
 interface ProjectCard {
@@ -31,83 +31,101 @@ export function DashboardPage({ navigate, onError }: { navigate: (to: string) =>
     return () => clearInterval(t);
   }, [load]);
 
-  if (!data) return <p className="text-muted">Loading…</p>;
+  if (!data) return <Loading what="the dashboard" />;
   if (data.projects.length === 0) {
-    return <p className="text-muted">No projects yet. Create one on the Projects page.</p>;
+    return <EmptyState title="No projects yet" action={<Button variant="primary" onClick={() => navigate('/projects')}>Go to projects</Button>}>Create a project to start checking how its pages look.</EmptyState>;
   }
 
   const act = async (fn: () => Promise<unknown>) => {
     try { await fn(); await load(); } catch (e) { onError(msg(e)); }
   };
 
+  // What needs someone first, then what failed, then the rest by name.
+  const urgency = (p: ProjectCard) => (p.pending_review > 0 ? 0 : (p.last_run?.problems ?? 0) > 0 ? 1 : 2);
+  const projects = [...data.projects].sort((a, b) => urgency(a) - urgency(b) || a.name.localeCompare(b.name));
+  const waiting = projects.reduce((n, p) => n + p.pending_review, 0);
+
   return (
-    <div className="h-full space-y-6 overflow-auto p-6">
-      <h1 className="text-xl font-semibold">Dashboard</h1>
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {data.projects.map((p) => (
-          <section key={p.id} className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-baseline justify-between gap-2">
-              <h2 className="font-semibold">{p.name}</h2>
-              <span className="text-xs text-muted">{plural(p.scenario_count, 'scenario')}</span>
-            </div>
-            <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
-              {p.last_run ? (
-                <>
-                  <Badge status={p.last_run.status} />
-                  <span className="text-muted">{p.last_run.environment} · {ago(p.last_run.created_at)} · {p.last_run.problems > 0 ? `${plural(p.last_run.problems, 'problem')}` : 'no problems'}</span>
-                  <button onClick={() => navigate(`/runs?id=${p.last_run!.id}`)} className="text-xs text-link underline">open</button>
-                </>
-              ) : <span className="text-muted">No runs yet</span>}
-            </div>
-            <div className="mt-2 text-sm">
-              {p.pending_review > 0
-                ? <button onClick={() => navigate('/review')} className="text-amber-700 underline dark:text-amber-300">{plural(p.pending_review, 'checkpoint')} waiting for review</button>
-                : <span className="text-muted">Nothing waiting for review</span>}
-            </div>
-
-            <div className="mt-4 border-t border-slate-200 pt-3 dark:border-slate-800">
-              <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted">Schedules</div>
-              {p.schedules.length === 0 && <p className="text-xs text-muted">None. Runs happen only when started by hand or CI.</p>}
-              <ul className="space-y-1 text-sm">
-                {p.schedules.map((s) => (
-                  <li key={s.id} className="flex items-center gap-2">
-                    <span className="flex-1">{s.cron ? <><code className="text-xs">{s.cron}</code> <span className="text-xs text-muted">({s.timezone})</span></> : `every ${fmtInterval(s.interval_minutes ?? 0)}`} on {s.environment}
-                      <span className="text-xs text-muted"> · {s.enabled ? `next ${fmt(s.next_run_at)}` : 'paused'}</span>
-                      {s.last_error && <span className="block text-xs text-red-600" title={`last attempt ${fmt(s.last_attempt_at)}`}>last start failed: {s.last_error}</span>}</span>
-                    <button onClick={() => act(() => api(`/api/schedules/${s.id}`, { method: 'PATCH', body: { enabled: !s.enabled } }))} className="text-xs underline">{s.enabled ? 'pause' : 'resume'}</button>
-                    <button onClick={async () => { if (await confirmDialog({ title: 'Delete this schedule?', message: 'Runs already started are not affected.', confirmLabel: 'Delete schedule', danger: true })) void act(() => api(`/api/schedules/${s.id}`, { method: 'DELETE' })); }} className="text-xs text-red-600">delete</button>
-                  </li>
-                ))}
-              </ul>
-              {p.environments.length > 0 && <AddSchedule projectId={p.id} environments={p.environments} onAdded={load} onError={onError} />}
-            </div>
-          </section>
-        ))}
-      </div>
-
-      <section>
-        <h2 className="mb-2 font-semibold">Recent runs</h2>
-        <div className="overflow-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-          <table className="w-full text-sm">
-            <thead className="text-left text-xs text-muted">
-              <tr><th className="px-3 py-2">Project</th><th className="px-3 py-2">Environment</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Started by</th><th className="px-3 py-2">Started</th><th className="px-3 py-2">Problems</th></tr>
-            </thead>
-            <tbody>
+    <div className="h-full overflow-auto p-4 md:p-6">
+      <div className="mx-auto max-w-6xl space-y-8">
+        <PageHeader title="Dashboard" meta={waiting ? `${plural(waiting, 'checkpoint')} waiting for review` : 'Nothing is waiting for review'} />
+        <section aria-label="Projects" className="divide-y divide-line border-y border-line">
+          {projects.map((p) => <ProjectStatus key={p.id} p={p} navigate={navigate} act={act} onAdded={load} onError={onError} />)}
+        </section>
+        <section>
+          <h2 className="mb-1 text-lg font-semibold">Recent runs</h2>
+          {data.recentRuns.length === 0 ? <EmptyState title="No runs yet">Start one from a project, or let a schedule or CI do it.</EmptyState> : (
+            <Table head={['Project', 'Status', 'Problems', 'Environment', 'Started by', 'Started']}>
               {data.recentRuns.map((r) => (
-                <tr key={r.id} className="border-t border-slate-200 dark:border-slate-800">
-                  <td className="px-3 py-2"><button onClick={() => navigate(`/runs?id=${r.id}`)} className="text-link underline">{r.project_name}</button></td>
-                  <td className="px-3 py-2">{r.environment}</td>
-                  <td className="px-3 py-2"><Badge status={r.status} /></td>
-                  <td className="px-3 py-2 text-muted">{r.requested_by}</td>
-                  <td className="px-3 py-2 text-muted">{fmt(r.created_at)}</td>
-                  <td className="px-3 py-2">{r.problems}</td>
-                </tr>
+                <Row key={r.id}>
+                  <Cell><button onClick={() => navigate(`/runs?id=${r.id}`)} className="ctl text-left font-medium hover:underline">{r.project_name}</button></Cell>
+                  <Cell><StatusBadge status={r.status} /></Cell>
+                  <Cell label="Problems" className={r.problems ? undefined : 'text-muted'}>{r.problems}</Cell>
+                  <Cell label="Environment" className="text-muted">{r.environment}</Cell>
+                  <Cell label="Started by" className="text-muted">{r.requested_by}</Cell>
+                  <Cell label="Started" className="text-muted" title={fmt(r.created_at)}>{ago(r.created_at)}</Cell>
+                </Row>
               ))}
-              {data.recentRuns.length === 0 && <tr><td className="px-3 py-3 text-muted" colSpan={6}>No runs yet.</td></tr>}
-            </tbody>
-          </table>
+            </Table>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
+
+/** One line for a project: what waits for review, how its last run went, and its schedules. */
+function ProjectStatus({ p, navigate, act, onAdded, onError }: {
+  p: ProjectCard; navigate: (to: string) => void; act: (fn: () => Promise<unknown>) => Promise<void>; onAdded: () => void; onError: (m: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const failing = p.schedules.filter((s) => s.last_error).length;
+  const remove = async (s: Schedule) => {
+    if (await confirmDialog({ title: 'Delete this schedule?', message: 'Runs already started are not affected.', confirmLabel: 'Delete schedule', danger: true })) await act(() => api(`/api/schedules/${s.id}`, { method: 'DELETE' }));
+  };
+  return (
+    <div className="py-3">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+        <div className="min-w-0 flex-1 basis-60">
+          <h2><button onClick={() => navigate(`/projects?id=${p.id}`)} className="ctl text-left font-semibold hover:underline">{p.name}</button></h2>
+          <div className="flex flex-wrap items-center gap-x-2 text-sm text-muted">
+            {p.last_run ? (
+              <>
+                <button onClick={() => navigate(`/runs?id=${p.last_run!.id}`)} className="ctl inline-flex items-center hover:underline" title="Open the last run"><StatusBadge status={p.last_run.status} /></button>
+                <span>{ago(p.last_run.created_at)} on {p.last_run.environment}</span>
+                {p.last_run.problems > 0 && <Tag tone="bad">{plural(p.last_run.problems, 'problem')}</Tag>}
+              </>
+            ) : <span>No runs yet</span>}
+          </div>
         </div>
-      </section>
+        <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)} className={cx(failing > 0 ? 'text-bad' : 'text-muted')}>
+          {failing ? `${plural(failing, 'schedule')} failed to start` : p.schedules.length ? plural(p.schedules.length, 'schedule') : 'No schedule'}
+        </Button>
+        {p.pending_review > 0
+          ? <Button size="sm" onClick={() => navigate(p.last_run ? `/review?runId=${p.last_run.id}` : '/review')}>Review {plural(p.pending_review, 'checkpoint')}</Button>
+          : <span className="text-sm text-muted">Nothing to review</span>}
+      </div>
+      {open && (
+        <div className="mt-3 rounded-lg bg-surface p-3">
+          {p.schedules.length === 0 && <p className="text-sm text-muted">Runs start only by hand or from CI. Add a schedule to run this project regularly.</p>}
+          <ul>
+            {p.schedules.map((s) => (
+              <li key={s.id} className="flex items-center gap-2 py-1">
+                <div className="min-w-0 flex-1">
+                  {s.cron ? <><code className="text-sm">{s.cron}</code> <span className="text-sm text-muted">({s.timezone})</span></> : `Every ${fmtInterval(s.interval_minutes ?? 0)}`} on {s.environment}
+                  <span className="text-sm text-muted"> · {s.enabled ? `next ${fmt(s.next_run_at)}` : 'paused'}</span>
+                  {s.last_error && <span className="block text-sm text-bad" title={`Last attempt ${fmt(s.last_attempt_at)}`}>Last start failed: {s.last_error}</span>}
+                </div>
+                <Menu size="sm" iconOnly="more" label="Schedule actions" items={[
+                  { label: s.enabled ? 'Pause' : 'Resume', onSelect: () => void act(() => api(`/api/schedules/${s.id}`, { method: 'PATCH', body: { enabled: !s.enabled } })) },
+                  { label: 'Delete', danger: true, onSelect: () => void remove(s) },
+                ]} />
+              </li>
+            ))}
+          </ul>
+          {p.environments.length > 0 && <AddSchedule projectId={p.id} environments={p.environments} onAdded={onAdded} onError={onError} />}
+        </div>
+      )}
     </div>
   );
 }
@@ -131,26 +149,21 @@ function AddSchedule({ projectId, environments, onAdded, onError }: { projectId:
       onAdded();
     } catch (e) { onError(msg(e)); } finally { setBusy(false); }
   };
-  const input = 'rounded border border-slate-300 bg-transparent px-1 py-0.5 dark:border-slate-700 dark:bg-slate-900';
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-      <select aria-label="Environment" value={env} onChange={(e) => setEnv(e.target.value)} className={input}>
-        {environments.map((n) => <option key={n}>{n}</option>)}
-      </select>
-      <select aria-label="When" value={timing} onChange={(e) => setTiming(e.target.value)} className={input}>
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <Select aria-label="Environment" value={env} onChange={(e) => setEnv(e.target.value)}>{environments.map((n) => <option key={n}>{n}</option>)}</Select>
+      <Select aria-label="When" value={timing} onChange={(e) => setTiming(e.target.value)}>
         {INTERVALS.map((m) => <option key={m} value={String(m)}>every {fmtInterval(m)}</option>)}
         <option value={CRON}>cron expression…</option>
-      </select>
+      </Select>
       {timing === CRON && (
         <>
-          <input aria-label="Cron expression" value={cron} onChange={(e) => setCron(e.target.value)} placeholder="min hour day month weekday"
-            title="Five fields: minute hour day-of-month month day-of-week. Example: 0 6 * * 1-5 runs at 06:00 on weekdays."
-            className={`${input} w-32 font-mono`} />
-          <input aria-label="Time zone" value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="Europe/Berlin"
-            title="IANA time zone name, for example UTC, America/New_York or Europe/Berlin" className={`${input} w-36`} />
+          <Input aria-label="Cron expression" value={cron} onChange={(e) => setCron(e.target.value)} placeholder="min hour day month weekday"
+            title="Five fields: minute hour day-of-month month day-of-week. Example: 0 6 * * 1-5 runs at 06:00 on weekdays." className="mono w-36" />
+          <Input aria-label="Time zone" value={timezone} onChange={(e) => setTimezone(e.target.value)} placeholder="Europe/Berlin" title="IANA time zone name, for example UTC, America/New_York or Europe/Berlin" className="w-40" />
         </>
       )}
-      <button disabled={busy} onClick={add} className="rounded border border-slate-300 px-2 py-0.5 disabled:opacity-40 dark:border-slate-700">Add schedule</button>
+      <Button disabled={busy} onClick={add}>Add schedule</Button>
     </div>
   );
 }

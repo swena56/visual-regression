@@ -112,10 +112,11 @@ The largest product gap compared with commercial tools.
 - [ ] **Flake handling**: a per-checkpoint flake rate, and quarantine that stays visible.
 - [ ] Assignment and comment threads.
 - [ ] **Archive and delete** for projects and scenarios (D13): archiving is done. Left: deleting.
-- [ ] **Readability** ("hard to read ui" in `todo.md`): contrast is fixed; left: type scale, density, empty and error states.
-- [ ] **Accessibility** to WCAG 2.2 AA. Automated checks (axe) pass on every page in both themes and run in the tests. Keyboard-only use is tested: focus in dialogs, resizing, tables, and single-key shortcuts that can be turned off. Left: a pass by a person using a screen reader.
+- [x] **Readability** ("hard to read ui" in `todo.md`): shared components and colours (`src/client/ui/`), one type scale with nothing below 12 px, a bundled font, and loading, empty and error states on every page. The Review page gives most of the window to the screenshots.
+- [x] **Phone and tablet**: every page works from 390 px up, with 44 px touch targets. Editing code, recording, picking selectors and debugging need a larger screen. Left: pinch zoom and panning on a real phone; only an emulated one was tested.
+- [ ] **Accessibility** to WCAG 2.2 AA. Automated checks (axe) pass on every page at three widths in both themes and run in the tests. Keyboard-only use is tested: focus in dialogs, resizing, tables, and single-key shortcuts that can be turned off. Left: a pass by a person using a screen reader.
 - [ ] Live updates by Server-Sent Events instead of polling.
-- [ ] Split `ReviewPage.tsx` (1,233 lines) and `ScenarioStudio.tsx` (1,171) before adding to them.
+- [x] Split `ReviewPage.tsx` (now 549 lines, with `src/client/review/`) and `ScenarioStudio.tsx` (683, with `src/client/studio/`).
 - [ ] Run the tool on its own UI.
 
 **Done when** a new reviewer can clear a 100-capture run without help, and the main pages pass accessibility checks.

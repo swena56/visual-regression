@@ -7,7 +7,7 @@
 - [ ] analyze image for ui clean up prompt generation
 - [ ] enter key to answer promote model
 - [x] cleaner polished ui
-- [ ] hard to read ui
+- [x] hard to read ui
 - [ ] optional navigation scripting
 - [ ] set browser data by pasting a curl command, alternative to login
 - [ ] 

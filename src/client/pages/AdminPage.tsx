@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { confirmDialog } from '../components/Dialogs';
 import { plural } from '../lib/format';
 import { api, ApiError } from '../lib/api';
+import { Button, Cell, EmptyState, Field, Input, Loading, Notice, PageHeader, Row, Select, Table } from '../ui';
 
 interface Token { id: string; name: string; role: string; created_by: string; created_at: string; last_used_at: string | null; revoked_at: string | null; expires_at: string | null; expired: boolean }
 interface RetentionPreview {
@@ -63,115 +64,74 @@ export function AdminPage({ onError }: { onError: (m: string) => void }) {
   };
 
   return (
-    <div className="h-full space-y-8 overflow-auto p-6">
-      <h1 className="text-xl font-semibold">Access and retention</h1>
+    <div className="h-full overflow-auto p-4 md:p-6">
+      <div className="mx-auto max-w-5xl space-y-10">
+        <PageHeader title="Access and retention" />
 
-      <section className="space-y-3">
-        <h2 className="font-semibold">API tokens</h2>
-        <p className="text-sm text-muted">
-          Tokens sign people and CI jobs in. Roles: <b>viewer</b> reads results; <b>editor</b> manages scenarios, runs and schedules;
-          <b> reviewer</b> approves captures and promotes references; <b>admin</b> manages tokens and retention.
-        </p>
-        <form onSubmit={create} className="flex flex-wrap items-end gap-2">
-          <label className="text-sm">Name
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="ci-storefront"
-              className="ml-2 rounded border border-slate-300 bg-transparent px-2 py-1 dark:border-slate-700" />
-          </label>
-          <label className="text-sm">Role
-            <select value={role} onChange={(e) => setRole(e.target.value as (typeof ROLES)[number])}
-              className="ml-2 rounded border border-slate-300 bg-transparent px-2 py-1 dark:border-slate-700 dark:bg-slate-900">
-              {ROLES.map((r) => <option key={r}>{r}</option>)}
-            </select>
-          </label>
-          <label className="text-sm">Expires
-            <select value={expires} onChange={(e) => setExpires(e.target.value)}
-              className="ml-2 rounded border border-slate-300 bg-transparent px-2 py-1 dark:border-slate-700 dark:bg-slate-900">
-              {EXPIRY.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
-            </select>
-          </label>
-          <button disabled={!name.trim()} className="rounded bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-40">Create token</button>
-        </form>
-        {created && (
-          <div className="rounded border border-amber-400 bg-amber-50 p-3 text-sm dark:bg-amber-950">
-            <div className="font-semibold">Token for "{created.name}". Copy it now; it is not shown again.</div>
-            <code className="mono mt-1 block break-all">{created.token}</code>
-            <button onClick={() => setCreated(null)} className="mt-2 text-xs underline">I have copied it</button>
-          </div>
-        )}
-        <div className="overflow-auto rounded-lg border border-slate-200 dark:border-slate-800">
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-left text-xs text-muted dark:bg-slate-900">
-              <tr><th className="px-3 py-2">Name</th><th className="px-3 py-2">Role</th><th className="px-3 py-2">Created by</th><th className="px-3 py-2">Created</th><th className="px-3 py-2">Last used</th><th className="px-3 py-2">Expires</th><th className="px-3 py-2">Status</th><th /></tr>
-            </thead>
-            <tbody>
-              {(tokens ?? []).map((t) => (
-                <tr key={t.id} className="border-t border-slate-200 dark:border-slate-800">
-                  <td className="px-3 py-2">{t.name}</td>
-                  <td className="px-3 py-2">{t.role}</td>
-                  <td className="px-3 py-2 text-muted">{t.created_by}</td>
-                  <td className="px-3 py-2 text-muted">{when(t.created_at)}</td>
-                  <td className="px-3 py-2 text-muted">{when(t.last_used_at)}</td>
-                  <td className="px-3 py-2 text-muted">{t.expires_at ? when(t.expires_at) : 'never'}</td>
-                  <td className="px-3 py-2">{t.revoked_at ? <span className="text-red-600">revoked</span> : t.expired ? <span className="text-amber-700 dark:text-amber-300">expired</span> : 'active'}</td>
-                  <td className="px-3 py-2 text-right">{!t.revoked_at && <button onClick={() => revoke(t)} className="text-xs text-red-600 underline">revoke</button>}</td>
-                </tr>
-              ))}
-              {tokens?.length === 0 && (
-                <tr className="border-t border-slate-200 dark:border-slate-800">
-                  <td colSpan={8} className="px-3 py-6 text-center text-muted">No tokens yet. The app runs in open local mode until the first token is created.</td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section className="space-y-3">
-        <h2 className="font-semibold">Retention</h2>
-        <p className="text-sm text-muted">
-          Projects with a retention period delete finished runs older than that, and images nothing references any more.
-          Runs that sourced a promoted reference are kept. Set the period in a project's settings.
-        </p>
-        <div className="flex items-center gap-2">
-          <button onClick={retentionPreview} className="rounded border border-slate-300 px-3 py-1.5 text-sm dark:border-slate-700">Preview cleanup</button>
-          {preview && preview.runs + preview.artifacts > 0 && (
-            <button onClick={retentionApply} className="rounded bg-red-600 px-3 py-1.5 text-sm text-white">Delete now</button>
+        <section className="space-y-4">
+          <div><h2 className="text-lg font-semibold">API tokens</h2>
+            <p className="mt-1 max-w-3xl text-sm text-muted">Tokens sign people and CI jobs in. A <b>viewer</b> reads results, an <b>editor</b> manages scenarios, runs and schedules, a <b>reviewer</b> approves captures and promotes references, and an <b>admin</b> manages tokens and retention.</p></div>
+          <form onSubmit={create} className="flex flex-wrap items-end gap-3">
+            <Field label="Name"><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="ci-storefront" className="w-52" /></Field>
+            <Field label="Role"><Select value={role} onChange={(e) => setRole(e.target.value as (typeof ROLES)[number])}>{ROLES.map((r) => <option key={r}>{r}</option>)}</Select></Field>
+            <Field label="Expires after"><Select value={expires} onChange={(e) => setExpires(e.target.value)}>{EXPIRY.map(([v, label]) => <option key={v} value={v}>{label}</option>)}</Select></Field>
+            <Button variant="primary" disabled={!name.trim()}>Create token</Button>
+          </form>
+          {created && (
+            <Notice tone="warn" action={<Button size="sm" onClick={() => setCreated(null)} className="text-fg">I have copied it</Button>}>
+              <b>Token for "{created.name}". Copy it now; it is not shown again.</b>
+              <code className="mono mt-1 block select-all break-all">{created.token}</code>
+            </Notice>
           )}
-        </div>
-        {preview && (
-          <div className="text-sm">
-            {preview.runs + preview.artifacts === 0
-              ? <span className="text-muted">Nothing to clean up.</span>
-              : <span>Would delete {plural(preview.runs, 'run')} and {plural(preview.artifacts, 'image')}, about {(preview.bytes / 1e6).toFixed(1)} MB.</span>}
-            {preview.projects.length > 0 && (
-              <table className="mt-2 text-left text-xs">
-                <thead className="text-muted"><tr><th className="pr-4 font-medium">Project</th><th className="pr-4 font-medium">Runs</th><th className="font-medium">Finished between</th></tr></thead>
-                <tbody>
-                  {preview.projects.map((p) => (
-                    <tr key={p.project}><td className="pr-4">{p.project}</td><td className="pr-4">{p.runs}</td><td className="text-muted">{when(p.oldest)} – {when(p.newest)}</td></tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-        )}
-      </section>
+          {!tokens ? <Loading what="tokens" /> : tokens.length === 0 ? <EmptyState title="No tokens yet">Anyone who can reach this server can use it. Create the first token to require sign-in.</EmptyState> : (
+            <Table head={['Name', 'Role', 'Status', 'Last used', 'Expires', 'Created', <span key="a" className="sr-only">Actions</span>]}>
+              {tokens.map((t) => (
+                <Row key={t.id}>
+                  <Cell className="font-medium">{t.name}</Cell>
+                  <Cell label="Role">{t.role}</Cell>
+                  <Cell label="Status">{t.revoked_at ? <span className="text-bad">revoked</span> : t.expired ? <span className="text-warn">expired</span> : 'active'}</Cell>
+                  <Cell label="Last used" className="text-muted">{when(t.last_used_at)}</Cell>
+                  <Cell label="Expires" className="text-muted">{t.expires_at ? when(t.expires_at) : 'never'}</Cell>
+                  <Cell label="Created" className="text-muted">{when(t.created_at)} by {t.created_by}</Cell>
+                  <Cell className="md:w-px">{!t.revoked_at && <Button size="sm" variant="danger-quiet" onClick={() => revoke(t)} className="-ml-2 md:-my-1 md:ml-0">Revoke<span className="sr-only"> {t.name}</span></Button>}</Cell>
+                </Row>
+              ))}
+            </Table>
+          )}
+        </section>
 
-      <section aria-label="Automatic tasks" className="space-y-3">
-        <h2 className="font-semibold">Automatic tasks</h2>
-        <ul className="space-y-2 text-sm">
-          {maintenance.map((m) => (
-            <li key={m.task}>
-              <b>{m.task === 'backup' ? 'Backup' : 'Clean-up'}</b>{' '}
-              {m.enabled
-                ? <>every {plural(m.intervalHours, 'hour')}{m.keep ? `, keeping ${m.keep}` : ''}. <span className="text-muted">Last success: {when(m.succeeded_at)}{m.result ? ` (${m.result})` : ''}</span></>
-                : <span className="text-muted">is off. Set <code>{m.task === 'backup' ? 'BACKUP_DIR' : 'RETENTION_INTERVAL_HOURS'}</code> on the server to turn it on.</span>}
-              {m.enabled && m.error && <div role="alert" className="text-red-600">The last attempt failed: {m.error}</div>}
-            </li>
-          ))}
-        </ul>
-        <p className="text-xs text-muted">Make a backup by hand with <code>npm run backup -- &lt;directory&gt;</code>. Restore with <code>npm run restore -- &lt;directory&gt;</code>.</p>
-      </section>
+        <section className="space-y-3">
+          <div><h2 className="text-lg font-semibold">Retention</h2>
+            <p className="mt-1 max-w-3xl text-sm text-muted">Projects with a retention period delete finished runs older than that, and images nothing uses any more. Runs that a reference came from are kept. Set the period in a project's settings.</p></div>
+          <div className="flex items-center gap-2">
+            <Button onClick={retentionPreview}>Preview cleanup</Button>
+            {preview && preview.runs + preview.artifacts > 0 && <Button variant="danger" onClick={retentionApply}>Delete now</Button>}
+          </div>
+          {preview && (preview.runs + preview.artifacts === 0 ? <p className="text-muted">Nothing to clean up.</p>
+            : <p>Would delete {plural(preview.runs, 'run')} and {plural(preview.artifacts, 'image')}, about {(preview.bytes / 1e6).toFixed(1)} MB.</p>)}
+          {preview && preview.projects.length > 0 && (
+            <Table head={['Project', 'Runs', 'Finished between']}>
+              {preview.projects.map((p) => <Row key={p.project}><Cell>{p.project}</Cell><Cell label="Runs">{p.runs}</Cell><Cell label="Finished between" className="text-muted">{when(p.oldest)} – {when(p.newest)}</Cell></Row>)}
+            </Table>
+          )}
+        </section>
+
+        <section aria-label="Automatic tasks" className="space-y-3">
+          <h2 className="text-lg font-semibold">Automatic tasks</h2>
+          <ul className="space-y-2">
+            {maintenance.map((m) => (
+              <li key={m.task}>
+                <b>{m.task === 'backup' ? 'Backup' : 'Clean-up'}</b>{' '}
+                {m.enabled
+                  ? <>every {plural(m.intervalHours, 'hour')}{m.keep ? `, keeping ${m.keep}` : ''}. <span className="text-muted">Last success: {when(m.succeeded_at)}{m.result ? ` (${m.result})` : ''}</span></>
+                  : <span className="text-muted">is off. Set <code>{m.task === 'backup' ? 'BACKUP_DIR' : 'RETENTION_INTERVAL_HOURS'}</code> on the server to turn it on.</span>}
+                {m.enabled && m.error && <Notice tone="bad" className="mt-1">The last attempt failed: {m.error}</Notice>}
+              </li>
+            ))}
+          </ul>
+          <p className="text-sm text-muted">Make a backup by hand with <code>npm run backup -- &lt;directory&gt;</code>. Restore with <code>npm run restore -- &lt;directory&gt;</code>.</p>
+        </section>
+      </div>
     </div>
   );
 }

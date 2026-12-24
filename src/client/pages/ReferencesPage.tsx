@@ -2,8 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { confirmDialog, promptDialog } from '../components/Dialogs';
 import { plural } from '../lib/format';
 import { api, ApiError, artifactUrl, thumbUrl } from '../lib/api';
-import { usePersisted } from '../lib/prefs';
+import { useIsWide, usePersisted } from '../lib/prefs';
 import { Icon } from '../components/Icon';
+import { Button, Cell, Check, cx, EmptyState, Field, IconButton, Input, Loading, Notice, PageHeader, Popover, Row, Segmented, Select, Sheet, Table, Tag } from '../ui';
 
 interface Head {
   /** '' is the default branch. */
@@ -46,6 +47,7 @@ const checkpointLabel = (h: Head) => `${h.scenario_name} · ${h.key}`;
 
 /** Reference Library: browse heads (thumbnails or table), filter and group them, check coverage, and inspect revisions. */
 export function ReferencesPage({ navigate }: { navigate: (to: string) => void }) {
+  const wide = useIsWide();
   const [heads, setHeads] = useState<Head[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -170,227 +172,165 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
     return n;
   });
 
-  return (
-    <div className="flex h-full min-h-0">
-      <section className="flex min-w-0 flex-1 flex-col">
-        <header className="space-y-2 border-b border-slate-200 p-3 dark:border-slate-800">
-          <div className="flex flex-wrap items-center gap-3">
-            <h2 className="text-sm font-semibold">Reference library</h2>
-            <span className="text-xs text-muted">{plural(coverage.total, 'captured checkpoint')} · {coverage.withRef} with a reference · {coverage.missing} missing</span>
-            <div className="ml-auto flex overflow-hidden rounded border border-slate-300 text-xs dark:border-slate-700">
-              <button onClick={() => setView('thumbs')} className={`px-2 py-1 ${view === 'thumbs' ? 'bg-blue-600 text-white' : ''}`}>Thumbnails</button>
-              <button onClick={() => setView('table')} className={`px-2 py-1 ${view === 'table' ? 'bg-blue-600 text-white' : ''}`}>Table</button>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <div className="relative">
-              <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-muted"><Icon name="search" size={13} /></span>
-              <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search scenario, checkpoint, viewport"
-                aria-label="Search references" className="w-64 rounded border border-slate-300 bg-transparent py-1 pl-7 pr-2 dark:border-slate-700" />
-            </div>
-            <select value={project} onChange={(e) => setProject(e.target.value)} aria-label="Project filter" className="rounded border border-slate-300 bg-transparent px-1.5 py-1 dark:border-slate-700 dark:bg-slate-900">
-              <option value="">All projects</option>{projects.map((p) => <option key={p}>{p}</option>)}
-            </select>
-            <select value={viewport} onChange={(e) => setViewport(e.target.value)} aria-label="Viewport filter" className="rounded border border-slate-300 bg-transparent px-1.5 py-1 dark:border-slate-700 dark:bg-slate-900">
-              <option value="">All viewports</option>{viewports.map((v) => <option key={v}>{v}</option>)}
-            </select>
-            <select value={browser} onChange={(e) => setBrowser(e.target.value)} aria-label="Browser filter" className="rounded border border-slate-300 bg-transparent px-1.5 py-1 dark:border-slate-700 dark:bg-slate-900">
-              <option value="">All browsers</option>{browsers.map((b) => <option key={b}>{b}</option>)}
-            </select>
-            {branches.length > 0 && (
-              <select value={branch} onChange={(e) => { setBranch(e.target.value); setSelectedId(null); }} aria-label="Branch" className="rounded border border-slate-300 bg-transparent px-1.5 py-1 dark:border-slate-700 dark:bg-slate-900">
-                <option value="">Default branch</option>{branches.map((b) => <option key={b}>{b}</option>)}
-              </select>
-            )}
-            <label className="flex items-center gap-1 px-1"><input type="checkbox" checked={missingOnly} onChange={(e) => setMissingOnly(e.target.checked)} />Missing only</label>
-            <label className="ml-auto flex items-center gap-1.5 text-muted">Group by
-              <select value={groupBy} onChange={(e) => setGroupBy(e.target.value as GroupBy)} aria-label="Group by" className="rounded border border-slate-300 bg-transparent px-1.5 py-1 dark:border-slate-700 dark:bg-slate-900">
-                {GROUPS.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}
-              </select>
-            </label>
-          </div>
-          {coverage.byViewport.length > 0 && (
-            <div className="flex flex-wrap gap-2 text-[12px] text-muted">
-              <span>Coverage by viewport:</span>
-              {coverage.byViewport.map((c) => (
-                <span key={c.v} className={`rounded px-1.5 py-0.5 ${c.ok === c.total ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200' : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200'}`}>
-                  {c.v} {c.ok}/{c.total}
-                </span>
+  const active = [project, viewport, browser, missingOnly && 'without a reference'].filter(Boolean);
+  const clear = () => { setProject(''); setViewport(''); setBrowser(''); setMissingOnly(false); setSearch(''); };
+  const pick1 = (label: string, value: string, set: (v: string) => void, all: string, options: string[]) => (
+    <Field label={label}><Select value={value} onChange={(e) => set(e.target.value)}><option value="">{all}</option>{options.map((o) => <option key={o}>{o}</option>)}</Select></Field>
+  );
+
+  const details = selected && (
+    <div className="space-y-5 p-4">
+      <div className="space-y-1">
+        {wide && <div className="flex items-start justify-between gap-2"><h2 className="min-w-0 break-words font-semibold">{checkpointLabel(selected)}</h2><IconButton icon="close" label="Close details" onClick={() => setSelectedId(null)} className="-mr-2 -mt-1.5" /></div>}
+        <p className="text-sm text-muted">{selected.project_name} · {selected.viewport} · {selected.browser_key}</p>
+        {selected.retired_at && <p className="text-sm text-muted">Retired by {selected.retired_by} on {new Date(selected.retired_at).toLocaleDateString()}.</p>}
+      </div>
+      <div className="checker flex max-h-80 items-center justify-center overflow-hidden rounded-md bg-surface">
+        {selected.current_sha256
+          ? <a href={artifactUrl(selected.current_sha256) ?? ''} target="_blank" rel="noreferrer" title="Open the full image"><img src={artifactUrl(selected.current_sha256) ?? ''} alt={`current reference for ${checkpointLabel(selected)}`} className="max-h-80 object-contain" /></a>
+          : <span className="p-6 text-muted">No reference image yet</span>}
+      </div>
+      {selected.current_revision > 0 && <Button size="sm" onClick={() => setRetired(selected, !selected.retired_at)}>{selected.retired_at ? 'Expect it in runs again' : 'Retire this page'}</Button>}
+
+      <section>
+        <h3 className="font-semibold">History</h3>
+        <p className="mb-2 text-sm text-muted">{compared ? 'Comparing two revisions.' : 'Tick two revisions to compare them.'}</p>
+        {compared && (
+          <div className="mb-3 space-y-2">
+            {compared[0].sha256 === compared[1].sha256 && <Notice tone="ok">These two revisions are the same image.</Notice>}
+            <div className="grid grid-cols-2 gap-2">
+              {compared.map((r) => (
+                <figure key={r.revision} className="min-w-0">
+                  <figcaption className="mb-1 text-sm text-muted">r{r.revision} · {new Date(r.created_at).toLocaleDateString()}</figcaption>
+                  <div className="checker overflow-hidden rounded bg-surface"><img src={artifactUrl(r.sha256) ?? ''} alt={`revision r${r.revision}`} className="w-full object-contain" /></div>
+                </figure>
               ))}
             </div>
-          )}
-        </header>
-
-        {error && <p role="alert" className="mx-3 mt-2 flex justify-between rounded border border-red-300 bg-red-50 p-2 text-xs text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"><span>{error}</span><button onClick={() => setError(null)} aria-label="Dismiss"><Icon name="close" size={13} /></button></p>}
-        {notice && <p className="mx-3 mt-2 text-xs text-emerald-700 dark:text-emerald-300">{notice}</p>}
-
-        <div className="min-h-0 flex-1 overflow-auto p-3">
-          {heads === null && <p className="text-sm text-muted">Loading references…</p>}
-          {heads?.length === 0 && <p className="text-sm text-muted">No references yet. Promote captures from the Review Queue to create baselines.</p>}
-          {heads && heads.length > 0 && shown.length === 0 && <p className="text-sm text-muted">No references match these filters.</p>}
-          {coverage.missing > 0 && (
-            <section className="mb-4" aria-label="Missing reference coverage">
-              <h3 className="mb-2 border-b border-slate-200 pb-1 text-xs font-semibold dark:border-slate-800">
-                Captured in runs without a reference ({coverage.missing}) <span className="font-normal text-muted">· promote from the Review Queue to create one</span>
-              </h3>
-              <table className="w-full text-left text-xs">
-                <thead className="text-[12px] uppercase text-muted">
-                  <tr><th className="py-1 font-medium">Checkpoint</th><th className="font-medium">Project</th><th className="font-medium">Viewport</th><th className="font-medium">Browser</th><th className="font-medium">Captures</th><th className="font-medium">Last seen</th></tr>
-                </thead>
-                <tbody>
-                  {coverage.missingRows.map((r) => (
-                    <tr key={`${r.project_name}|${r.scenario_name}|${r.key}|${r.viewport}|${r.browser_key}`} className="border-t border-slate-200 dark:border-slate-800">
-                      <td className="py-1.5 pr-2">{r.scenario_name} · {r.key}</td>
-                      <td className="pr-2">{r.project_name}</td>
-                      <td className="pr-2">{r.viewport}</td>
-                      <td className="pr-2">{r.browser_key}</td>
-                      <td className="pr-2">{r.captures}</td>
-                      <td className="text-muted">{new Date(r.last_seen).toLocaleString()}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </section>
-          )}
-
-          {groups.map((g) => {
-            const isCollapsed = collapsed.has(g.key);
+            <Button size="sm" variant="link" onClick={() => setPick([])}>Clear comparison</Button>
+          </div>
+        )}
+        {revisions === null && <Loading what="the history" />}
+        {revisions?.length === 0 && <p className="text-sm text-muted">None: this checkpoint has no reference yet.</p>}
+        <ol className="divide-y divide-line">
+          {revisions?.map((r) => {
+            const isCurrent = r.revision === selected.current_revision;
             return (
-              <div key={g.key} className="mb-4">
-                {groupBy !== 'none' && (
-                  <button onClick={() => toggleGroup(g.key)} aria-expanded={!isCollapsed}
-                    className="mb-2 flex w-full items-center gap-2 border-b border-slate-200 pb-1 text-left text-xs font-semibold dark:border-slate-800">
-                    <Icon name={isCollapsed ? 'chevronRight' : 'chevronDown'} size={13} />
-                    <span className="flex-1">{g.key}</span>
-                    <span className="font-normal text-muted">{g.items.length} · {g.items.filter((h) => h.current_revision === 0).length} missing</span>
-                  </button>
-                )}
-                {!isCollapsed && view === 'thumbs' && (
-                  <ul className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-3">
-                    {g.items.map((h) => (
-                      <li key={h.id}>
-                        <button onClick={() => setSelectedId(h.id)} aria-pressed={selectedId === h.id}
-                          className={`w-full rounded-lg border p-2 text-left ${selectedId === h.id ? 'border-blue-500 ring-2 ring-blue-500/40' : 'border-slate-200 hover:border-slate-300 dark:border-slate-800'}`}>
-                          <div className="checker flex aspect-[4/3] items-center justify-center overflow-hidden rounded border border-slate-200 dark:border-slate-700">
-                            {h.current_sha256
-                              ? <img src={thumbUrl(h.current_sha256, 320) ?? ''} alt="" loading="lazy" decoding="async" className="h-full w-full object-contain" />
-                              : <span className="text-[12px] text-muted">no reference</span>}
-                          </div>
-                          <div className="mono mt-1.5 truncate text-xs font-medium" title={checkpointLabel(h)}>{h.key}</div>
-                          <div className="truncate text-[12px] text-muted" title={h.scenario_name}>{h.scenario_name}</div>
-                          <div className="flex items-center justify-between gap-2 text-[12px] text-muted">
-                            <span className="min-w-0 truncate" title={h.browser_key}>{h.viewport}{browsers.length > 1 ? ` · ${h.browser_key}` : ''}</span>
-                            <span className="mono shrink-0">{h.retired_at ? 'retired · ' : ''}r{h.current_revision}</span>
-                          </div>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {!isCollapsed && view === 'table' && (
-                  <table className="w-full text-left text-xs">
-                    <thead className="text-[12px] uppercase text-muted">
-                      <tr><th className="py-1 font-medium">Checkpoint</th><th className="font-medium">Project</th><th className="font-medium">Viewport</th><th className="font-medium">Browser</th><th className="font-medium">Revision</th><th className="font-medium">Updated</th></tr>
-                    </thead>
-                    <tbody>
-                      {g.items.map((h) => (
-                        <tr key={h.id} onClick={() => setSelectedId(h.id)}
-                          className={`cursor-pointer border-t border-slate-200 dark:border-slate-800 ${selectedId === h.id ? 'bg-blue-50 dark:bg-slate-800' : 'hover:bg-slate-50 dark:hover:bg-slate-900'}`}>
-                          <td className="py-1.5 pr-2"><button aria-pressed={selectedId === h.id} className="text-left">{checkpointLabel(h)}</button></td>
-                          <td className="pr-2">{h.project_name}</td>
-                          <td className="pr-2">{h.viewport}</td>
-                          <td className="pr-2">{h.browser_key}</td>
-                          <td className="mono pr-2">{h.current_revision === 0 ? <span className="text-amber-700 dark:text-amber-300">none</span> : `r${h.current_revision}`}{h.retired_at && <span className="text-muted"> retired</span>}</td>
-                          <td className="text-muted">{new Date(h.updated_at).toLocaleString()}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
+              <li key={r.revision} className="flex gap-3 py-3">
+                <input type="checkbox" className="mt-0.5 size-4 shrink-0" checked={pick.includes(r.revision)} onChange={() => togglePick(r.revision)} aria-label={`Compare r${r.revision}`} />
+                <img src={thumbUrl(r.sha256, 160) ?? ''} alt="" loading="lazy" className="h-12 w-16 shrink-0 rounded border border-line object-contain" />
+                <div className="min-w-0 flex-1 text-sm">
+                  <div className="flex flex-wrap items-center gap-2"><span className="text-base font-medium">r{r.revision}</span>{isCurrent && <Tag tone="ok">current</Tag>}<span className="text-muted">{r.kind}{r.rolled_back_to ? ` to r${r.rolled_back_to}` : ''}</span></div>
+                  <div className="text-muted">{r.reviewer} · {new Date(r.created_at).toLocaleString()}</div>
+                  {r.comment && <div className="break-words">{r.comment}</div>}
+                  <div className="-ml-1 flex flex-wrap" title={`image ${r.sha256.slice(0, 12)}, script ${r.script_revision.slice(0, 10)}`}>
+                    {r.source_run_id && <Button size="sm" variant="link" onClick={() => navigate(`/runs?id=${r.source_run_id}`)}>Open its run</Button>}
+                    {!isCurrent && <Button size="sm" variant="link" onClick={() => rollback(r)}>Restore as new revision</Button>}
+                  </div>
+                </div>
+              </li>
             );
           })}
-        </div>
+        </ol>
       </section>
+    </div>
+  );
 
-      {selected && (
-        <aside className="flex w-[28rem] shrink-0 flex-col border-l border-slate-200 dark:border-slate-800">
-          <div className="flex items-start justify-between gap-2 border-b border-slate-200 p-3 dark:border-slate-800">
-            <div className="min-w-0">
-              <h2 className="truncate text-sm font-semibold">{checkpointLabel(selected)}</h2>
-              <p className="text-xs text-muted">{selected.project_name} · {selected.viewport} · {selected.browser_key}</p>
-              <p className="mt-1 text-xs">{selected.current_revision === 0 ? <span className="text-amber-700 dark:text-amber-300">No reference yet</span> : <>Current: <span className="mono font-semibold">r{selected.current_revision}</span></>}</p>
-              {selected.current_revision > 0 && (
-                <p className="mt-1 text-xs">
-                  {selected.retired_at && <span className="text-muted">Retired by {selected.retired_by} on {new Date(selected.retired_at).toLocaleDateString()}. </span>}
-                  <button onClick={() => setRetired(selected, !selected.retired_at)} className="text-link">{selected.retired_at ? 'Expect it in runs again' : 'Retire this page'}</button>
-                </p>
-              )}
+  return (
+    <div className="flex h-full min-h-0">
+      <div className="min-w-0 flex-1 space-y-5 overflow-auto p-4 md:p-6">
+        <PageHeader title="References" meta={<>{coverage.withRef} of {plural(coverage.total, 'captured checkpoint')} have a reference
+          {coverage.missing > 0 && coverage.byViewport.map((c) => <span key={c.v}> · {c.v} {c.ok}/{c.total}</span>)}</>}
+          actions={<Segmented label="Show as" value={view} onChange={setView} options={[{ id: 'thumbs', label: 'Thumbnails' }, { id: 'table', label: 'Table' }]} />}>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-0 flex-1 basis-48 sm:max-w-xs">
+              <Icon name="search" size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
+              <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search references" aria-label="Search references" className="w-full pl-8" />
             </div>
-            <button onClick={() => setSelectedId(null)} aria-label="Close details" className="text-muted"><Icon name="close" size={16} /></button>
+            {branches.length > 0 && (
+              <Select value={branch} onChange={(e) => { setBranch(e.target.value); setSelectedId(null); }} aria-label="Branch" className="max-w-48"><option value="">Default branch</option>{branches.map((b) => <option key={b}>{b}</option>)}</Select>
+            )}
+            <Popover icon="filter" label="Filter and group" className={cx(active.length > 0 && 'border-accent text-link')} panel={() => (
+              <div className="w-60 space-y-3 p-3">
+                {pick1('Project', project, setProject, 'All projects', projects)}
+                {pick1('Viewport', viewport, setViewport, 'All viewports', viewports)}
+                {pick1('Browser', browser, setBrowser, 'All browsers', browsers)}
+                <Field label="Group by"><Select value={groupBy} onChange={(e) => setGroupBy(e.target.value as GroupBy)}>{GROUPS.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}</Select></Field>
+                <Check checked={missingOnly} onChange={(e) => setMissingOnly(e.target.checked)} label="Only without a reference" />
+              </div>
+            )}>Filter</Popover>
+            {active.length > 0 && <span className="text-sm">Only {active.join(', ')} <Button size="sm" variant="link" onClick={clear}>Clear filters</Button></span>}
           </div>
-          <div className="min-h-0 flex-1 space-y-4 overflow-auto p-3 text-xs">
-            <div className="checker flex max-h-72 items-center justify-center overflow-hidden rounded border border-slate-200 dark:border-slate-700">
-              {selected.current_sha256
-                ? <img src={artifactUrl(selected.current_sha256) ?? ''} alt={`current reference for ${checkpointLabel(selected)}`} className="max-h-72 object-contain" />
-                : <span className="p-6 text-muted">No reference image</span>}
-            </div>
+        </PageHeader>
 
-            <section>
-              <h3 className="mb-1 font-semibold">Compare revisions</h3>
-              {compared ? (
-                <div className="space-y-1">
-                  {compared[0].sha256 === compared[1].sha256 && <p className="text-emerald-700 dark:text-emerald-300">These two revisions are the same image.</p>}
-                  <div className="grid grid-cols-2 gap-2">
-                    {compared.map((r) => (
-                      <figure key={r.revision} className="min-w-0">
-                        <figcaption className="mb-1 text-muted">r{r.revision} · {new Date(r.created_at).toLocaleDateString()}</figcaption>
-                        <div className="checker overflow-hidden rounded border border-slate-200 dark:border-slate-700">
-                          <img src={artifactUrl(r.sha256) ?? ''} alt={`revision r${r.revision}`} className="w-full object-contain" />
-                        </div>
-                      </figure>
-                    ))}
-                  </div>
-                  <button onClick={() => setPick([])} className="text-link">Clear comparison</button>
-                </div>
-              ) : (
-                <p className="text-muted">Tick two revisions below to compare them side by side.</p>
+        {error && <Notice tone="bad" onDismiss={() => setError(null)}>{error}</Notice>}
+        {notice && <Notice tone="ok" role="status" onDismiss={() => setNotice(null)}>{notice}</Notice>}
+        {heads === null && !error && <Loading what="references" />}
+        {heads?.length === 0 && <EmptyState title="No references yet" action={<Button variant="primary" onClick={() => navigate('/review')}>Go to review</Button>}>Promote a capture to make it the image that future runs are compared with.</EmptyState>}
+        {heads && heads.length > 0 && shown.length === 0 && <EmptyState title="No reference matches" action={<Button onClick={clear}>Clear filters</Button>}>Change the search or the filters.</EmptyState>}
+
+        {coverage.missing > 0 && (
+          <details aria-label="Missing reference coverage" className="rounded-lg bg-surface px-3 py-2">
+            <summary>{plural(coverage.missing, 'captured checkpoint has', 'captured checkpoints have')} no reference</summary>
+            <p className="mt-1 text-sm text-muted">Promote a capture on the Review page to create one.</p>
+            <Table head={['Checkpoint', 'Project', 'Viewport', 'Captures', 'Last seen']} className="mt-1">
+              {coverage.missingRows.map((r) => (
+                <Row key={`${r.project_name}|${r.scenario_name}|${r.key}|${r.viewport}|${r.browser_key}`}>
+                  <Cell>{r.scenario_name} · {r.key}</Cell><Cell label="Project">{r.project_name}</Cell><Cell label="Viewport" title={r.browser_key}>{r.viewport}</Cell>
+                  <Cell label="Captures">{r.captures}</Cell><Cell label="Last seen" className="text-muted">{new Date(r.last_seen).toLocaleString()}</Cell>
+                </Row>
+              ))}
+            </Table>
+          </details>
+        )}
+
+        {groups.map((g) => {
+          const isCollapsed = collapsed.has(g.key);
+          return g.items.length > 0 && (
+            <section key={g.key}>
+              {groupBy !== 'none' && (
+                <h2 className="mb-2"><button onClick={() => toggleGroup(g.key)} aria-expanded={!isCollapsed} className="ctl flex w-full items-center gap-1.5 text-left">
+                  <Icon name={isCollapsed ? 'chevronRight' : 'chevronDown'} size={14} className="text-muted" /><span className="font-semibold">{g.key}</span><span className="text-sm text-muted">{g.items.length}</span>
+                </button></h2>
               )}
-            </section>
-
-            <section>
-              <h3 className="mb-1 font-semibold">Revision history</h3>
-              {revisions === null && <p className="text-muted">Loading history…</p>}
-              {revisions?.length === 0 && <p className="text-muted">No revisions: this checkpoint has no reference yet.</p>}
-              <ol className="space-y-2">
-                {revisions?.map((r) => {
-                  const isCurrent = r.revision === selected.current_revision;
-                  return (
-                    <li key={r.revision} className="flex gap-2 rounded-md border border-slate-200 p-2 dark:border-slate-800">
-                      <input type="checkbox" className="mt-1" checked={pick.includes(r.revision)} onChange={() => togglePick(r.revision)} aria-label={`Compare r${r.revision}`} />
-                      <img src={thumbUrl(r.sha256, 160) ?? ''} alt="" loading="lazy" className="h-14 w-20 shrink-0 rounded border border-slate-200 bg-white object-contain dark:border-slate-700" />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-semibold">r{r.revision}</span>
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 dark:bg-slate-800">{r.kind}{r.rolled_back_to ? ` to r${r.rolled_back_to}` : ''}</span>
-                          {isCurrent && <span className="text-emerald-700 dark:text-emerald-300">current</span>}
-                        </div>
-                        <div className="text-slate-600 dark:text-slate-300">{r.reviewer} · {new Date(r.created_at).toLocaleString()}</div>
-                        <div className="text-slate-600 dark:text-slate-300">{r.comment || <i className="text-muted">no comment</i>}</div>
-                        <div className="mono mt-0.5 text-[11px] text-muted">sha {r.sha256.slice(0, 12)} · script {r.script_revision.slice(0, 10)}</div>
-                        <div className="mt-1 flex gap-2">
-                          {r.source_run_id && <button onClick={() => navigate(`/runs?id=${r.source_run_id}`)} className="text-link">source run</button>}
-                          {!isCurrent && <button onClick={() => rollback(r)} className="text-link">restore as new revision</button>}
-                        </div>
-                      </div>
+              {!isCollapsed && view === 'thumbs' && (
+                <ul className="grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] gap-4 md:grid-cols-[repeat(auto-fill,minmax(12rem,1fr))]">
+                  {g.items.map((h) => (
+                    <li key={h.id}>
+                      <button onClick={() => setSelectedId(h.id)} aria-pressed={selectedId === h.id} title={`${checkpointLabel(h)} · ${h.browser_key}`} className="group w-full rounded-md text-left">
+                        <span className={cx('checker flex aspect-[4/3] items-center justify-center overflow-hidden rounded-md bg-surface ring-1 ring-line group-hover:ring-line-strong', selectedId === h.id && 'ring-2! ring-accent!')}>
+                          {h.current_sha256
+                            ? <img src={thumbUrl(h.current_sha256, 320) ?? ''} alt="" loading="lazy" decoding="async" className="h-full w-full object-contain" />
+                            : <span className="text-sm text-muted">no reference</span>}
+                        </span>
+                        <span className="mt-1.5 block truncate font-medium">{h.key}</span>
+                        <span className="block truncate text-sm text-muted">{h.scenario_name}</span>
+                        <span className="flex justify-between gap-2 text-sm text-muted"><span className="truncate">{h.viewport}{browsers.length > 1 ? ` · ${h.browser_key}` : ''}</span><span className="shrink-0">{h.retired_at ? 'retired · ' : ''}r{h.current_revision}</span></span>
+                      </button>
                     </li>
-                  );
-                })}
-              </ol>
+                  ))}
+                </ul>
+              )}
+              {!isCollapsed && view === 'table' && (
+                <Table head={['Checkpoint', 'Project', 'Viewport', 'Browser', 'Revision', 'Updated']}>
+                  {g.items.map((h) => (
+                    <Row key={h.id} onClick={() => setSelectedId(h.id)} className={cx('cursor-pointer', selectedId === h.id ? 'bg-selected' : 'hover:bg-hover')}>
+                      <Cell><button aria-pressed={selectedId === h.id} className="text-left font-medium">{checkpointLabel(h)}</button></Cell>
+                      <Cell label="Project" className="text-muted">{h.project_name}</Cell>
+                      <Cell label="Viewport" className="text-muted">{h.viewport}</Cell>
+                      <Cell label="Browser" className="text-muted">{h.browser_key}</Cell>
+                      <Cell label="Revision">{h.current_revision === 0 ? <span className="text-warn">none</span> : `r${h.current_revision}`}{h.retired_at && <span className="text-muted"> retired</span>}</Cell>
+                      <Cell label="Updated" className="text-muted">{new Date(h.updated_at).toLocaleString()}</Cell>
+                    </Row>
+                  ))}
+                </Table>
+              )}
             </section>
-          </div>
-        </aside>
-      )}
+          );
+        })}
+      </div>
+
+      {selected && (wide ? <aside aria-label="Reference details" className="w-[26rem] shrink-0 overflow-auto border-l border-line">{details}</aside>
+        : <Sheet title={checkpointLabel(selected)} onClose={() => setSelectedId(null)}>{details}</Sheet>)}
     </div>
   );
 }

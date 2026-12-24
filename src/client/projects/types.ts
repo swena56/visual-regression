@@ -1,0 +1,20 @@
+import type { Step } from '../../shared/steps';
+import type { AuthProfileView } from '../components/AuthProfiles';
+import type { ScenarioRef } from '../studio/model';
+
+export interface ProjectSummary { id: string; name: string; scenario_count: number; settings: Settings }
+export interface Settings {
+  stepGroups?: Record<string, Step[]>;
+  retentionDays?: number;
+  defaultBranch: string; carryOverApprovals: boolean;
+  environments: Record<string, { baseUrl: string }>;
+  viewports: Record<string, { width: number; height: number }>;
+  timezone: string; locale: string; frozenTime?: string; randomSeed?: number;
+  comparison: { colorThreshold: number; maxMismatchPct: number; includeAntialiasing: boolean };
+  stability: { frames: number; settleMs: number; maxAttempts: number; maxFramePairDiffPct: number };
+  scriptTimeoutMs: number;
+  env: Record<string, string>;
+  secretEnv?: Record<string, string>;
+  authProfiles: Record<string, AuthProfileView>;
+}
+export interface ProjectDetail { id: string; name: string; settings: Settings; scenarios: ScenarioRef[]; archivedScenarios: ScenarioRef[]; archived_at: string | null }

@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api, ApiError } from '../lib/api';
+import { Button, buttonClass, cx, Field, Input, Notice } from '../ui';
 
 export interface Session {
   authRequired: boolean; actor: string | null; role: string | null; expiresAt?: string | null;
@@ -40,29 +41,25 @@ export function SignIn({ onSignedIn, sso }: { onSignedIn: () => void; sso?: Sess
     }
   };
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-5 bg-slate-50 p-6 dark:bg-slate-950">
+    <main className="flex h-full flex-col items-center justify-center gap-5 bg-surface p-4">
       <div className="flex items-center gap-2.5">
-        <img src="/favicon.svg" alt="" width={32} height={32} />
-        <span className="text-lg font-semibold tracking-tight">Visual Regression</span>
+        <img src="/favicon.svg" alt="" width={28} height={28} />
+        <span className="text-lg font-semibold">Visual Regression</span>
       </div>
-      <form onSubmit={submit} className="w-full max-w-sm space-y-3 rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <h1 className="text-base font-semibold">Sign in</h1>
+      <form onSubmit={submit} className="w-full max-w-sm space-y-4 rounded-xl bg-raised p-6 shadow-sm">
+        <h1 className="text-lg font-semibold">Sign in</h1>
         {ssoHref && (
           <>
-            <a href={ssoHref} className="block w-full rounded-md bg-blue-600 px-3 py-2 text-center text-sm font-semibold text-white hover:bg-blue-700">
-              Sign in with single sign-on
-            </a>
-            <p className="text-center text-xs text-muted">or use an API token</p>
+            <a href={ssoHref} className={cx(buttonClass('primary'), 'w-full')}>Sign in with single sign-on</a>
+            <p className="text-center text-sm text-muted">or use an API token</p>
           </>
         )}
-        <p className="text-sm text-muted">Paste an API token. An administrator creates tokens in the Access page, or with <code>npm run token</code>.</p>
-        <input type="password" autoFocus value={token} onChange={(e) => setToken(e.target.value)} placeholder="vrt_…"
-          className="mono w-full rounded-md border border-slate-300 bg-transparent px-3 py-2 text-sm dark:border-slate-700" />
-        {error && <p className="text-sm text-red-600">{error}</p>}
-        <button disabled={busy || token.trim().length < 10} className={`w-full rounded-md px-3 py-2 text-sm font-semibold disabled:opacity-40 ${ssoHref ? 'border border-slate-300 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800' : 'bg-blue-600 text-white hover:bg-blue-700'}`}>
-          {busy ? 'Signing in…' : 'Sign in'}
-        </button>
+        <Field label="API token" hint={<>An administrator creates tokens on the Access page, or with <code>npm run token</code>.</>}>
+          <Input type="password" autoFocus value={token} onChange={(e) => setToken(e.target.value)} placeholder="vrt_…" className="mono" />
+        </Field>
+        {error && <Notice tone="bad">{error}</Notice>}
+        <Button variant={ssoHref ? 'secondary' : 'primary'} disabled={busy || token.trim().length < 10} className="w-full">{busy ? 'Signing in…' : 'Sign in'}</Button>
       </form>
-    </div>
+    </main>
   );
 }

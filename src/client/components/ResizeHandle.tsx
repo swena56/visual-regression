@@ -22,6 +22,6 @@ export function ResizeHandle({ label, value, min, max, step, onChange, fromPoint
         window.addEventListener('pointermove', move);
         window.addEventListener('pointerup', up);
       }}
-      className={`w-1 shrink-0 cursor-col-resize hover:bg-blue-400/60 focus-visible:bg-blue-500 ${className}`} />
+      className={`w-1 shrink-0 cursor-col-resize touch-none hover:bg-line-strong focus-visible:bg-accent ${className}`} />
   );
 }

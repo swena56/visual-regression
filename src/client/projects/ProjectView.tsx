@@ -1,0 +1,187 @@
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { AddPages } from '../components/AddPages';
+import { AuthProfiles } from '../components/AuthProfiles';
+import { confirmDialog } from '../components/Dialogs';
+import type { ScenarioRef } from '../studio/model';
+import { SecretVariables } from '../components/SecretVariables';
+import { api, ApiError } from '../lib/api';
+import { plural } from '../lib/format';
+import type { Navigate } from '../lib/prefs';
+import { Button, Cell, Check, EmptyState, Loading, Menu, PageHeader, Popover, Row, Select, Table, TabPanel, Tabs } from '../ui';
+import { NewScenarioDialog } from './NewScenarioDialog';
+import { ProjectSettings } from './ProjectSettings';
+import type { ProjectDetail } from './types';
+
+// The studio is large; load it only when a scenario is opened.
+const ScenarioStudio = lazy(() => import('../studio/ScenarioStudio').then((m) => ({ default: m.ScenarioStudio })));
+
+const TABS = [{ id: 'scenarios', label: 'Scenarios' }, { id: 'access', label: 'Sign-in & secrets' }, { id: 'settings', label: 'Settings' }] as const;
+type Tab = (typeof TABS)[number]['id'];
+
+/** One project: its scenarios and how to run them, what they need to sign in, and its settings. */
+export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError, onArchived, openScenarioId }: {
+  projectId: string; navigate: Navigate; tab: string | null; onBack?: () => void;
+  onError: (m: string | null) => void; onArchived: (archived: boolean) => void; openScenarioId?: string | null;
+}) {
+  const tab: Tab = TABS.find((t) => t.id === wanted)?.id ?? 'scenarios';
+  const [project, setProject] = useState<ProjectDetail | null>(null);
+  const [editing, setEditing] = useState<ScenarioRef | null>(null);
+  const [adding, setAdding] = useState(false);
+  /** Null until the user opens or closes the form: an empty project shows it from the start. */
+  const [pagesOpen, setPagesOpen] = useState<boolean | null>(null);
+  const [env, setEnv] = useState('');
+  const [viewports, setViewports] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(() => api<ProjectDetail>(`/api/projects/${projectId}`).then((p) => {
+    setProject(p);
+    setEnv((cur) => cur || Object.keys(p.settings.environments)[0] || '');
+    setViewports((cur) => (cur.length ? cur : Object.keys(p.settings.viewports)));
+  }).catch((e) => onError(e.message)), [projectId, onError]);
+  useEffect(() => { void load(); }, [load]);
+  // A link such as #/projects?id=…&scenario=… (from the Review page) opens that scenario's studio once the project loads.
+  useEffect(() => {
+    if (!project || !openScenarioId) return;
+    const s = project.scenarios.find((x) => x.id === openScenarioId);
+    if (s) setEditing(s);
+    // Not on every reload of the project: that would reopen a studio the user has closed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project?.id, openScenarioId]);
+
+  if (!project) return <Loading what="the project" />;
+
+  const setProjectArchived = async (archived: boolean) => {
+    if (archived && !(await confirmDialog({ title: `Archive "${project.name}"?`, message: 'It stops running, including on its schedules, and leaves the lists. Its runs, references and scripts are kept, and you can restore it here.', confirmLabel: 'Archive project' }))) return;
+    onError(null);
+    try {
+      await api(`/api/projects/${projectId}/archived`, { method: 'PUT', body: { archived } });
+      onArchived(archived);
+      if (!archived) void load();
+    } catch (err) { onError((err as Error).message); }
+  };
+  const setScenarioArchived = async (s: ScenarioRef, archived: boolean) => {
+    if (archived && !(await confirmDialog({ title: `Archive "${s.name}"?`, message: 'Runs no longer include it. Its captures, references and script are kept, and you can restore it below the list.', confirmLabel: 'Archive scenario' }))) return;
+    onError(null);
+    try {
+      await api(`/api/scenarios/${s.id}/archived`, { method: 'PUT', body: { archived } });
+      void load();
+    } catch (err) { onError((err as Error).message); }
+  };
+
+  if (project.archived_at) {
+    return (
+      <PageHeader title={project.name} meta={`Archived ${new Date(project.archived_at).toLocaleString()}. It does not run, and its history is kept.`}
+        actions={<Button variant="primary" onClick={() => setProjectArchived(false)}>Restore project</Button>} />
+    );
+  }
+  const showPages = pagesOpen ?? project.scenarios.length === 0;
+
+  const startRun = async (scenarioIds?: string[]) => {
+    setBusy(true);
+    onError(null);
+    try {
+      const r = await api<{ id: string; items: number }>(`/api/projects/${projectId}/runs`, {
+        body: { environment: env, viewports, scenarioIds, priority: 0 },
+      });
+      navigate(`/runs?id=${r.id}`);
+    } catch (err) {
+      onError(err instanceof ApiError ? (err.body?.message ?? err.message) : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const allViewports = Object.keys(project.settings.viewports);
+  const environments = Object.entries(project.settings.environments);
+  const empty = project.scenarios.length === 0;
+
+  return (
+    <div className="space-y-4">
+      {onBack && <Button size="sm" variant="ghost" icon="chevronLeft" onClick={onBack} className="-ml-2">Projects</Button>}
+      <PageHeader title={project.name} actions={(
+        <>
+          {!empty && (
+            <>
+              <Select aria-label="Environment" value={env} onChange={(e) => setEnv(e.target.value)} className="max-w-56">
+                {environments.map(([k, v]) => <option key={k} value={k}>{k} ({v.baseUrl.replace(/^https?:\/\//, '')})</option>)}
+              </Select>
+              <Popover label="Viewports" panel={() => (
+                <div className="space-y-2 p-3">
+                  {allViewports.map((v) => (
+                    <Check key={v} checked={viewports.includes(v)} onChange={(e) => setViewports((cur) => (e.target.checked ? [...cur, v] : cur.filter((x) => x !== v)))}
+                      label={<>{v} <span className="text-muted">{project.settings.viewports[v].width}×{project.settings.viewports[v].height}</span></>} />
+                  ))}
+                </div>
+              )}>{viewports.length === allViewports.length ? 'All viewports' : viewports.length ? viewports.join(', ') : 'No viewport'}</Popover>
+              <Button variant={showPages ? 'secondary' : 'primary'} icon="runs" disabled={busy || !env || !viewports.length} onClick={() => startRun()}>Run all scenarios</Button>
+            </>
+          )}
+          <Menu iconOnly="more" label="Project actions" items={[
+            { label: 'Export', title: 'Settings, scripts and current references. Sign-in profiles and values of variables are left out.', onSelect: () => window.location.assign(`/api/projects/${projectId}/export`) },
+            { label: 'Archive project', onSelect: () => void setProjectArchived(true) },
+          ]} />
+        </>
+      )} />
+
+      <Tabs id="project" label="Project" value={tab} tabs={[...TABS]} className="border-b border-line"
+        onChange={(t) => navigate(`/projects?id=${projectId}${t === 'scenarios' ? '' : `&tab=${t}`}`, { replace: true })} />
+
+      <TabPanel id="project" tab="scenarios" active={tab === 'scenarios'} className="space-y-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="mr-auto text-sm text-muted">{plural(project.scenarios.length, 'scenario')}</span>
+          <Button icon="plus" onClick={() => setAdding(true)}>Add scenario</Button>
+          <Button onClick={() => setPagesOpen(!showPages)} aria-expanded={showPages}>{showPages ? 'Close pages' : 'Add pages'}</Button>
+        </div>
+        {showPages && <AddPages projectId={projectId} environments={project.settings.environments} viewports={allViewports}
+          profiles={Object.keys(project.settings.authProfiles ?? {})} onAdded={(runId) => navigate(`/runs?id=${runId}`)} />}
+        {empty ? (
+          <EmptyState title="No scenarios yet">Add pages to capture them as they are, or add a scenario to click, type or sign in first.</EmptyState>
+        ) : (
+          <Table head={['Name', 'Tags', 'Viewports', <span key="a" className="sr-only">Actions</span>]}>
+            {project.scenarios.map((s) => (
+              <Row key={s.id}>
+                <Cell><button onClick={() => setEditing(s)} className="text-left font-medium hover:underline" title={s.script_path}>{s.name}</button></Cell>
+                <Cell label={s.tags.length ? 'Tags' : undefined} className="text-muted">{s.tags.join(', ')}</Cell>
+                <Cell label="Viewports" className="text-muted">{s.viewports.join(', ')}</Cell>
+                <Cell className="md:w-px">
+                  <span className="-ml-2 flex items-center gap-1 md:-my-1 md:ml-0 md:justify-end">
+                    <Button size="sm" variant="ghost" onClick={() => setEditing(s)}>Open<span className="sr-only"> {s.name}</span></Button>
+                    <Button size="sm" variant="ghost" disabled={busy || !env || !viewports.length} onClick={() => startRun([s.id])}>Run<span className="sr-only"> {s.name}</span></Button>
+                    <Menu size="sm" iconOnly="more" label={`More actions for ${s.name}`} items={[{ label: 'Archive', onSelect: () => void setScenarioArchived(s, true) }]} />
+                  </span>
+                </Cell>
+              </Row>
+            ))}
+          </Table>
+        )}
+        {project.archivedScenarios.length > 0 && (
+          <details>
+            <summary className="text-sm text-muted">Archived scenarios ({project.archivedScenarios.length})</summary>
+            <ul className="mt-1">
+              {project.archivedScenarios.map((s) => <li key={s.id} className="flex items-center gap-2"><span>{s.name}</span><Button size="sm" variant="link" onClick={() => setScenarioArchived(s, false)}>Restore<span className="sr-only"> {s.name}</span></Button></li>)}
+            </ul>
+          </details>
+        )}
+      </TabPanel>
+
+      <TabPanel id="project" tab="access" active={tab === 'access'} className="max-w-4xl space-y-10 pt-2">
+        <AuthProfiles projectId={projectId} profiles={project.settings.authProfiles ?? {}} onChanged={load} onError={onError} />
+        <SecretVariables projectId={projectId} names={Object.keys(project.settings.secretEnv ?? {}).sort()} onChanged={load} onError={onError} />
+      </TabPanel>
+
+      <TabPanel id="project" tab="settings" active={tab === 'settings'}>
+        <ProjectSettings project={project} onSaved={load} onError={onError} />
+      </TabPanel>
+
+      {adding && <NewScenarioDialog projectId={projectId} viewportNames={allViewports} onClose={() => setAdding(false)} onAdded={() => { setAdding(false); void load(); }} />}
+      {editing && (
+        <Suspense fallback={null}><ScenarioStudio
+          scenario={editing}
+          project={{ projectId: project.id, environments: project.settings.environments, viewports: project.settings.viewports, authProfiles: project.settings.authProfiles ?? {}, env: project.settings.env ?? {}, stepGroups: project.settings.stepGroups ?? {} }}
+          onClose={() => { setEditing(null); if (openScenarioId) navigate(`/projects?id=${projectId}`); }}
+          onChanged={load}
+        /></Suspense>
+      )}
+    </div>
+  );
+}

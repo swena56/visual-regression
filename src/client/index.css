@@ -3,36 +3,78 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-sans: "Inter Variable", "Segoe UI", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
-  /* A slightly larger small size: most of the interface is set in text-xs. */
-  --text-xs: 0.8125rem;
-  --text-xs--line-height: 1.125rem;
-  /* Secondary text and links. They change with the theme (below) to keep a contrast of 4.5:1 on every surface used. */
-  --color-muted: var(--color-slate-600);
-  --color-link: var(--color-blue-700);
+
+  /* The whole type scale: 12, 13, 14, 16 and 20 px. Nothing is set smaller than 12. */
+  --text-xs: 0.75rem;      --text-xs--line-height: 1rem;
+  --text-sm: 0.8125rem;    --text-sm--line-height: 1.125rem;
+  --text-base: 0.875rem;   --text-base--line-height: 1.25rem;
+  --text-lg: 1rem;         --text-lg--line-height: 1.375rem;
+  --text-xl: 1.25rem;      --text-xl--line-height: 1.625rem;
+
+  /*
+   * Colours by purpose. They change with the theme (below), so components need no dark: variants.
+   * Greys and one blue; green, amber and red only say something about a result.
+   * Every text colour keeps a contrast of 4.5:1 on every surface it is used on.
+   */
+  --color-canvas: #ffffff;
+  --color-surface: #f7f7f8;
+  --color-raised: #ffffff;
+  --color-hover: #ededf0;
+  --color-selected: #e8f0fe;
+  --color-line: #e4e4e7;
+  --color-line-strong: #c9c9cf;
+  --color-fg: #18181b;
+  --color-muted: #5b5b64;
+  --color-accent: #1d5fe0;
+  --color-accent-hover: #184fbd;
+  --color-link: #1a54c4;
+  --color-ok: #046c4e;       --color-ok-soft: #e6f6ef;     --color-ok-dot: #10a673;
+  --color-warn: #8a4b04;     --color-warn-soft: #fdf3dd;   --color-warn-dot: #e29312;
+  --color-bad: #b42318;      --color-bad-soft: #fdeceb;    --color-bad-dot: #e0483d;
+  --color-info: #1a54c4;     --color-info-soft: #e8f0fe;   --color-info-dot: #3b7cf0;
+  --color-danger: #c4281c;   --color-danger-hover: #a21f15;
 }
 
 @layer base {
   html { color-scheme: light; }
-  html.dark { color-scheme: dark; --color-muted: var(--color-slate-400); --color-link: var(--color-blue-400); }
-  html, body, #root { height: 100%; }
+  html.dark {
+    color-scheme: dark;
+    --color-canvas: #111113;
+    --color-surface: #18181b;
+    --color-raised: #1f1f23;
+    --color-hover: #2a2a2f;
+    --color-selected: #1c2b47;
+    --color-line: #2b2b30;
+    --color-line-strong: #45454d;
+    --color-fg: #ededf0;
+    --color-muted: #a3a3ad;
+    --color-link: #82aefc;
+    --color-ok: #6fd6ac;       --color-ok-soft: #10291f;
+    --color-warn: #f0bd62;     --color-warn-soft: #2d2210;
+    --color-bad: #ff9c92;      --color-bad-soft: #351817;
+    --color-info: #9cc0ff;     --color-info-soft: #17243c;
+  }
+  /* dvh: the browser bars of a phone must not hide the action bar at the bottom. */
+  html, body, #root { height: 100dvh; }
   body {
     font-family: var(--font-sans);
     font-size: 14px;
     line-height: 1.45;
+    background: var(--color-canvas);
+    color: var(--color-fg);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
     font-feature-settings: "cv11", "ss01";
   }
-  input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color: var(--color-blue-600); }
+  input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color: var(--color-accent); }
   button:not(:disabled), [role="button"], select:not(:disabled), summary { cursor: pointer; }
   button:disabled { cursor: not-allowed; }
-  :focus-visible { outline: 2px solid var(--color-blue-500); outline-offset: 1px; border-radius: 4px; }
+  :focus-visible { outline: 2px solid var(--color-info-dot); outline-offset: 1px; border-radius: 4px; }
   input:focus-visible, select:focus-visible, textarea:focus-visible { outline-offset: 0; }
-  ::placeholder { color: var(--color-slate-400); opacity: 1; }
-  .dark ::placeholder { color: var(--color-slate-500); }
+  ::placeholder { color: var(--color-muted); opacity: 0.8; }
   kbd { font-family: var(--font-mono); font-size: 0.85em; }
   table { font-variant-numeric: tabular-nums; }
 
@@ -45,11 +87,22 @@
     background-size: 12px;
     padding-right: 1.6rem !important;
   }
-  .dark select option { background-color: var(--color-slate-900); }
+  .dark select option { background-color: var(--color-raised); }
 
   /* Thin, theme-aware scrollbars. */
-  * { scrollbar-width: thin; scrollbar-color: var(--color-slate-300) transparent; }
-  .dark * { scrollbar-color: var(--color-slate-700) transparent; }
+  * { scrollbar-width: thin; scrollbar-color: var(--color-line-strong) transparent; }
+}
+
+@layer components {
+  /* The smallest size that is still easy to hit with a mouse; Tailwind's own sizes win over it. */
+  .ctl { min-height: 1.5rem; }
+  /* Anything a finger has to hit: 44 px on touch screens. 16 px text in fields stops iOS from zooming in. */
+  @media (pointer: coarse) {
+    .ctl { min-height: 2.75rem; }
+    .ctl-square { min-width: 2.75rem; }
+    input.ctl, select.ctl, textarea.ctl { font-size: 1rem !important; }
+    label:has(> input[type="checkbox"]), label:has(> input[type="radio"]) { min-height: 2.75rem; }
+  }
 }
 
 .mono { font-family: var(--font-mono); }

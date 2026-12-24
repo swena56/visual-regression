@@ -1,5 +1,6 @@
 import { useModal } from '../lib/modal';
 import { useEffect, useRef, useState } from 'react';
+import { Button, Field, Input, Textarea } from '../ui';
 
 /**
  * In-app replacements for window.confirm and window.prompt. Call `confirmDialog` or `promptDialog`
@@ -102,31 +103,22 @@ function DialogView({ req, onDone }: { req: Request; onDone: () => void }) {
     return () => window.removeEventListener('keydown', onKey, true);
   }, []);
 
-  const field = 'w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-950';
   return (
-    <div className="fixed inset-0 z-[60] flex items-start justify-center bg-slate-950/40 p-4 pt-[14vh] backdrop-blur-[1px]"
+    <div className="fixed inset-0 z-[60] flex items-start justify-center bg-black/45 p-4 pt-[14vh]"
       onMouseDown={(e) => { if (e.target === e.currentTarget) finish(false); }}>
-      <div ref={modalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="vr-dialog-title"
-        className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
-        <h2 id="vr-dialog-title" className="text-base font-semibold">{opts.title}</h2>
-        {opts.message && <p className="mt-1.5 whitespace-pre-line text-sm text-slate-600 dark:text-slate-300">{opts.message}</p>}
+      <div ref={modalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="vr-dialog-title" className="w-full max-w-md rounded-xl bg-raised p-5 shadow-2xl outline-none">
+        <h2 id="vr-dialog-title" className="text-lg font-semibold">{opts.title}</h2>
+        {opts.message && <p className="mt-1.5 whitespace-pre-line text-muted">{opts.message}</p>}
         {p && (
-          <label className="mt-4 block">
-            {p.label && <span className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">{p.label}</span>}
+          <Field label={p.label ?? opts.title} className="mt-4">
             {p.multiline
-              ? <textarea ref={fieldRef} rows={3} value={value} placeholder={p.placeholder} onChange={(e) => setValue(e.target.value)} className={field} />
-              : <input ref={fieldRef} value={value} placeholder={p.placeholder} onChange={(e) => setValue(e.target.value)} className={field} />}
-          </label>
+              ? <Textarea ref={fieldRef} rows={3} value={value} placeholder={p.placeholder} onChange={(e) => setValue(e.target.value)} />
+              : <Input ref={fieldRef} value={value} placeholder={p.placeholder} onChange={(e) => setValue(e.target.value)} />}
+          </Field>
         )}
         <div className="mt-5 flex items-center justify-end gap-2">
-          <span className="mr-auto text-xs text-muted"><kbd>Enter</kbd> to confirm · <kbd>Esc</kbd> to cancel</span>
-          <button onClick={() => finish(false)} className="rounded-md border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800">
-            {opts.cancelLabel ?? 'Cancel'}
-          </button>
-          <button ref={okRef} onClick={() => finish(true)} disabled={!canConfirm}
-            className={`rounded-md px-3 py-1.5 text-sm font-medium text-white disabled:opacity-40 ${opts.danger ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700'}`}>
-            {opts.confirmLabel ?? 'OK'}
-          </button>
+          <Button onClick={() => finish(false)} title="Esc">{opts.cancelLabel ?? 'Cancel'}</Button>
+          <Button ref={okRef} variant={opts.danger ? 'danger' : 'primary'} onClick={() => finish(true)} disabled={!canConfirm} title="Enter">{opts.confirmLabel ?? 'OK'}</Button>
         </div>
       </div>
     </div>
