@@ -352,7 +352,7 @@ On the same branch, the first token has to be an admin token. The form used to o
 - A page that fails to load, a lost sign-in and an unreachable server are explained. A failed page used to leave the window blank.
 - On a phone, a capture opens at its top or first change, and the minimap no longer covers it.
 - The dashboard's review button opens the run that has something to review.
-- For screen readers: each capture in the list is a named button, the tab title names what is open, and moving through steps or finishing a run is announced. Checked in the browser's accessibility tree, not yet with a screen reader. A review by touch was checked on an emulated phone.
+- For screen readers: each capture in the list is a named button, the tab title names what is open, and moving through steps or finishing a run is announced. The main pages were gone through with the Orca screen reader on demo data; nobody who relies on one has tried it yet. A review by touch was checked on an emulated phone.
 
 Deleting and renaming use migration 015, `services/projects.ts`, `services/checkpoints.ts` and `tests/manage.test.ts`.
 

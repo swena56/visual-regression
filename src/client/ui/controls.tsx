@@ -112,7 +112,7 @@ export function Tabs<T extends string>({ id, label, value, tabs, onChange, class
     <div role="tablist" aria-label={label} onKeyDown={onKey} className={cx('flex gap-5 overflow-x-auto', className)}>
       {tabs.map((t) => (
         <button key={t.id} type="button" role="tab" id={`${id}-tab-${t.id}`} aria-selected={value === t.id} aria-controls={`${id}-panel-${t.id}`} tabIndex={value === t.id ? 0 : -1} onClick={() => onChange(t.id)}
-          className={cx('ctl -mb-px inline-flex h-9 shrink-0 items-center border-b-2 px-0.5 text-base focus-visible:-outline-offset-2', value === t.id ? 'border-accent font-medium' : 'border-transparent text-muted hover:text-fg')}>
+          className={cx('ctl inline-flex h-9 shrink-0 items-center border-b-2 px-0.5 text-base focus-visible:-outline-offset-2', value === t.id ? 'border-accent font-medium' : 'border-transparent text-muted hover:text-fg')}>
           {t.label}
         </button>
       ))}

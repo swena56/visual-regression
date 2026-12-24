@@ -525,6 +525,9 @@ describe('web UI', () => {
         problems.push(...found.map((f: string) => `${where}: ${f}`));
         const over = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
         if (over > 0) problems.push(`${where}: scrolls sideways by ${over} px`);
+        // A strip that overflows by a few pixels gets a scrollbar of its own, which headless screenshots do not show.
+        const strips = await p.evaluate(() => [...document.querySelectorAll('[role="tablist"]')].filter((el) => el.scrollHeight > el.clientHeight).length);
+        if (strips) problems.push(`${where}: the tabs scroll up and down`);
       };
       await p.goto(`${API}/`, { waitUntil: 'domcontentloaded' });
       for (const theme of ['light', 'dark']) {
