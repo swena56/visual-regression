@@ -12,6 +12,7 @@ import { audit, ValidationError } from '../services/references.js';
 import { applyRetention, planRetention } from '../services/retention.js';
 import { exportProject, importProject } from '../services/exchange.js';
 import { validateCron } from '../services/cron.js';
+import { notificationStatus, sendTest } from '../services/notifications.js';
 import { maintenanceStatus } from '../services/maintenance.js';
 
 const uuid = z.string().uuid();
@@ -197,6 +198,12 @@ export function registerPhase3Routes(app: FastifyInstance, deps: { db: Db; store
 
   // ---------- Retention (admin) ----------
   app.get('/api/maintenance', async () => maintenanceStatus({ db, config }));
+  app.get('/api/notifications', async () => notificationStatus(db, config));
+  app.post('/api/notifications/test', async (req) => {
+    if (!config.notifyWebhookUrl) throw new ValidationError('notifications are off; set NOTIFY_WEBHOOK_URL on the server');
+    const error = await sendTest(config, req.actor);
+    return { sent: !error, error };
+  });
 
   app.post('/api/retention/preview', async () => {
     const plan = await planRetention(db);

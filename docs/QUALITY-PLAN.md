@@ -97,7 +97,7 @@ The largest product gap compared with commercial tools.
 - [ ] **Pull request checks**: done for GitHub as commit statuses with a review link; promoting the changes turns them green. Left: GitLab.
 - [ ] **Published CLI** (`npx`) with JUnit and JSON output, replacing the copied script. Add a GitHub Action.
 - [ ] **Preview URLs**: override the base URL per run, limited to allowed hosts.
-- [ ] **Notifications**: signed webhooks first, then Slack and email, including failed schedules.
+- [ ] **Notifications**: done as signed webhooks and for Slack, covering scheduled runs, failed schedules and failed backups. Left: email, and a choice per project.
 - [ ] Retry failed items only, and cancel runs replaced by a newer commit.
 
 **Done when** two open pull requests can change the same page without affecting each other, from push to approval.

@@ -19,6 +19,14 @@ describe('configuration', () => {
       ['COOKIE_SECURE', 'DATABASE_URL', 'DEFAULT_TIMEZONE', 'OIDC_ISSUER', 'OIDC_SESSION_HOURS', 'PORT', 'PUBLIC_URL', 'WORKER_CONCURRENCY', 'set'].sort());
   });
 
+  it('never prints the notification address, which can be a password', () => {
+    const bad = problems({ NOTIFY_WEBHOOK_URL: 'hooks.example.test/T0/very-secret', NOTIFY_WEBHOOK_SECRET: 'short', NOTIFY_FORMAT: 'teams', NOTIFY_RUNS: 'none' });
+    expect(bad.map((p) => p.split(' ')[0])).toEqual(['NOTIFY_WEBHOOK_URL', 'NOTIFY_WEBHOOK_SECRET', 'NOTIFY_FORMAT', 'NOTIFY_RUNS']);
+    expect(bad.join()).not.toContain('very-secret');
+    expect(problems({ NOTIFY_WEBHOOK_URL: 'https://user:very-secret@hooks.example.test' })).toHaveLength(1);
+    expect(loadConfig({})).toMatchObject({ notifyWebhookUrl: undefined, notifyFormat: 'json', notifyRuns: 'scheduled' });
+  });
+
   it('refuses open access on an address others can reach, unless told otherwise', () => {
     const c = (env: Record<string, string>) => loadConfig(env);
     expect(openAccessProblem(c({}), false)).toBeNull();

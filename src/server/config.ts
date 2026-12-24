@@ -39,6 +39,19 @@ export function loadConfig(env: Env) {
     if (!/^https?:\/\//.test(raw) || !URL.canParse(raw)) problems.push(`${name} must be a full http:// or https:// address (got "${raw}")`);
     return raw;
   };
+  const oneOf = <T extends string>(name: string, values: readonly [T, ...T[]]): T => {
+    const raw = env[name]?.trim().toLowerCase();
+    if (!raw) return values[0];
+    if (!values.includes(raw as T)) problems.push(`${name} must be ${values.join(' or ')} (got "${raw}")`);
+    return raw as T;
+  };
+  // Not printed when it is wrong: for Slack and similar services the address itself is the password.
+  const notifyWebhookUrl = env.NOTIFY_WEBHOOK_URL?.trim() || undefined;
+  if (notifyWebhookUrl && (!/^https?:\/\//.test(notifyWebhookUrl) || !URL.canParse(notifyWebhookUrl) || new URL(notifyWebhookUrl).username || new URL(notifyWebhookUrl).password)) {
+    problems.push('NOTIFY_WEBHOOK_URL must be a full http:// or https:// address without a user name');
+  }
+  const notifyWebhookSecret = env.NOTIFY_WEBHOOK_SECRET || undefined;
+  if (notifyWebhookSecret && notifyWebhookSecret.length < 16) problems.push('NOTIFY_WEBHOOK_SECRET must be at least 16 characters');
   const timezone = env.DEFAULT_TIMEZONE || 'UTC';
   try { new Intl.DateTimeFormat('en', { timeZone: timezone }); } catch { problems.push(`DEFAULT_TIMEZONE is not a known time zone (got "${timezone}")`); }
   const databaseUrl = env.DATABASE_URL || 'postgres://vr:vr@localhost:5432/visual_regression';
@@ -97,6 +110,14 @@ export function loadConfig(env: Env) {
     /** Posts commit statuses for runs that carry a commit. */
     githubToken: env.GITHUB_TOKEN || undefined,
     githubApiUrl: url('GITHUB_API_URL') ?? 'https://api.github.com',
+    /** Where to send messages about problems. Off while empty. */
+    notifyWebhookUrl,
+    /** Signs each message, so the receiver can tell it came from here. */
+    notifyWebhookSecret,
+    /** `slack` sends only `{"text": ...}`, which Slack and Mattermost accept. */
+    notifyFormat: oneOf('NOTIFY_FORMAT', ['json', 'slack']),
+    /** Whose runs to report: those a schedule started, or all of them. */
+    notifyRuns: oneOf('NOTIFY_RUNS', ['scheduled', 'all']),
     /** Hours between automatic clean-ups of old runs (projects with a retention period only). Off unless set, because it deletes. */
     retentionIntervalHours: int('RETENTION_INTERVAL_HOURS', 0, 0, 8760),
     /** Automatic backups: a folder, how often, and how many to keep. Off while BACKUP_DIR is empty. */

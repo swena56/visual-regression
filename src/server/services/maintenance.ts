@@ -5,6 +5,7 @@ import type { Db } from '../db/index.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
 import { backupTo } from './backup.js';
 import { reportCommitStatuses } from './commitStatus.js';
+import { notify } from './notifications.js';
 import { applyRetention } from './retention.js';
 
 interface Deps { db: Db; store: ArtifactStore; config: Config; log: (msg: string) => void }
@@ -87,7 +88,7 @@ export async function runIfDue(db: Db, t: MaintenanceTask, log: (msg: string) =>
   return true;
 }
 
-/** Periodic work besides schedules: commit statuses every few seconds, backups and clean-up when due. */
+/** Periodic work besides schedules: commit statuses and notifications every few seconds, backups and clean-up when due. */
 export function startMaintenance(deps: Deps): () => Promise<void> {
   const { db, config, log } = deps;
   const tasks = maintenanceTasks(deps);
@@ -103,6 +104,7 @@ export function startMaintenance(deps: Deps): () => Promise<void> {
   };
   const stops = [
     ...(config.githubToken ? [repeat(() => reportCommitStatuses(db, config, log), 5_000)] : []),
+    ...(config.notifyWebhookUrl ? [repeat(() => notify(db, config, log), 10_000)] : []),
     ...(tasks.length ? [repeat(async () => { for (const t of tasks) await runIfDue(db, t, log); }, 60_000)] : []),
   ];
   return async () => { await Promise.all(stops.map((stop) => stop())); };

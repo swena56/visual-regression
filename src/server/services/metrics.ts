@@ -20,7 +20,7 @@ export async function metrics(db: Db, dataDir: string): Promise<string> {
   const byStatus = (rows: { status: string; n: number }[], all: string[]): Sample[] =>
     all.map((status) => [{ status }, rows.find((r) => r.status === status)?.n ?? 0]);
 
-  const [queue, oldest, items, duration, captures, tasks, statuses, disk] = await Promise.all([
+  const [queue, oldest, items, duration, captures, tasks, statuses, unsent, disk] = await Promise.all([
     db.query(`SELECT status, count(*)::int AS n FROM run_items WHERE status IN ('queued', 'running') GROUP BY status`),
     db.query(`SELECT COALESCE(extract(epoch FROM now() - min(created_at)), 0)::float8 AS s FROM run_items WHERE status = 'queued'`),
     db.query(`SELECT status, count(*)::int AS n FROM run_items WHERE finished_at > now() - interval '1 hour' GROUP BY status`),
@@ -30,6 +30,7 @@ export async function metrics(db: Db, dataDir: string): Promise<string> {
     db.query(`SELECT status, count(*)::int AS n FROM captures WHERE created_at > now() - interval '1 hour' GROUP BY status`),
     db.query(`SELECT task, extract(epoch FROM succeeded_at)::float8 AS at, (error IS NOT NULL)::int AS failed FROM maintenance`),
     db.query(`SELECT count(*)::int AS n FROM runs WHERE status_error IS NOT NULL AND created_at > now() - interval '1 day'`),
+    db.query(`SELECT count(*)::int AS n FROM notifications WHERE sent_at IS NULL AND error IS NOT NULL AND created_at > now() - interval '1 day'`),
     statfs(dataDir),
   ]);
   gauge('queue_items', 'Scenario runs waiting or running now.', byStatus(queue.rows, ['queued', 'running']));
@@ -38,6 +39,7 @@ export async function metrics(db: Db, dataDir: string): Promise<string> {
   gauge('item_duration_seconds', 'Duration of successful scenario runs in the last hour.', duration.rows.map((r) => [{ quantile: String(r.q) }, r.v]));
   gauge('captures_last_hour', 'Captures made in the last hour.', byStatus(captures.rows, ['passed', 'visual_change', 'missing_reference', 'unstable', 'script_failure', 'infra_failure']));
   gauge('commit_status_errors_last_day', 'Runs of the last day whose commit status could not be posted.', [[{}, statuses.rows[0].n]]);
+  gauge('notification_errors_last_day', 'Notifications of the last day that could not be delivered so far.', [[{}, unsent.rows[0].n]]);
   gauge('maintenance_last_success_timestamp_seconds', 'When automatic backup or clean-up last succeeded.', tasks.rows.filter((r) => r.at !== null).map((r) => [{ task: r.task }, r.at]));
   gauge('maintenance_failed', '1 when the last automatic backup or clean-up failed.', tasks.rows.map((r) => [{ task: r.task }, r.failed]));
   gauge('disk_free_bytes', 'Free space where images are stored.', [[{}, disk.bavail * disk.bsize]]);

@@ -21,7 +21,7 @@ const NAV: { id: string; label: string; hint: string; icon: IconName }[] = [
   { id: 'runs', label: 'Runs', hint: 'Queue and execution status', icon: 'runs' },
   { id: 'review', label: 'Review', hint: 'Compare and promote captures', icon: 'review' },
   { id: 'references', label: 'References', hint: 'Baselines and history', icon: 'references' },
-  { id: 'admin', label: 'Access', hint: 'API tokens and retention (administrators)', icon: 'access' },
+  { id: 'admin', label: 'Access', hint: 'API tokens, notifications and retention (administrators)', icon: 'access' },
 ];
 
 const THEMES: { id: Theme; label: string; icon: IconName }[] = [

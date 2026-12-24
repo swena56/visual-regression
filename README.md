@@ -45,7 +45,7 @@ Remaining work is in [docs/ROADMAP.md](docs/ROADMAP.md). Limits and the reasons 
 - Redis and BullMQ. The queue lives in PostgreSQL, which removes an infrastructure dependency. Revisit it when workers run on separate machines.
 - Server-Sent Events. The UI polls every 1.5 to 2 seconds.
 - Full sandboxing for scripts. Each scenario runs in its own process without the server's secrets, with a memory limit and a hard time limit, but it can still reach the filesystem and network.
-- Local user accounts with passwords (people sign in with SSO or a token), notifications, dashboard trends, S3-compatible storage, a second browser engine, and live screenshot preview while authoring. See [docs/ROADMAP.md](docs/ROADMAP.md).
+- Local user accounts with passwords (people sign in with SSO or a token), notifications by email, dashboard trends, S3-compatible storage, a second browser engine, and live screenshot preview while authoring. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Quick start (Docker)
 
@@ -107,6 +107,10 @@ Open http://127.0.0.1:5173, go to **Projects → Demo Shop → Run all scenarios
 | `ALLOW_OPEN_ACCESS` | `false` | Start without any sign-in on an address other machines can reach |
 | `PUBLIC_URL` | unset | Address people open in the browser, for links in commit statuses |
 | `GITHUB_TOKEN` / `GITHUB_API_URL` | unset / `https://api.github.com` | Report results on commits (see CI). In Compose: `VR_GITHUB_TOKEN`, `VR_GITHUB_API_URL` |
+| `NOTIFY_WEBHOOK_URL` | unset | Turns on notifications and sends them here (see Notifications) |
+| `NOTIFY_FORMAT` | `json` | `slack` for a Slack or Mattermost webhook |
+| `NOTIFY_RUNS` | `scheduled` | `all` also reports runs started by people and CI |
+| `NOTIFY_WEBHOOK_SECRET` | unset | Signs each message; 16+ characters |
 | `BACKUP_DIR` | unset | Turns on automatic backups into this folder |
 | `BACKUP_INTERVAL_HOURS` / `BACKUP_KEEP` | `24` / `7` | How often, and how many automatic backups to keep |
 | `RETENTION_INTERVAL_HOURS` | `0` (off) | Hours between automatic clean-ups of runs past their project's retention period |
@@ -396,6 +400,22 @@ Promoting the last open change turns the status green without a new run. In GitH
 
 To free the CI job while the tests run, add `--no-wait` and make the status a **required check** in the branch protection rules: the job then always succeeds once the run has started. A status that cannot be sent is retried with growing pauses, and the reason is shown on the run page.
 
+## Notifications
+
+Set `NOTIFY_WEBHOOK_URL` and the server sends a message when:
+
+| Event | Sent when |
+|---|---|
+| `run.needs_attention` | A scheduled run finished with failed scripts, uncaptured pages or changes to review. Cancelled and passed runs send nothing. `NOTIFY_RUNS=all` covers every run |
+| `schedule.failed` | A schedule could not start its run. Sent once, and again only after the schedule has worked in between |
+| `maintenance.failed` | An automatic backup or clean-up failed. Also sent once until it works again |
+
+For Slack or Mattermost, create an incoming webhook there and set `NOTIFY_FORMAT=slack`. Other receivers get JSON with `id`, `event`, `createdAt`, `text`, and where they apply `url`, `project`, `environment`, `run` and `error`. Set `PUBLIC_URL` so messages link to the run. **Send a test message** is on the Access page.
+
+With `NOTIFY_WEBHOOK_SECRET` set, `X-Visual-Signature` is `sha256=` and the HMAC-SHA256 of `<X-Visual-Timestamp>.<body>`. Compare it before trusting a message, and refuse old timestamps.
+
+A message that is not accepted is retried for about nine hours. A message can arrive twice, with the same `id`, if the server stops right after sending it. Turning notifications on reports at most the last day of runs.
+
 ## Retention
 
 Set `retentionDays` on a project (Projects → Settings). `npm run retention` previews what would be deleted; `npm run retention -- --apply` deletes it. Or use Access → Preview cleanup in the UI. Set `RETENTION_INTERVAL_HOURS` (for example `24`) to do it automatically; look at the preview first.
@@ -426,7 +446,7 @@ Projects → **Export** downloads one JSON file with the settings, scripts, capt
 ## Monitoring
 
 - `GET /api/live` answers while the process runs; `GET /api/health` also checks the database. Both need no token.
-- `GET /api/metrics` gives the queue, results and durations of the last hour, commit-status errors, automatic backup and clean-up, and free disk space in the Prometheus format. It needs a token (role `viewer` is enough) once the server has any.
+- `GET /api/metrics` gives the queue, results and durations of the last hour, commit-status errors, undelivered notifications, automatic backup and clean-up, and free disk space in the Prometheus format. It needs a token (role `viewer` is enough) once the server has any.
 
 ```yaml
 # Prometheus: scrape, then alert

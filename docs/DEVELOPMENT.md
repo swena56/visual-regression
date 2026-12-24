@@ -320,7 +320,7 @@ On the same branch, the first token has to be an admin token. The form used to o
 **Left**
 
 - [ ] Base address per run, for preview deployments, limited to allowed hosts.
-- [ ] Notifications by webhook first, then Slack and email, including failed schedules.
+- [ ] Notifications by email, and settings per project. Signed webhooks and Slack are built: scheduled runs that need attention, schedules that cannot start, failed backups and clean-ups.
 - [ ] CI runner as an `npx` package with JUnit and JSON output, plus a GitHub Action.
 - [ ] Retry only failed items, and cancel runs replaced by a newer commit.
 - [ ] GitLab statuses.
@@ -409,10 +409,9 @@ Recommended order for one trusted team. Sizes are relative: S, M, L.
 | 2 | Push, watch CI run, require its checks | 5 | S | Four commits exist only on this machine |
 | 3 | One real sign-in and one live Claude call | 4 | S | The last untested connections |
 | 4 | Runbooks and a restore test | 10 | S | A backup is unproven until restored |
-| 5 | Notifications | 8 | M | A failed schedule shows only on the dashboard |
-| 6 | Preview addresses, packaged CI runner | 8 | M | Daily use on pull requests |
-| 7 | Ignored regions and thresholds per checkpoint, flake rate | 9 | L | Less noise for reviewers |
-| 8 | Structured logs | 10 | S | Faster diagnosis |
+| 5 | Preview addresses, packaged CI runner | 8 | M | Daily use on pull requests |
+| 6 | Ignored regions and thresholds per checkpoint, flake rate | 9 | L | Less noise for reviewers |
+| 7 | Structured logs | 10 | S | Faster diagnosis |
 
 **Owner decisions so far (2026-12-22):** one trusted team; references per Git branch; no Safari.
 
@@ -439,6 +438,7 @@ Migrations are in `src/server/db/migrations/`, are only ever added, and run at s
 | `013_branch_baselines` | 8 | Branch on references, merge base on runs |
 | `014_change_signature` | 9 | Identity of a change, for grouping |
 | `015_delete_projects` | 9 | Project deletion, supporting indexes |
+| `016_notifications` | 8 | Queue of webhook messages, and what has been reported |
 
 ## Testing
 

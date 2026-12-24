@@ -11,6 +11,7 @@ interface RetentionPreview {
   sampleRuns: { id: string; project: string; finishedAt: string }[];
 }
 interface Maintenance { task: 'backup' | 'retention'; enabled: boolean; intervalHours: number; keep?: number; succeeded_at: string | null; error: string | null; result: string | null }
+interface Notifications { enabled: boolean; runs: 'scheduled' | 'all'; format: 'json' | 'slack'; signed: boolean; last_sent: string | null; waiting: number; given_up: number; error: string | null }
 const ROLES = ['viewer', 'editor', 'reviewer', 'admin'] as const;
 const msg = (e: unknown) => (e instanceof ApiError ? (e.body?.message ?? e.message) : String(e));
 const when = (s: string | null) => (s ? new Date(s).toLocaleString() : '—');
@@ -28,8 +29,11 @@ export function AdminPage({ open, onSignedIn, onError }: { open: boolean; onSign
 
   const load = useCallback(() => api<Token[]>('/api/tokens').then(setTokens).catch((e) => onError(msg(e))), [onError]);
   const [maintenance, setMaintenance] = useState<Maintenance[]>([]);
+  const [notifications, setNotifications] = useState<Notifications | null>(null);
+  const [test, setTest] = useState<{ sent: boolean; error: string | null } | 'sending' | null>(null);
   useEffect(() => {
     void load();
+    api<Notifications>('/api/notifications').then(setNotifications).catch((e) => onError(msg(e)));
     api<Maintenance[]>('/api/maintenance').then(setMaintenance).catch((e) => onError(msg(e)));
   }, [load, onError]);
 
@@ -53,6 +57,11 @@ export function AdminPage({ open, onSignedIn, onError }: { open: boolean; onSign
   const revoke = async (t: Token) => {
     if (!(await confirmDialog({ title: `Revoke the token "${t.name}"?`, message: 'Anything using it stops working immediately.', confirmLabel: 'Revoke token', danger: true }))) return;
     try { await api(`/api/tokens/${t.id}`, { method: 'DELETE' }); await load(); } catch (err) { onError(msg(err)); }
+  };
+
+  const sendTest = async () => {
+    setTest('sending');
+    try { setTest(await api<{ sent: boolean; error: string | null }>('/api/notifications/test', { body: {} })); } catch (err) { setTest(null); onError(msg(err)); }
   };
 
   const retentionPreview = async () => {
@@ -122,6 +131,21 @@ export function AdminPage({ open, onSignedIn, onError }: { open: boolean; onSign
             </Table>
           )}
         </section>
+
+        {notifications && (
+          <section aria-label="Notifications" className="space-y-3">
+            <div><h2 className="text-lg font-semibold">Notifications</h2>
+              <p className="mt-1 max-w-3xl text-sm text-muted">Messages to a webhook, such as a Slack channel, when a run needs attention, a schedule cannot start, or a backup or clean-up fails.</p></div>
+            {!notifications.enabled ? <p className="text-muted">Off. Set <code>NOTIFY_WEBHOOK_URL</code> on the server to turn them on.</p> : (
+              <>
+                <p>On for {notifications.runs === 'all' ? 'all runs' : 'scheduled runs'}. <span className="text-muted">Last sent: {when(notifications.last_sent)}{notifications.waiting ? `. ${plural(notifications.waiting, 'message')} waiting` : ''}</span></p>
+                {notifications.error && <Notice tone="bad">{plural(notifications.waiting + notifications.given_up, 'message')} not delivered: {notifications.error}{notifications.waiting ? '. The server keeps trying.' : '.'}</Notice>}
+                <Button onClick={sendTest} disabled={test === 'sending'}>Send a test message</Button>
+                <div role="status">{test && test !== 'sending' && (test.sent ? <p>The receiver accepted the test message.</p> : <Notice tone="bad">The test message failed: {test.error}</Notice>)}</div>
+              </>
+            )}
+          </section>
+        )}
 
         <section aria-label="Automatic tasks" className="space-y-3">
           <h2 className="text-lg font-semibold">Automatic tasks</h2>
