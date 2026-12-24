@@ -117,7 +117,7 @@ function DialogView({ req, onDone }: { req: Request; onDone: () => void }) {
           </label>
         )}
         <div className="mt-5 flex items-center justify-end gap-2">
-          <span className="mr-auto text-xs text-slate-500"><kbd>Enter</kbd> to confirm · <kbd>Esc</kbd> to cancel</span>
+          <span className="mr-auto text-xs text-muted"><kbd>Enter</kbd> to confirm · <kbd>Esc</kbd> to cancel</span>
           <button onClick={() => finish(false)} className="rounded-md border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800">
             {opts.cancelLabel ?? 'Cancel'}
           </button>

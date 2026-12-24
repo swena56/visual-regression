@@ -1,6 +1,8 @@
 import type { Page } from 'puppeteer';
 import { waitForReady } from './engine.js';
-import type { AuthProfile } from '../routes/schemas.js';
+import type { AuthProfile as StoredProfile } from '../routes/schemas.js';
+
+type AuthProfile = Omit<StoredProfile, 'passwordCipher'>;
 
 /**
  * Signs in through a stored profile. The caller supplies the decrypted password; this function never

@@ -1,17 +1,17 @@
 // Browser tests for the web UI: the real server process serving the built client, driven with Puppeteer.
 // They cover the problems that passed every API test and were only found by using the UI (VERIFICATION.md I-1).
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import puppeteer, { type Browser, type Page } from 'puppeteer';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { startTestDatabase, type TestDatabase } from './helpers/pg.js';
+import { freePort, startTestDatabase, type TestDatabase } from './helpers/pg.js';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const DEMO_PORT = 4151;
-const API_PORT = 4152;
+const DEMO_PORT = await freePort();
+const API_PORT = await freePort();
 const API = `http://127.0.0.1:${API_PORT}`;
 
 let t: TestDatabase;
@@ -119,6 +119,8 @@ beforeAll(async () => {
   await page.setViewport({ width: 1440, height: 900 });
   const consoleErrors: string[] = [];
   page.on('pageerror', (err) => consoleErrors.push(String(err)));
+  // Anything the server's own security policy blocks, for example in the code editor or its workers.
+  page.on('console', (msg) => { if (/Content Security Policy/i.test(msg.text())) consoleErrors.push(msg.text()); });
   (globalThis as any).__uiConsoleErrors = consoleErrors;
 }, 600_000);
 
@@ -385,6 +387,112 @@ describe('web UI', () => {
     expect(inserted).toMatchObject({ regions: [{ x: 0, y: 200, width: 1440, height: 200 }], alignment: { y: 200, height: 200, kind: 'added' } });
     await open(inserted.run_id, 'three');
   }, 180_000);
+
+  it('offers the same change on several pages as one decision', async () => {
+    const project = await api<any>('POST', '/api/projects', { name: 'Shared header', settings: { environments: { demo: { baseUrl: `http://127.0.0.1:${DEMO_PORT}` } } } });
+    const scenario = await api<any>('POST', `/api/projects/${project.id}/scenarios`, { name: 'Site', scriptPath: 'site.mjs', viewports: ['desktop'], createTemplate: true });
+    const capture = async (header: string, extra: string) => {
+      const steps = ['home', 'about', 'contact'].flatMap((key, i) => {
+        const html = `<body style="margin:0"><div style="height:64px;background:${header}"></div><div style="height:300px;background:hsl(${i * 90} 60% 70%)"></div>`
+          + `<div style="height:80px;background:${key === 'contact' ? extra : 'white'}"></div></body>`;
+        return [{ type: 'customJs', code: `await page.setContent(${JSON.stringify(html)});` }, { type: 'capture', key, fullPage: false, mask: [] }];
+      });
+      await api('PUT', `/api/scenarios/${scenario.id}/steps`, { spec: { name: 'Site', tags: [], viewports: ['desktop'], steps } });
+      const run = await api<any>('POST', `/api/projects/${project.id}/runs`, { environment: 'demo' });
+      await waitFor(async () => (await api('GET', `/api/runs/${run.id}`)).status === 'completed', 60_000, 'run did not finish');
+      return (await api<any>('GET', `/api/captures?runId=${run.id}`)).items as any[];
+    };
+    const first = await capture('navy', 'white');
+    await api('POST', '/api/promotions', { items: first.map((c) => ({ captureId: c.id, expectedRevision: 0 })), comment: 'base' });
+    // The header changes everywhere; the contact page also changes in another way and must be looked at separately.
+    const changed = await capture('crimson', 'gold');
+    expect(changed.map((c) => c.status)).toEqual(['visual_change', 'visual_change', 'visual_change']);
+    await page.goto(`${API}/`, { waitUntil: 'domcontentloaded' });
+    await page.evaluate(() => localStorage.setItem('vr.review.quick', '"all"'));
+    await page.goto(`${API}/#/review?runId=${changed[0].run_id}`, { waitUntil: 'domcontentloaded' });
+    await page.reload({ waitUntil: 'networkidle0' });
+    for (let i = 0; i < 3; i++) {
+      if (await page.evaluate(() => document.body.innerText.includes('Exactly the same change appears in 1 other capture'))) break;
+      await page.keyboard.press('j');
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    await page.locator('::-p-xpath(//button[normalize-space()="Select all 2"])').click();
+    await page.locator('::-p-xpath(//button[normalize-space()="Promote to reference"])').click();
+    await page.waitForFunction(() => /2 to promote/.test(document.querySelector('[role="dialog"]')?.textContent ?? ''), { timeout: 15_000 });
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.body.innerText.includes('Promoted 2 references'), { timeout: 15_000 });
+    const heads = await api<any[]>('GET', `/api/references?projectId=${project.id}`);
+    expect(Object.fromEntries(heads.map((h) => [h.key, h.current_revision]))).toEqual({ home: 2, about: 2, contact: 1 });
+  }, 120_000);
+
+  it('has no accessibility problems that can be found automatically, in either theme', async () => {
+    const axe = await readFile(path.join(repo, 'node_modules', 'axe-core', 'axe.min.js'), 'utf8');
+    const project = (await api<any[]>('GET', '/api/projects')).find((p) => p.name === 'Shared header') ?? (await api<any[]>('GET', '/api/projects'))[0];
+    const scenario = (await api<any>('GET', `/api/projects/${project.id}`)).scenarios[0];
+    const problems: string[] = [];
+    const scan = async (where: string) => {
+      await page.evaluate(axe);
+      const found = await page.evaluate(async () => (await (window as any).axe.run(document, {
+        runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'],
+      })).violations.flatMap((v: any) => v.nodes.map((n: any) => `${v.id} | ${n.target.join(' ')} | ${n.html.slice(0, 160)} | ${n.any[0]?.message ?? n.all[0]?.message ?? ''}`)));
+      problems.push(...found.map((f: string) => `${where}: ${f}`));
+    };
+    await page.goto(`${API}/`, { waitUntil: 'domcontentloaded' });
+    for (const theme of ['light', 'dark']) {
+      for (const route of ['dashboard', 'projects', `projects?id=${project.id}`, `projects?id=${project.id}&scenario=${scenario.id}`, 'runs', `runs?id=${firstRunId}`, `review?runId=${firstRunId}`, 'references', 'admin']) {
+        await page.evaluate((t) => localStorage.setItem('vr.theme', t), theme);
+        await page.goto(`${API}/#/${route}`, { waitUntil: 'domcontentloaded' });
+        await page.reload({ waitUntil: 'networkidle0' });
+        expect(await page.evaluate(() => document.documentElement.classList.contains('dark')), `${theme} theme`).toBe(theme === 'dark');
+        await scan(`${theme} ${route.split('?')[0]}`);
+        if (route.startsWith('review')) {
+          // The open capture may already be approved by an earlier test; the others are not.
+          await page.locator('::-p-xpath(//button[normalize-space()="Select all eligible"])').click();
+          await page.keyboard.press('p');
+          await page.waitForFunction(() => /ready|excluded/.test(document.querySelector('[role="dialog"]')?.textContent ?? ''));
+          await scan(`${theme} promote dialog`);
+        }
+      }
+    }
+    expect(problems.join('\n')).toBe('');
+  }, 120_000);
+
+  it('saves a secret variable without showing it again, and archives and restores a scenario and a project', async () => {
+    const project = await api<{ id: string }>('POST', '/api/projects', { name: 'Housekeeping', settings: { environments: { demo: { baseUrl: `http://127.0.0.1:${DEMO_PORT}` } } } });
+    await api('POST', `/api/projects/${project.id}/scenarios`, { name: 'Old page', scriptPath: 'old-page.mjs', viewports: ['desktop'], createTemplate: true });
+    await page.goto(`${API}/#/projects?id=${project.id}`, { waitUntil: 'domcontentloaded' });
+    await page.reload({ waitUntil: 'networkidle0' });
+
+    const secrets = 'section[aria-label="Secret variables"]';
+    await page.locator(`${secrets} input[name="secretName"]`).fill('API_TOKEN');
+    await page.locator(`${secrets} input[name="secretValue"]`).fill('do-not-show-this');
+    await page.locator(`${secrets} form button`).click();
+    await page.waitForFunction((s) => document.querySelector(`${s} li code`)?.textContent === 'API_TOKEN', { timeout: 15_000 }, secrets);
+    expect(JSON.stringify(await api('GET', `/api/projects/${project.id}`))).not.toContain('do-not-show-this');
+
+    const click = (text: string) => page.locator(`::-p-xpath(//button[normalize-space()="${text}"])`).click();
+    await page.locator('::-p-xpath(//button[contains(normalize-space(), "Project settings")])').click();
+    await page.locator('input[name="defaultBranch"]').fill('trunk');
+    await page.locator('input[name="carryOverApprovals"]').click();
+    await click('Save settings');
+    await waitFor(async () => {
+      const { settings } = await api('GET', `/api/projects/${project.id}`);
+      return settings.defaultBranch === 'trunk' && settings.carryOverApprovals === true && 'API_TOKEN' in settings.secretEnv;
+    }, 15_000, 'the branch settings were not saved');
+    const shows = (text: string) => page.waitForFunction((x) => document.body.innerText.includes(x), { timeout: 15_000 }, text);
+    await page.locator('table ::-p-xpath(//td//button[normalize-space()="Archive"])').click();
+    await click('Archive scenario');
+    await shows('Archived scenarios (1)');
+    await page.locator('::-p-xpath(//button[normalize-space()="Archive"])').click();
+    await click('Archive project');
+    await shows('Archived (1)');
+    expect((await api<any[]>('GET', '/api/projects')).map((p) => p.name)).not.toContain('Housekeeping');
+    await page.locator('::-p-xpath(//summary[starts-with(normalize-space(), "Archived (")])').click();
+    await click('Housekeeping');
+    await click('Restore project');
+    await shows('Archived scenarios (1)');
+    expect((await api<any[]>('GET', '/api/projects')).map((p) => p.name)).toContain('Housekeeping');
+  }, 60_000);
 
   it('had no uncaught page errors', () => {
     expect((globalThis as any).__uiConsoleErrors).toEqual([]);

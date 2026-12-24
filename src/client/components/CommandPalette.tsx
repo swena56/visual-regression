@@ -31,11 +31,11 @@ export function CommandPalette({ items, onClose }: { items: PaletteItem[]; onClo
               <button onMouseEnter={() => setIndex(i)} onClick={() => { onClose(); item.run(); }}
                 className={`flex w-full items-center justify-between gap-4 px-4 py-2 text-left text-sm ${i === index ? 'bg-blue-600 text-white' : 'text-slate-700 dark:text-slate-200'}`}>
                 <span>{item.label}</span>
-                {item.hint && <span className={`truncate text-xs ${i === index ? 'text-blue-100' : 'text-slate-500'}`}>{item.hint}</span>}
+                {item.hint && <span className={`truncate text-xs ${i === index ? 'text-blue-100' : 'text-muted'}`}>{item.hint}</span>}
               </button>
             </li>
           ))}
-          {shown.length === 0 && <li className="px-4 py-3 text-sm text-slate-500">No matching command.</li>}
+          {shown.length === 0 && <li className="px-4 py-3 text-sm text-muted">No matching command.</li>}
         </ul>
       </div>
     </div>

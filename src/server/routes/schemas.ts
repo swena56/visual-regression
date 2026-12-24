@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { withTx, type Db, type Tx } from '../db/index.js';
 import { StepSchema } from '../../shared/steps.js';
 import { ValidationError } from '../services/references.js';
 
@@ -50,7 +51,7 @@ export const ProjectSettings = z.object({
       diffColor: z.tuple([z.number().int().min(0).max(255), z.number().int().min(0).max(255), z.number().int().min(0).max(255)])
         .default([255, 0, 0]),
     })
-    .default({}),
+    .prefault({}),
   stability: z
     .object({
       frames: z.number().int().min(2).max(10).default(3),
@@ -59,18 +60,24 @@ export const ProjectSettings = z.object({
       maxFramePairDiffPct: z.number().min(0).max(100).default(0),
       colorThreshold: z.number().min(0).max(1).default(0.1),
     })
-    .default({}),
+    .prefault({}),
   timezone: z.string().min(1).default('UTC'),
   locale: z.string().min(2).default('en-US'),
   frozenTime: z.string().datetime().optional(),
   randomSeed: z.number().int().optional(),
   scriptTimeoutMs: z.number().int().min(1000).max(900_000).default(120_000),
   env: z.record(z.string(), z.string()).default({}),
+  /** Secret variables, encrypted. Scripts see them next to `env`; the API only ever returns their names. */
+  secretEnv: z.record(z.string(), z.string()).default({}),
   authProfiles: z.record(z.string().min(1).max(80), AuthProfileSchema).default({}),
   /** Reusable step sequences that can be inserted into any scenario of the project. */
   stepGroups: z.record(z.string().min(1).max(80), z.array(StepSchema).max(100)).default({}),
   /** Finished runs older than this are eligible for retention cleanup. Unset keeps everything. */
   retentionDays: z.number().int().min(1).max(3650).optional(),
+  /** Runs of this branch, and runs without a branch, use the project's main references. Other branches get their own. */
+  defaultBranch: z.string().trim().min(1).max(250).default('main'),
+  /** After a merge, accept images on the default branch that are identical to ones approved on another branch. */
+  carryOverApprovals: z.boolean().default(false),
 }).passthrough();
 
 export type ProjectSettingsT = z.infer<typeof ProjectSettings>;
@@ -96,4 +103,37 @@ export function parseNewSettings(raw: unknown): ProjectSettingsT {
     return [name, { ...(env as object), baseUrl: address.replace(/\/+$/, '') }];
   }));
   return withDefaults({ ...(raw as object), environments: checked });
+}
+
+/** Parts of the settings that have their own routes. A settings form never sends them, so they are carried over. */
+export const MANAGED_SETTINGS = ['authProfiles', 'stepGroups', 'secretEnv'] as const;
+
+/**
+ * Changes a project's settings with the project row locked, so two people saving at once cannot undo each other.
+ * `change` gets the stored settings and returns the new ones. Returns null when the project does not exist.
+ */
+export async function updateSettings(
+  db: Db, projectId: string, change: (current: ProjectSettingsT) => ProjectSettingsT, then?: (tx: Tx) => Promise<void>,
+): Promise<ProjectSettingsT | null> {
+  return withTx(db, async (tx) => {
+    const row = (await tx.query<{ settings: unknown }>('SELECT settings FROM projects WHERE id = $1 FOR UPDATE', [projectId])).rows[0];
+    if (!row) return null;
+    const next = change(withDefaults(row.settings));
+    await tx.query('UPDATE projects SET settings = $2, updated_at = now() WHERE id = $1', [projectId, JSON.stringify(next)]);
+    await then?.(tx);
+    return next;
+  });
+}
+
+/**
+ * Settings as returned to clients: credentials are reported as set, never as ciphertext. Viewers see the names of
+ * environment variables but not their values, which may have been used for secrets.
+ */
+export function publicSettings(settings: ProjectSettingsT, role: string) {
+  return {
+    ...settings,
+    env: role === 'viewer' ? Object.fromEntries(Object.keys(settings.env).map((k) => [k, ''])) : settings.env,
+    secretEnv: Object.fromEntries(Object.keys(settings.secretEnv).map((k) => [k, ''])),
+    authProfiles: Object.fromEntries(Object.entries(settings.authProfiles).map(([name, { passwordCipher: _c, ...rest }]) => [name, { ...rest, passwordSet: true }])),
+  };
 }

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import pixelmatch from 'pixelmatch';
 import sharp from 'sharp';
 
@@ -45,6 +46,11 @@ export interface CompareResult {
    * only one image has; the other image continues below them. Null when the images are simply lined up at the top.
    */
   alignment: Alignment | null;
+  /**
+   * Equal for two comparisons that show the same change, wherever on the page it is (see changeSignature). Null when
+   * nothing changed or there are too many regions to tell.
+   */
+  signature: string | null;
   comparison: ComparisonOptions;
 }
 
@@ -130,6 +136,41 @@ export function findChangedRegions(mask: Uint8Array, width: number, height: numb
   }
   regions.sort((a, b) => b.width * b.height - a.width * a.height);
   return regions.slice(0, MAX_REGIONS);
+}
+
+/**
+ * A fingerprint of a change: for every region, which pixels changed and their colours before and after, relative to
+ * the region's own corner. The header of ten pages changing the same way gives one signature, also when it sits at
+ * another height. Any difference in the changed pixels gives another. Pixels that did not count as changed are left out.
+ */
+function changeSignature(mask: Uint8Array, width: number, regions: Rect[], sizes: string, before: Buffer, after: Buffer): string | null {
+  // At the limit some regions may be missing from the list, and a partial signature could match a different change.
+  if (!regions.length || regions.length >= MAX_REGIONS) return null;
+  const parts = regions.map((r) => {
+    let x0 = Infinity, y0 = Infinity, x1 = -1;
+    for (let y = r.y; y < r.y + r.height; y++) {
+      for (let x = r.x; x < r.x + r.width; x++) {
+        if (!mask[y * width + x]) continue;
+        x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y);
+      }
+    }
+    const hash = createHash('sha256');
+    const row = Buffer.alloc((x1 - x0 + 1) * 12);
+    for (let y = y0; y < r.y + r.height; y++) {
+      let n = 0;
+      for (let x = x0; x <= x1; x++) {
+        const i = y * width + x;
+        if (!mask[i]) continue;
+        row.writeUInt32LE(x - x0, n);
+        before.copy(row, n + 4, i * 4, i * 4 + 4);
+        after.copy(row, n + 8, i * 4, i * 4 + 4);
+        n += 12;
+      }
+      if (n) hash.update(`${y - y0}:`).update(row.subarray(0, n));
+    }
+    return hash.digest('hex');
+  });
+  return createHash('sha256').update([sizes, ...parts.sort()].join()).digest('hex');
 }
 
 /** The part of an image that is compared: `height` rows, skipping `gap` rows from row `split` on. */
@@ -270,6 +311,15 @@ export async function compareImages(
     }
   }
 
+  // Both images laid out on the canvas; rows and columns an image does not have stay empty.
+  const onCanvas = (img: Raw, isLong: boolean) => {
+    if (img.width === width && img.height === height) return img.data;
+    const out = Buffer.alloc(pixelCount * 4);
+    for (let y = 0; y < img.height; y++) img.data.copy(out, (isLong ? y : canvasRow(y)) * width * 4, y * img.width * 4, (y + 1) * img.width * 4);
+    return out;
+  };
+  const regions = findChangedRegions(mask, width, height);
+
   return {
     dimensionsMatch,
     current: { width: cur.width, height: cur.height },
@@ -277,7 +327,10 @@ export async function compareImages(
     mismatchPixels,
     mismatchPct: pixelCount === 0 ? 0 : (mismatchPixels / pixelCount) * 100,
     rawMismatchPixels,
-    regions: findChangedRegions(mask, width, height),
+    regions,
+    signature: regions.length
+      ? changeSignature(mask, width, regions, `${cur.width - ref.width}x${cur.height - ref.height}`, onCanvas(ref, !curIsLong), onCanvas(cur, curIsLong))
+      : null,
     diffPng: await sharp(diff, { raw: { width, height, channels: 4 } }).png().toBuffer(),
     alignment: split < sharedH ? { y: split, height: gap, kind: curIsLong ? 'added' : 'removed' } : null,
     comparison: opts,

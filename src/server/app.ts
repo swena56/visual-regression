@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { ensureSdkPackage } from './scripts/sdkPackage.js';
 import path from 'node:path';
@@ -23,6 +24,12 @@ export interface AppDeps {
   aiClient?: import('@anthropic-ai/sdk').default;
 }
 
+/** Everything comes from this server. Inline styles are needed by React's style attributes and the code editor. */
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:", "font-src 'self' data:",
+  "worker-src 'self' blob:", "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
+].join('; ');
+
 /** The first few problems as a sentence people can act on: "comparison.maxMismatchPct: Number must be ...". */
 function describeIssues(err: ZodError): string {
   const shown = err.issues.slice(0, 3).map((i) => (i.path.length ? `${i.path.join('.')}: ${i.message}` : i.message));
@@ -37,19 +44,24 @@ export async function buildApp(
 ): Promise<FastifyInstance> {
   // Scripts import the SDK by package name; make sure SCRIPTS_DIR can resolve it.
   await ensureSdkPackage(deps.config.scriptsDir);
+  // Unique ids, so an error message leads to its log line across restarts and servers.
+  const common = { logger: opts.logger ?? false, bodyLimit: 2 * 1024 * 1024, genReqId: () => randomUUID().slice(0, 13) };
   // With TLS the instance wraps an https.Server; routes and hooks are identical, so it is typed as the plain instance.
   const app = (opts.https
-    ? Fastify({ logger: opts.logger ?? false, bodyLimit: 2 * 1024 * 1024, https: opts.https })
-    : Fastify({ logger: opts.logger ?? false, bodyLimit: 2 * 1024 * 1024 })) as unknown as FastifyInstance;
+    ? Fastify({ ...common, https: opts.https })
+    : Fastify(common)) as unknown as FastifyInstance;
 
-  if (opts.https) {
+  app.addHook('onSend', async (req, reply) => {
+    reply.header('Content-Security-Policy', CONTENT_SECURITY_POLICY);
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('X-Frame-Options', 'DENY');
+    reply.header('Referrer-Policy', 'same-origin');
+    reply.header('X-Request-Id', req.id);
     // Tell browsers to stay on HTTPS for this host.
-    app.addHook('onSend', async (_req, reply) => {
-      reply.header('Strict-Transport-Security', 'max-age=15552000');
-    });
-  }
+    if (opts.https) reply.header('Strict-Transport-Security', 'max-age=15552000');
+  });
 
-  app.setErrorHandler((err, _req, reply) => {
+  app.setErrorHandler((err, req, reply) => {
     if (err instanceof ZodError) {
       return reply.code(400).send({ error: 'validation_failed', message: describeIssues(err), issues: err.issues });
     }
@@ -67,8 +79,8 @@ export async function buildApp(
     }
     const status = (err as { statusCode?: number }).statusCode ?? 500;
     if (status >= 500) {
-      console.error('[api]', err);
-      return reply.code(500).send({ error: 'internal_error', message: 'internal error' });
+      console.error(`${new Date().toISOString()} [api] ${req.id} ${req.method} ${req.url.split('?')[0]}`, err);
+      return reply.code(500).send({ error: 'internal_error', message: `internal error (request ${req.id}; the server log has the details)`, requestId: req.id });
     }
     return reply.code(status).send({ error: 'request_failed', message: (err as Error).message });
   });
@@ -78,6 +90,10 @@ export async function buildApp(
   // Access control: every API route needs a role. Open local mode applies only until the first token exists.
   app.addHook('onRequest', async (req, reply) => {
     if (!req.url.startsWith('/api/')) return;
+    // In open local mode there is no cookie whose SameSite rule would stop another website from posting here.
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers['sec-fetch-site'] === 'cross-site') {
+      return reply.code(403).send({ error: 'forbidden', message: 'requests from other websites are not accepted' });
+    }
     const required = requirementFor(req.method, req.url);
     if (required === 'public') return;
     const p = await resolvePrincipal(deps.db, req.headers, { ssoEnabled: !!deps.config.oidc });

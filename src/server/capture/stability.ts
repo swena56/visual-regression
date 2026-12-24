@@ -76,6 +76,11 @@ export async function captureStable(
 
     let attemptStable = true;
     for (let i = 1; i < frames.length; i++) {
+      // Byte-identical PNGs hold identical pixels, so the usual case needs no decoding.
+      if (frames[i].equals(frames[i - 1])) {
+        pairs.push({ attempt, pair: [i - 1, i], mismatchPct: 0, mismatchPixels: 0, dimensionsMatch: true, regions: [] });
+        continue;
+      }
       const cmp = await compareImages(frames[i], frames[i - 1], { colorThreshold: policy.colorThreshold });
       pairs.push({
         attempt,

@@ -15,6 +15,13 @@ export interface RunRequest {
   priority: number;
   requestedBy: string;
   browserKey: string;
+  git?: GitContext;
+}
+
+/** Where the tested version came from. With a repository and a commit, the result is reported on that commit. */
+export interface GitContext { repository?: string; commit?: string; branch?: string; buildUrl?: string;
+  /** The merge base with the default branch, then the commits before it, newest first. */
+  baseCommits?: string[];
 }
 
 /**
@@ -25,8 +32,11 @@ export async function createRun(q: Queryable, r: RunRequest): Promise<{ id: stri
   const env = r.settings.environments[r.environment];
   if (!env) throw new ValidationError(`environment "${r.environment}" is not configured for this project`);
 
+  const project = (await q.query('SELECT archived_at FROM projects WHERE id = $1', [r.projectId])).rows[0] as { archived_at: Date | null } | undefined;
+  if (project?.archived_at) throw new ValidationError('this project is archived; restore it to run it again');
+
   const scenarios = (await q.query(
-    'SELECT id, viewports, tags FROM scenarios WHERE project_id = $1 ORDER BY name, id', [r.projectId])).rows as
+    'SELECT id, viewports, tags FROM scenarios WHERE project_id = $1 AND archived_at IS NULL ORDER BY name, id', [r.projectId])).rows as
     { id: string; viewports: string[]; tags: string[] }[];
   const selected = scenarios
     .filter((s) => !r.scenarioIds || r.scenarioIds.includes(s.id))
@@ -44,9 +54,12 @@ export async function createRun(q: Queryable, r: RunRequest): Promise<{ id: stri
   if (items.length === 0) throw new ValidationError('no scenario/viewport combinations match this run');
 
   const run = await q.query(
-    `INSERT INTO runs (project_id, environment, base_url, status, requested_by, priority, requested_viewports)
-     VALUES ($1, $2, $3, 'queued', $4, $5, $6) RETURNING id`,
-    [r.projectId, r.environment, env.baseUrl, r.requestedBy, r.priority, r.viewports ?? null],
+    `INSERT INTO runs (project_id, environment, base_url, status, requested_by, priority, requested_viewports, repository, commit_sha, branch, build_url,
+                       baseline_branch, base_commits)
+     VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
+    [r.projectId, r.environment, env.baseUrl, r.requestedBy, r.priority, r.viewports ?? null,
+      r.git?.repository ?? null, r.git?.commit ?? null, r.git?.branch ?? null, r.git?.buildUrl ?? null,
+      r.git?.branch && r.git.branch !== r.settings.defaultBranch ? r.git.branch : '', r.git?.baseCommits ?? null],
   );
   const runId = run.rows[0].id as string;
   for (const it of items) {

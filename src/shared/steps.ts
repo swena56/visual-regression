@@ -206,8 +206,9 @@ export function specProblems(spec: unknown, groups?: Record<string, readonly Ste
   for (const raw of r.error.issues) {
     out.count++;
     // zod's wording for an empty required string is long; the builder shows "required".
-    const emptyString = raw.code === 'too_small' && raw.type === 'string' && raw.minimum === 1;
-    const issue = emptyString || (raw.code === 'invalid_type' && raw.received === 'undefined') ? { ...raw, message: 'required' } : raw;
+    const emptyString = raw.code === 'too_small' && raw.origin === 'string' && raw.minimum === 1;
+    const missing = raw.code === 'invalid_type' && raw.message.endsWith('received undefined');
+    const issue = emptyString || missing ? { ...raw, message: 'required' } : raw;
     const [head, index, field] = issue.path;
     if (head === 'steps' && typeof index === 'number') {
       const key = typeof field === 'string' ? field : '';

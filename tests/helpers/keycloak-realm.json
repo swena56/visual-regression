@@ -1,0 +1,9 @@
+{"realm":"main","enabled":true,"sslRequired":"none",
+ "groups":[{"name":"vr-admins"},{"name":"vr-reviewers"}],
+ "users":[
+  {"username":"ada","enabled":true,"email":"ada@example.test","emailVerified":true,"firstName":"Ada","lastName":"A","groups":["vr-admins"],"credentials":[{"type":"password","value":"ada-pass"}]},
+  {"username":"rey","enabled":true,"email":"rey@example.test","emailVerified":true,"firstName":"Rey","lastName":"R","groups":["vr-reviewers"],"credentials":[{"type":"password","value":"rey-pass"}]},
+  {"username":"out","enabled":true,"email":"out@example.test","emailVerified":true,"firstName":"Out","lastName":"O","credentials":[{"type":"password","value":"out-pass"}]}],
+ "clients":[{"clientId":"visual-regression","enabled":true,"protocol":"openid-connect","publicClient":false,"secret":"kc-secret/+ %1","standardFlowEnabled":true,
+  "redirectUris":["http://127.0.0.1:18790/api/auth/oidc/callback"],"attributes":{"pkce.code.challenge.method":"S256"},
+  "protocolMappers":[{"name":"groups","protocol":"openid-connect","protocolMapper":"oidc-group-membership-mapper","config":{"claim.name":"groups","full.path":"false","id.token.claim":"true","access.token.claim":"true"}}]}]}

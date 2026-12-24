@@ -6,11 +6,19 @@
 // Token: set VR_TOKEN (create one with `npm run token -- create ci editor`). Needs the viewer role to read
 // results and the editor role to start a run.
 //
+// Git: in GitHub Actions and GitLab CI the commit, branch and build link are read from the environment. Elsewhere pass
+// --commit <full sha> --branch <name> --repository <owner/name> --build-url <url>. When the server has a GITHUB_TOKEN
+// it reports the result on the commit. --no-wait then starts the run and exits 0 at once; make the commit status a
+// required check, because the job itself no longer says anything about the result.
+//
 // Exit codes:
 //   0  every capture passed
 //   1  at least one capture needs attention: visual change, missing baseline, unstable, or a failed script
 //   2  no result: the run was cancelled, did not finish, took no captures or skipped an approved page, or there was
 //      a usage, network, authorization or server error
+
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 
 const args = parseArgs(process.argv.slice(2));
 const url = (args.url || process.env.VR_URL || '').replace(/\/$/, '');
@@ -28,6 +36,48 @@ function parseArgs(argv) {
     else { out[key] = next; i++; }
   }
   return out;
+}
+
+/** The commit under test, from flags or the CI system. Undefined when nothing is known. */
+function gitContext(env) {
+  const flag = (name) => (typeof args[name] === 'string' ? args[name] : undefined);
+  let ci = {};
+  if (env.GITHUB_ACTIONS === 'true') {
+    // For pull requests GITHUB_SHA is a temporary merge commit; the status belongs on the branch's own commit.
+    let pr;
+    try { pr = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8')).pull_request; } catch { /* no event file */ }
+    // A fork may call its branch "main" too; its name must not select the project's main references.
+    const fork = pr?.head?.repo && pr.head.repo.full_name !== env.GITHUB_REPOSITORY ? `${pr.head.repo.full_name}:` : '';
+    ci = {
+      repository: env.GITHUB_REPOSITORY, commit: pr?.head?.sha ?? env.GITHUB_SHA, branch: fork + (env.GITHUB_HEAD_REF || env.GITHUB_REF_NAME),
+      buildUrl: env.GITHUB_RUN_ID && `${env.GITHUB_SERVER_URL ?? 'https://github.com'}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`,
+    };
+  } else if (env.GITLAB_CI === 'true') {
+    ci = { commit: env.CI_COMMIT_SHA, branch: env.CI_MERGE_REQUEST_SOURCE_BRANCH_NAME || env.CI_COMMIT_REF_NAME, buildUrl: env.CI_JOB_URL };
+  }
+  const git = Object.fromEntries(Object.entries({
+    repository: flag('repository') ?? ci.repository, commit: flag('commit') ?? ci.commit,
+    branch: flag('branch') ?? ci.branch, buildUrl: flag('build-url') ?? ci.buildUrl,
+  }).filter(([, v]) => v));
+  return Object.keys(git).length ? git : undefined;
+}
+
+/**
+ * The merge base with the default branch and the commits before it, so the server can compare with the references of
+ * that moment. Needs enough Git history; without it the server uses the default branch's current references.
+ */
+function baseCommits(git, defaultBranch) {
+  if (!git?.branch || git.branch === defaultBranch) return undefined;
+  const run = (...a) => execFileSync('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  for (const base of [`origin/${defaultBranch}`, defaultBranch]) {
+    try {
+      const from = run('merge-base', base, git.commit ?? 'HEAD');
+      return run('rev-list', '--first-parent', '--max-count=200', from).split('\n');
+    } catch { /* not a repository, no such branch, or too little history */ }
+  }
+  console.warn(`vr-ci: warning: cannot find where "${git.branch}" left "${defaultBranch}", so changes merged there since may show up as differences. `
+    + 'Fetch the full history (fetch-depth: 0 in actions/checkout), and check the default branch in the project settings.');
+  return undefined;
 }
 
 function fail(msg, code = 2) {
@@ -55,7 +105,7 @@ async function api(method, path, body) {
 }
 
 if (!url || !args.project || !args.env) {
-  fail('usage: vr-ci.mjs --url <server> --project <name> --env <environment> [--tags a,b] [--timeout seconds]');
+  fail('usage: vr-ci.mjs --url <server> --project <name> --env <environment> [--tags a,b] [--timeout seconds] [--commit sha] [--branch name] [--repository owner/name] [--no-wait]');
 }
 
 try {
@@ -65,8 +115,16 @@ try {
 
   const body = { environment: args.env };
   if (typeof args.tags === 'string') body.tags = args.tags.split(',').map((t) => t.trim()).filter(Boolean);
+  const git = gitContext(process.env);
+  if (git) body.git = { ...git, baseCommits: baseCommits(git, project.settings.defaultBranch ?? 'main') };
   const started = await api('POST', `/api/projects/${project.id}/runs`, body);
-  console.log(`started run ${started.id} (${started.items} item(s)) on ${args.env}`);
+  console.log(`started run ${started.id} (${started.items} item(s)) on ${args.env}${git?.commit ? ` for ${git.commit.slice(0, 12)}` : ''}`);
+  if (args['no-wait']) {
+    // Without a commit status nobody would ever learn the result.
+    if (!started.reportsStatus) fail('--no-wait needs a server with GITHUB_TOKEN set, plus a repository and a commit; the run was started but its result will not be reported');
+    console.log(`the result will be reported on the commit; details: ${url}/#/runs?id=${started.id}`);
+    process.exit(0);
+  }
 
   const deadline = Date.now() + timeoutMs;
   let run;

@@ -1,6 +1,10 @@
 # syntax=docker/dockerfile:1
+# The base image is pinned by digest, and Chromium and the fonts by a dated Debian archive (DEBIAN_SNAPSHOT below), so
+# rebuilding this file always gives the same rendering. Updating the browser is a deliberate step: see README, Updating the browser.
+ARG NODE_IMAGE=node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
+
 # Build stage: compile the server and client.
-FROM node:22-bookworm-slim AS build
+FROM ${NODE_IMAGE} AS build
 WORKDIR /app
 COPY package.json package-lock.json* ./
 RUN npm ci --ignore-scripts
@@ -11,7 +15,7 @@ COPY scripts ./scripts
 RUN npm run build
 
 # Runtime stage: Chromium plus the compiled app. Runs as the unprivileged "node" user.
-FROM node:22-bookworm-slim AS runtime
+FROM ${NODE_IMAGE} AS runtime
 ENV NODE_ENV=production \
     PUPPETEER_SKIP_DOWNLOAD=1 \
     CHROMIUM_PATH=/usr/bin/chromium \
@@ -20,7 +24,11 @@ ENV NODE_ENV=production \
     SCRIPTS_DIR=/data/scripts \
     HOST=0.0.0.0 \
     PORT=8765
-RUN apt-get update \
+ARG DEBIAN_SNAPSHOT=20261223T000000Z
+RUN sed -i -e "s|http://deb.debian.org/debian-security|http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}|" \
+           -e "s|http://deb.debian.org/debian\$|http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}|" /etc/apt/sources.list.d/debian.sources \
+ && printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot \
+ && apt-get update \
  && apt-get install -y --no-install-recommends chromium fonts-liberation fonts-noto-color-emoji ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
@@ -31,7 +39,8 @@ COPY sdk ./sdk
 COPY examples ./examples
 # Command-line tools: npm run backup|restore|retention|token run the compiled dist/server/cli/*.js here.
 COPY scripts/run-cli.mjs scripts/vr-ci.mjs ./scripts/
-RUN mkdir -p /data/scripts && chown -R node:node /data /app
+# Only /data is written at run time. The app itself stays owned by root, so the server and scripts cannot change it.
+RUN mkdir -p /data/scripts && chown -R node:node /data
 USER node
 VOLUME ["/data"]
 EXPOSE 8765

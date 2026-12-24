@@ -50,6 +50,8 @@ export function UiPromptDialog({ captureId, title, screenshotSha, onClose }: {
     void loadAi();
     void run('template');
     return () => abortRef.current?.abort();
+    // Once per capture: `run` is a new function on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [captureId]);
 
   const aiDisabledReason = !ai ? 'Checking…'
@@ -77,7 +79,7 @@ export function UiPromptDialog({ captureId, title, screenshotSha, onClose }: {
       <div className="flex max-h-[85vh] w-full max-w-3xl flex-col rounded-lg bg-white shadow-2xl dark:bg-slate-900" onMouseDown={(e) => e.stopPropagation()}>
         <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
           <h2 className="font-semibold">UI clean-up prompt</h2>
-          <p className="text-xs text-slate-500">{title}. Paste the prompt into your coding agent{screenshotSha ? ' together with the screenshot' : ''}.</p>
+          <p className="text-xs text-muted">{title}. Paste the prompt into your coding agent{screenshotSha ? ' together with the screenshot' : ''}.</p>
         </header>
         <div className="flex-1 overflow-auto p-4">
           {result?.fallbackReason && (
@@ -87,22 +89,22 @@ export function UiPromptDialog({ captureId, title, screenshotSha, onClose }: {
           )}
           {error && <p className="mb-2 text-xs text-red-600">{error}</p>}
           {busy === 'ai' && (
-            <p className="mb-2 flex items-center gap-2 text-xs text-slate-500">
+            <p className="mb-2 flex items-center gap-2 text-xs text-muted">
               Claude is looking at the screenshot. This can take a minute…
               <button onClick={cancel} className="rounded border border-slate-300 px-2 py-0.5 dark:border-slate-700">Cancel</button>
             </p>
           )}
           <textarea readOnly value={result?.prompt ?? (busy ? 'Generating…' : '')} rows={18}
             className="mono w-full resize-y rounded border border-slate-300 bg-slate-50 p-2 text-xs dark:border-slate-700 dark:bg-slate-950" />
-          <p className="mt-1 text-[12px] text-slate-500">
+          <p className="mt-1 text-[12px] text-muted">
             {result?.mode === 'ai'
-              ? <>Written by {result.model} from the screenshot{result.cachedAt ? <> on {new Date(result.cachedAt).toLocaleString()}{result.cachedBy ? ` for ${result.cachedBy}` : ''} (saved result, no new charge). <button onClick={() => run('ai', true)} disabled={busy !== null || !!aiDisabledReason || atLimit} title={atLimit ? 'Daily limit reached' : undefined} className="text-blue-600 hover:underline disabled:opacity-40">Analyze again</button></> : '.'}</>
+              ? <>Written by {result.model} from the screenshot{result.cachedAt ? <> on {new Date(result.cachedAt).toLocaleString()}{result.cachedBy ? ` for ${result.cachedBy}` : ''} (saved result, no new charge). <button onClick={() => run('ai', true)} disabled={busy !== null || !!aiDisabledReason || atLimit} title={atLimit ? 'Daily limit reached' : undefined} className="text-link hover:underline disabled:opacity-40">Analyze again</button></> : '.'}</>
               : 'Quick prompt built from the capture details (no AI).'}
           </p>
-          {ai && ai.available && ai.allowed && <p className="mt-1 text-[12px] text-slate-500">Claude analyses in the last 24 hours: {ai.usedToday} of {ai.dailyLimit}.</p>}
+          {ai && ai.available && ai.allowed && <p className="mt-1 text-[12px] text-muted">Claude analyses in the last 24 hours: {ai.usedToday} of {ai.dailyLimit}.</p>}
         </div>
         <footer className="flex flex-wrap items-center gap-2 border-t border-slate-200 p-3 dark:border-slate-800">
-          {screenshotSha && <a href={artifactUrl(screenshotSha) ?? '#'} download={`${captureId}.png`} className="text-xs text-blue-600 hover:underline">Download screenshot</a>}
+          {screenshotSha && <a href={artifactUrl(screenshotSha) ?? '#'} download={`${captureId}.png`} className="text-xs text-link hover:underline">Download screenshot</a>}
           <span className="flex-1" />
           <button onClick={() => run('template')} disabled={busy !== null} className="rounded border border-slate-300 px-3 py-1.5 text-sm disabled:opacity-40 dark:border-slate-700">Quick prompt</button>
           <button onClick={() => run('ai')} disabled={busy !== null || !!aiDisabledReason}

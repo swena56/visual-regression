@@ -12,7 +12,7 @@ export interface TestDatabase {
 }
 
 /** Asks the OS for a free TCP port on 127.0.0.1. */
-function freePort(): Promise<number> {
+export function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
     srv.unref();

@@ -65,9 +65,10 @@ export function App() {
     refreshSession();
   };
   const active = NAV.find((n) => n.id === path)?.id ?? 'dashboard';
-  const onError = (m: string) => setNotice(m);
+  // Stable, because pages load their data again when it changes.
+  const onError = useCallback((m: string) => setNotice(m), []);
 
-  if (!session) return <div className="flex h-full items-center justify-center text-slate-500">{notice ?? 'Loading…'}</div>;
+  if (!session) return <div className="flex h-full items-center justify-center text-muted">{notice ?? 'Loading…'}</div>;
   if (session.authRequired && !session.actor) return <SignIn onSignedIn={refreshSession} sso={session.sso} />;
   const isAdmin = session.role === 'admin';
   const visibleNav = NAV.filter((n) => n.id !== 'admin' || isAdmin);
@@ -91,13 +92,13 @@ export function App() {
             </span>
           )}
           <button onClick={() => setCollapsed(!collapsed)} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className="rounded p-1 text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-800">
+            className="rounded p-1 text-muted hover:bg-slate-200 dark:hover:bg-slate-800">
             <Icon name="sidebar" size={16} />
           </button>
         </div>
         <div className="px-2 pb-2">
           <button onClick={() => setPaletteOpen(true)} title="Command palette (Ctrl+K)"
-            className={`flex w-full items-center gap-2 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-500 hover:border-slate-300 dark:border-slate-700 dark:bg-slate-950 ${collapsed ? 'justify-center' : ''}`}>
+            className={`flex w-full items-center gap-2 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-muted hover:border-slate-300 dark:border-slate-700 dark:bg-slate-950 ${collapsed ? 'justify-center' : ''}`}>
             <Icon name="search" />
             {!collapsed && <><span className="flex-1 text-left">Jump to…</span><kbd className="mono rounded border border-slate-300 px-1 text-[11px] dark:border-slate-700">Ctrl K</kbd></>}
           </button>
@@ -118,16 +119,16 @@ export function App() {
           {settingsOpen && (
             <div role="dialog" aria-label="Settings" className="absolute bottom-full left-2 right-2 mb-2 space-y-3 rounded-lg border border-slate-200 bg-white p-3 text-xs shadow-xl dark:border-slate-700 dark:bg-slate-900">
               <div>
-                <div className="mb-1 font-medium text-slate-500">Identity</div>
+                <div className="mb-1 font-medium text-muted">Identity</div>
                 {session.authRequired ? (
                   <div className="flex items-center justify-between gap-2">
                     <span>Signed in as <b>{session.actor}</b> ({session.role})</span>
-                    <button onClick={signOut} className="flex items-center gap-1 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"><Icon name="logout" size={14} />Sign out</button>
+                    <button onClick={signOut} className="flex items-center gap-1 text-muted hover:text-slate-800 dark:hover:text-slate-200"><Icon name="logout" size={14} />Sign out</button>
                   </div>
                 ) : (
                   <>
                     <label className="block">
-                      <span className="text-slate-500">Reviewer name</span>
+                      <span className="text-muted">Reviewer name</span>
                       <input value={reviewer} onChange={(e) => { setReviewer(e.target.value); localStorage.setItem('vr.reviewer', e.target.value); }}
                         placeholder="local-reviewer" className="mt-1 w-full rounded border border-slate-300 bg-transparent px-2 py-1 dark:border-slate-700" />
                     </label>
@@ -136,7 +137,7 @@ export function App() {
                 )}
               </div>
               <div>
-                <div className="mb-1 font-medium text-slate-500">Appearance</div>
+                <div className="mb-1 font-medium text-muted">Appearance</div>
                 <div role="radiogroup" aria-label="Theme" className="grid grid-cols-3 overflow-hidden rounded-md border border-slate-300 dark:border-slate-700">
                   {THEMES.map((t) => (
                     <button key={t.id} role="radio" aria-checked={theme === t.id} onClick={() => setTheme(t.id)}
@@ -146,7 +147,7 @@ export function App() {
                   ))}
                 </div>
               </div>
-              <p className="text-[12px] text-slate-500">Press Ctrl+K anywhere to jump to a page.</p>
+              <p className="text-[12px] text-muted">Press Ctrl+K anywhere to jump to a page.</p>
             </div>
           )}
           <button onClick={() => setSettingsOpen((o) => !o)} aria-expanded={settingsOpen} title={`Settings · ${identity}`}
@@ -155,7 +156,7 @@ export function App() {
             {!collapsed && (
               <span className="min-w-0 flex-1 truncate text-left text-xs">
                 <span className="block truncate font-medium text-slate-700 dark:text-slate-200">{identity}</span>
-                <span className="block text-[12px] text-slate-500">{session.authRequired ? `${session.role ?? 'member'} · signed in` : 'open local mode'}</span>
+                <span className="block text-[12px] text-muted">{session.authRequired ? `${session.role ?? 'member'} · signed in` : 'open local mode'}</span>
               </span>
             )}
           </button>

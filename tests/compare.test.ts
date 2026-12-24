@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
-import { compareImages } from '../src/server/compare/compare.js';
+import { compareImages, type Rect } from '../src/server/compare/compare.js';
 import { editPng, fillRect, solidPng } from './helpers/images.js';
 
 describe('image comparison', () => {
@@ -132,5 +132,40 @@ describe('image comparison', () => {
     const a = await solidPng(10, 10);
     const r = await compareImages(a, a, { colorThreshold: 0.25, maxMismatchPct: 1 } as never);
     expect(r.comparison.colorThreshold).toBe(0.25);
+  });
+});
+
+describe('change signature', () => {
+  const W = 400, H = 300;
+  const paint = (png: Buffer, r: Rect, rgb: [number, number, number]) => editPng(png, (data, width) => {
+    for (let y = r.y; y < r.y + r.height; y++) for (let x = r.x; x < r.x + r.width; x++) data.set(rgb, (y * width + x) * 4);
+  });
+  const page = async (footer: [number, number, number]) => paint(await solidPng(W, H, [255, 255, 255]), { x: 0, y: 200, width: W, height: 40 }, footer);
+  const signature = async (footer: [number, number, number], change: Rect, color: [number, number, number]) => {
+    const before = await page(footer);
+    return (await compareImages(await paint(before, change, color), before)).signature;
+  };
+
+  it('is the same for one change on different pages, also at another height', async () => {
+    const a = await signature([10, 10, 10], { x: 20, y: 16, width: 100, height: 30 }, [255, 0, 0]);
+    expect(a).toMatch(/^[0-9a-f]{64}$/);
+    expect(await signature([90, 200, 10], { x: 20, y: 16, width: 100, height: 30 }, [255, 0, 0])).toBe(a);
+    expect(await signature([10, 10, 10], { x: 20, y: 99, width: 100, height: 30 }, [255, 0, 0])).toBe(a);
+  });
+
+  it('differs when the new look, the old look or the size of the change differs, and is absent without a change', async () => {
+    const change = { x: 20, y: 16, width: 100, height: 30 };
+    const a = await signature([10, 10, 10], change, [255, 0, 0]);
+    expect(await signature([10, 10, 10], change, [250, 0, 0])).not.toBe(a);
+    expect(await signature([10, 10, 10], { ...change, width: 101 }, [255, 0, 0])).not.toBe(a);
+    expect(await signature([10, 10, 10], { ...change, y: 205 }, [255, 0, 0])).not.toBe(a); // Over the footer: another "before".
+    const same = await page([0, 0, 0]);
+    expect((await compareImages(same, same)).signature).toBeNull();
+  });
+
+  it('covers content that was added and made the page longer', async () => {
+    const taller = async (color: [number, number, number]) => (await compareImages(await solidPng(W, H + 50, color), await solidPng(W, H, [255, 255, 255]))).signature;
+    expect(await taller([255, 255, 255])).toBe(await taller([255, 255, 255]));
+    expect(await taller([255, 255, 255])).not.toBe(await taller([0, 0, 255]));
   });
 });

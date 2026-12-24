@@ -47,6 +47,22 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       # Most Claude analyses per rolling 24 hours across the server (results are cached per capture). 0 turns it off.
       AI_DAILY_LIMIT: ${AI_DAILY_LIMIT:-50}
+      # The address the port is published on (see ports below). Without a token or single sign-on the server only starts
+      # when that is this machine; set ALLOW_OPEN_ACCESS=true to accept that anyone who can reach it is an administrator.
+      PUBLISHED_HOST: ${APP_BIND:-127.0.0.1}
+      ALLOW_OPEN_ACCESS: ${ALLOW_OPEN_ACCESS:-false}
+      # Address people open in the browser; used for links in commit statuses.
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      # Reports results on commits (needs permission to write commit statuses). See README, CI.
+      GITHUB_TOKEN: ${VR_GITHUB_TOKEN:-}
+      GITHUB_API_URL: ${VR_GITHUB_API_URL:-}
+      # Automatic backups, for example BACKUP_DIR=/data/backups. Copy them off this machine as well.
+      BACKUP_DIR: ${BACKUP_DIR:-}
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      BACKUP_KEEP: ${BACKUP_KEEP:-7}
+      # Hours between automatic clean-ups of runs past their project's retention period. 0 leaves clean-up to you.
+      RETENTION_INTERVAL_HOURS: ${RETENTION_INTERVAL_HOURS:-0}
+      SCRIPT_MEMORY_MB: ${SCRIPT_MEMORY_MB:-1024}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
       BROWSER_KEY: ${BROWSER_KEY:-chromium-debian-bookworm}
       DEFAULT_TIMEZONE: ${DEFAULT_TIMEZONE:-UTC}
@@ -56,6 +72,8 @@ services:
       - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8765}:8765"
     volumes:
       - appdata:/data
+    # Longer than SHUTDOWN_GRACE_MS (5 s), so running scenarios are handed back to the queue.
+    stop_grace_period: 20s
     security_opt:
       - no-new-privileges:true
     shm_size: "1gb"   # Chromium needs more than Docker's default 64 MB of /dev/shm.

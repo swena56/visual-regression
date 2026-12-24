@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { Config } from '../config.js';
-import type { Db } from '../db/index.js';
+import { withTx, type Db } from '../db/index.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
-import { executeRunItem, InfraError, ScriptError, type RunItemRow } from './executor.js';
+import { executeRunItem, ScriptError, type RunItemRow } from './executor.js';
 
 export interface WorkerDeps {
   db: Db;
@@ -17,6 +17,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * Queue semantics on PostgreSQL (run_items is the queue):
  *  - Claim with FOR UPDATE SKIP LOCKED, ordered by priority then age.
  *  - The claimant heartbeats every 5s; items whose heartbeat is stale are recovered.
+ *  - Only the worker named in worker_id may finish an item. One that lost its claim stops and writes nothing.
  *  - Cancellation is observed through runs.cancel_requested and aborts the browser process.
  *  - Retries only happen when an attempt produced no captures, so a retry never replaces a
  *    visual result that was already recorded.
@@ -25,14 +26,16 @@ export class JobWorker {
   private running = false;
   private loops: Promise<void>[] = [];
   private sweeper?: NodeJS.Timeout;
+  /** Items in progress, so a stopping server can hand them back. */
+  private active = new Set<AbortController>();
 
   constructor(private readonly deps: WorkerDeps, private readonly name = `worker-${randomUUID().slice(0, 8)}`) {}
 
   async start(): Promise<void> {
     if (this.running) return;
     this.running = true;
-    // A freshly started process cannot own any running item, so everything "running" is an orphan.
-    const recovered = await recoverOrphans(this.deps, 0);
+    // Another server may be working on the same queue, so only items without a recent heartbeat are orphans.
+    const recovered = await recoverOrphans(this.deps, this.deps.config.orphanTimeoutMs);
     if (recovered) this.deps.log(`recovered ${recovered} orphaned run item(s)`);
     for (let i = 0; i < this.deps.config.workerConcurrency; i++) {
       this.loops.push(this.loop(`${this.name}-${i + 1}`));
@@ -42,10 +45,13 @@ export class JobWorker {
     }, 15_000);
   }
 
-  async stop(): Promise<void> {
+  /** Stops claiming work. Items still running after the grace period go back to the queue. */
+  async stop(graceMs = this.deps.config.shutdownGraceMs): Promise<void> {
     this.running = false;
     clearInterval(this.sweeper);
+    const timer = setTimeout(() => { for (const ac of this.active) ac.abort('shutdown'); }, graceMs);
     await Promise.all(this.loops);
+    clearTimeout(timer);
     this.loops = [];
   }
 
@@ -68,60 +74,70 @@ export class JobWorker {
   private async process(item: RunItemRow & { attempts: number }, workerId: string): Promise<void> {
     const { db, store, config } = this.deps;
     const ac = new AbortController();
+    this.active.add(ac);
     // A database error here must not escape: an unhandled rejection would end the server. The next tick checks again.
     const watcher = setInterval(() => {
       db.query<{ cancel_requested: boolean }>('SELECT cancel_requested FROM runs WHERE id = $1', [item.run_id])
-        .then((r) => { if (r.rows[0]?.cancel_requested) ac.abort(); })
+        .then((r) => { if (r.rows[0]?.cancel_requested) ac.abort('cancelled'); })
         .catch((err) => this.deps.log(`[${workerId}] cancel check failed: ${(err as Error).message}`));
     }, 500);
-    const heartbeat = () => {
-      db.query('UPDATE run_items SET heartbeat_at = now() WHERE id = $1 AND worker_id = $2', [item.id, workerId]).catch(() => undefined);
-    };
+    const heartbeat = setInterval(() => {
+      db.query(`UPDATE run_items SET heartbeat_at = now() WHERE id = $1 AND worker_id = $2 AND status = 'running'`, [item.id, workerId])
+        .then((r) => { if (r.rowCount === 0) ac.abort('lost'); })
+        .catch(() => undefined);
+    }, 5_000);
     this.deps.log(`[${workerId}] start ${item.id} (${item.viewport}, attempt ${item.attempts})`);
     try {
-      const result = await executeRunItem({ db, store, config, log: this.deps.log }, item, ac.signal, heartbeat);
-      await db.query(
-        `UPDATE run_items SET status = 'done', finished_at = now(), heartbeat_at = NULL, worker_id = NULL,
-                diagnostics = $2 WHERE id = $1`,
-        [item.id, JSON.stringify(result.diagnostics)],
-      );
+      const result = await executeRunItem({ db, store, config, log: this.deps.log }, { ...item, worker_id: workerId }, ac.signal);
+      await this.finish(item, workerId, { status: 'done', error: null, diagnostics: result.diagnostics });
     } catch (err) {
-      await this.recordFailure(item, ac.signal.aborted, err);
+      await this.recordFailure(item, workerId, ac.signal, err);
     } finally {
       clearInterval(watcher);
+      clearInterval(heartbeat);
+      this.active.delete(ac);
       await finalizeRunIfDone(db, item.run_id);
     }
   }
 
-  private async recordFailure(item: RunItemRow & { attempts: number }, cancelled: boolean, err: unknown): Promise<void> {
+  /** Writes an item's outcome, unless another worker has taken it over since. */
+  private async finish(item: RunItemRow, workerId: string, o: { status: string; error: string | null; diagnostics?: unknown }): Promise<void> {
+    const r = await this.deps.db.query(
+      `UPDATE run_items SET status = $3::text, error = $4, finished_at = CASE WHEN $3::text = 'queued' THEN NULL ELSE now() END,
+              heartbeat_at = NULL, worker_id = NULL, diagnostics = COALESCE($5::jsonb, diagnostics)
+        WHERE id = $1 AND worker_id = $2 AND status = 'running'`,
+      [item.id, workerId, o.status, o.error, o.diagnostics ? JSON.stringify(o.diagnostics) : null],
+    );
+    if (r.rowCount === 0) this.deps.log(`[${workerId}] ${item.id} was taken over by another worker; its result here is dropped`);
+  }
+
+  private async recordFailure(item: RunItemRow & { attempts: number }, workerId: string, signal: AbortSignal, err: unknown): Promise<void> {
     const { db, config } = this.deps;
     const message = (err as Error)?.message ?? String(err);
-    if (cancelled) {
-      await db.query(
-        `UPDATE run_items SET status = 'cancelled', error = 'cancelled by user', finished_at = now(),
-                heartbeat_at = NULL, worker_id = NULL WHERE id = $1`,
-        [item.id],
-      );
-      return;
-    }
-    if (err instanceof ScriptError) {
-      await db.query(
-        `UPDATE run_items SET status = 'script_failure', error = $2, finished_at = now(),
-                heartbeat_at = NULL, worker_id = NULL WHERE id = $1`,
-        [item.id, message],
-      );
-      return;
-    }
+    const diagnostics = (err as { diagnostics?: unknown })?.diagnostics;
+    if (signal.reason === 'cancelled') return this.finish(item, workerId, { status: 'cancelled', error: 'cancelled by user' });
+    if (signal.reason === 'lost') return;
+    if (signal.reason === 'shutdown') return this.handBack(item, workerId);
+    if (err instanceof ScriptError) return this.finish(item, workerId, { status: 'script_failure', error: message, diagnostics });
     // Infrastructure failure: retry only if no capture was recorded in the failed attempt.
     const captured = await db.query<{ n: string }>('SELECT count(*)::text AS n FROM captures WHERE run_item_id = $1', [item.id]);
-    const hadCaptures = Number(captured.rows[0].n) > 0;
-    const canRetry = !hadCaptures && item.attempts < config.maxItemAttempts && !(err instanceof InfraError && /cancel/.test(message));
-    await db.query(
-      `UPDATE run_items SET status = $2::text, error = $3, finished_at = CASE WHEN $2::text = 'queued' THEN NULL ELSE now() END,
-              heartbeat_at = NULL, worker_id = NULL WHERE id = $1`,
-      [item.id, canRetry ? 'queued' : 'infra_failure', message],
-    );
+    const canRetry = Number(captured.rows[0].n) === 0 && item.attempts < config.maxItemAttempts;
+    await this.finish(item, workerId, { status: canRetry ? 'queued' : 'infra_failure', error: message, diagnostics });
     this.deps.log(`[${item.id}] infra failure (${canRetry ? 'requeued' : 'final'}): ${message}`);
+  }
+
+  /** The server is stopping: the item starts over elsewhere, or here after the restart. It does not cost an attempt. */
+  private async handBack(item: RunItemRow, workerId: string): Promise<void> {
+    await withTx(this.deps.db, async (tx) => {
+      const mine = await tx.query(`SELECT 1 FROM run_items WHERE id = $1 AND worker_id = $2 AND status = 'running' FOR UPDATE`, [item.id, workerId]);
+      if (!mine.rowCount) return;
+      // The repeat takes every capture again. Nothing can have been promoted from a run that is still going.
+      await tx.query('DELETE FROM captures WHERE run_item_id = $1', [item.id]);
+      await tx.query(
+        `UPDATE run_items SET status = 'queued', error = NULL, worker_id = NULL, heartbeat_at = NULL, started_at = NULL, attempts = greatest(attempts - 1, 0)
+          WHERE id = $1`, [item.id]);
+    });
+    this.deps.log(`[${workerId}] handed ${item.id} back to the queue`);
   }
 }
 
@@ -141,7 +157,7 @@ export async function claimItem(db: Db, workerId: string): Promise<(RunItemRow &
             attempts = i.attempts + 1
        FROM next
       WHERE i.id = next.id
-     RETURNING i.id, i.run_id, i.scenario_id, i.viewport, i.browser_key, i.attempts`,
+     RETURNING i.id, i.run_id, i.scenario_id, i.viewport, i.browser_key, i.worker_id, i.attempts`,
     [workerId],
   );
   const item = res.rows[0];
@@ -172,20 +188,22 @@ export async function recoverOrphans({ db, config }: Pick<WorkerDeps, 'db' | 'co
       WHERE ${stale}`,
     [olderThanMs],
   );
-  const runs = await db.query<{ run_id: string }>(
-    `SELECT DISTINCT run_id FROM run_items WHERE status = 'infra_failure' AND finished_at > now() - interval '5 seconds'`,
-  );
-  for (const r of runs.rows) await finalizeRunIfDone(db, r.run_id);
+  // Items put back in the queue of a run that was cancelled meanwhile would never be claimed.
+  await db.query(
+    `UPDATE run_items i SET status = 'cancelled', error = 'cancelled by user', finished_at = now()
+       FROM runs r WHERE r.id = i.run_id AND r.cancel_requested AND i.status = 'queued'`);
+  // Also catches runs whose last worker could not reach the database to close them.
+  await finalizeRunIfDone(db, null);
   return (failed.rowCount ?? 0) + (requeued.rowCount ?? 0);
 }
 
-/** Marks a run finished once no item is queued or running. */
-export async function finalizeRunIfDone(db: Db, runId: string): Promise<void> {
+/** Marks a run finished once no item is queued or running. Without an id, does so for every such run. */
+export async function finalizeRunIfDone(db: Db, runId: string | null): Promise<void> {
   await db.query(
     `UPDATE runs r
         SET status = CASE WHEN r.cancel_requested THEN 'cancelled' ELSE 'completed' END,
             finished_at = now()
-      WHERE r.id = $1 AND r.status IN ('queued', 'running')
+      WHERE ($1::uuid IS NULL OR r.id = $1) AND r.status IN ('queued', 'running')
         AND NOT EXISTS (SELECT 1 FROM run_items i WHERE i.run_id = r.id AND i.status IN ('queued', 'running'))`,
     [runId],
   );

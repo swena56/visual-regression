@@ -4,6 +4,7 @@ import { waitForReady } from '../capture/engine.js';
 import { signInWithProfile } from '../capture/login.js';
 import { decryptSecret } from '../security/secrets.js';
 import type { AuthProfile } from '../routes/schemas.js';
+import { runSnippet } from '../jobs/snippet.js';
 
 export interface NetworkMock { urlIncludes: string; status: number; contentType: string; body: string }
 
@@ -13,14 +14,14 @@ export interface StepContext {
   authProfiles?: Record<string, AuthProfile>;
   stepGroups?: Record<string, Step[]>;
   viewport?: { name: string; width: number; height: number };
+  /** Limits for custom code, as in a real run. */
+  scriptTimeoutMs?: number;
+  scriptMemoryMb?: number;
   /** Registers a network mock with the live session's request interceptor. Without it, mock steps cannot run. */
   addMock?: (mock: NetworkMock) => void;
   /** Called before each step of a linked group runs (the selector check counts the step's selectors here). */
   beforeGroupStep?: (group: string, position: number, step: Step) => Promise<void>;
 }
-
-// Custom code runs as the body of an async function, exactly like the inside of a scenario's run().
-const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor as new (...args: string[]) => (...a: unknown[]) => Promise<unknown>;
 
 /**
  * Executes a single visual step against a live page. Used by the recorder's "test this step" action and the
@@ -80,29 +81,20 @@ export async function runStep(page: Page, step: Step, ctx: StepContext): Promise
       return `requests containing "${step.urlIncludes}" now answer ${step.status}`;
     }
     case 'customJs': {
-      const logs: string[] = [];
-      const captures: string[] = [];
-      const actions = {
-        waitForReady: (o?: { waitFor?: string[] }) => waitForReady(page, o),
-        mask: async () => undefined,
-        mockResponse: async (m: NetworkMock) => {
+      const { logs, captures } = await runSnippet(page, {
+        code: step.code, baseUrl: ctx.baseUrl, viewport: ctx.viewport ?? null,
+        env: { ...ctx.env, BASE_URL: ctx.baseUrl, VIEWPORT: ctx.viewport?.name ?? '' },
+      }, {
+        timeoutMs: ctx.scriptTimeoutMs ?? 120_000, memoryMb: ctx.scriptMemoryMb ?? 1024,
+        mock: (m: NetworkMock) => {
           if (!ctx.addMock) throw new Error('network mocks need a live session with request interception');
           ctx.addMock(m);
         },
-        login: async (name: string) => { await runStep(page, { type: 'authenticate', profile: name } as Step, ctx); },
-      };
-      const capture = async (key: string) => { captures.push(key); };
-      const env = { ...ctx.env, BASE_URL: ctx.baseUrl, VIEWPORT: ctx.viewport?.name ?? '' };
-      let fn: (...a: unknown[]) => Promise<unknown>;
-      try {
-        fn = new AsyncFunction('page', 'capture', 'actions', 'baseUrl', 'env', 'viewport', 'log', step.code);
-      } catch (err) {
-        throw new Error(`custom code does not compile: ${(err as Error).message}`);
-      }
-      await fn(page, capture, actions, ctx.baseUrl, env, ctx.viewport ?? null, (m: unknown) => logs.push(String(m)));
+        login: async (name) => { await runStep(page, { type: 'authenticate', profile: name } as Step, ctx); },
+      });
       const parts = ['custom code ran'];
       if (captures.length) parts.push(`checkpoints acknowledged: ${captures.join(', ')}`);
-      if (logs.length) parts.push(`log: ${logs.slice(-5).join(' | ')}`);
+      if (logs.length) parts.push(`log: ${logs.join(' | ')}`);
       return parts.join('; ');
     }
     case 'check': {

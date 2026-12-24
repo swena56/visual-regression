@@ -14,13 +14,20 @@ interface CaptureRow {
   /** Rows only one image has, when content moved; the other image is drawn with a gap there. */
   alignment?: { y: number; height: number; kind: 'added' | 'removed' } | null;
   reference_height: number | null; mismatch_pixels: number | null; mismatch_pct: number | null;
-  masked_mismatch_pixels: number | null; regions: { x: number; y: number; width: number; height: number }[];
+  raw_mismatch_pixels: number | null; regions: { x: number; y: number; width: number; height: number }[];
   duration_ms: number | null; key: string; scenario_id: string; scenario_name: string; tags: string[];
   project_id: string; project_name: string; item_error: string | null; unstable_reason: string | null; created_at: string;
+  /** What it was compared with, and the branch whose references the run uses ('' = default branch). */
+  change_signature: string | null;
+  baseline: string | null; branch: string | null; baseline_branch: string;
   mask_regions: MaskRect[]; head_revision: number | null; head_sha256: string | null;
 }
 
 /** True when this capture's image is the checkpoint's current reference (for example, a promoted first run). */
+const BASELINES: Record<string, string> = {
+  default: 'default branch', branch: 'this branch', 'merge-base': 'default branch at the merge base',
+  'default-now': 'default branch today (merge base unknown)', 'carried-over': 'approval carried over from a branch',
+};
 const isCurrentReference = (r: CaptureRow) => !!r.head_revision && !!r.current_sha256 && r.head_sha256 === r.current_sha256;
 /** A painted mask (page coordinates) that was excluded from comparison. */
 interface MaskRect { selector: string; x: number; y: number; width: number; height: number }
@@ -28,12 +35,13 @@ type MaskView = 'hide' | 'translucent' | 'outline';
 interface PreviewRow {
   captureId: string; scenarioName: string; captureKey: string; viewport: string; status: string; eligible: boolean;
   reasons: string[]; expectedRevision: number; currentReferenceRevision: number; currentReferenceSha256: string | null; proposedSha256: string | null;
-  mismatchPct: number | null; scriptRevision: string | null;
+  mismatchPct: number | null; scriptRevision: string | null; branch: string; newRevision: number;
 }
 
 /** Advanced fields from GET /api/captures/:id, fetched when a capture is opened. */
 interface CaptureDetail {
   environment: string; base_url: string;
+  browser_version: string | null; reference_browser_version: string | null;
   diagnostics: { browserVersion?: string; consoleErrors?: string[]; pageErrors?: string[]; failedRequests?: unknown[] };
   stability: { scriptRevision?: string; attempts?: number; reason?: string; deviceScaleFactor?: number };
 }
@@ -293,7 +301,7 @@ export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
     const img = new Image();
     img.onload = () => setMeasured((m) => ({ ...m, [needsSize]: { w: img.naturalWidth, h: img.naturalHeight } }));
     img.src = artifactUrl(needsSize)!;
-  }, [needsSize]);
+  }, [needsSize, measured]);
   const active = useMemo(() => {
     const m = needsSize ? measured[needsSize] : undefined;
     return rawActive && m ? { ...rawActive, width: m.w, height: m.h } : rawActive;
@@ -374,6 +382,10 @@ export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
   const targetBlocked = targetRows.filter((r) => ineligibleReason(r));
   const targetNew = targetEligible.filter(isNewReference).length;
   const hiddenSelected = targetIds.length - targetRows.length;
+
+  // The same change on other pages, so that a new header is one decision. Within the captures loaded here.
+  const sameChange = active?.change_signature
+    ? rows.filter((r) => r.change_signature === active.change_signature && r.baseline_branch === active.baseline_branch && !ineligibleReason(r)) : [];
 
   // ----- navigation and review actions -----
   const nextUnreviewed = (fromId: string | null, skip: Set<string>): string | null => {
@@ -500,7 +512,7 @@ export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
       <section style={{ width: fullscreen ? 0 : listWidth }} className={`flex shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 ${fullscreen ? 'hidden' : ''}`}>
         <div className="space-y-2 border-b border-slate-200 p-2 text-xs dark:border-slate-800">
           <div className="relative">
-            <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-slate-400"><Icon name="search" size={14} /></span>
+            <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-muted"><Icon name="search" size={14} /></span>
             <input ref={searchRef} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search scenario, checkpoint, viewport  ( / )"
               className="w-full rounded border border-slate-300 bg-transparent py-1 pl-7 pr-2 dark:border-slate-700" />
           </div>
@@ -527,12 +539,12 @@ export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
               <option value="newest">Newest</option>
             </select>
           </div>
-          <div className="flex items-center justify-between text-[12px] text-slate-500">
+          <div className="flex items-center justify-between text-[12px] text-muted">
             <span><b className="text-slate-700 dark:text-slate-200">{visible.length}</b> of {total} captures · {groups.length} groups{selected.size ? ` · ${selected.size} selected` : ''}</span>
-            {runId && <button onClick={() => { setRunId(null); navigate('/review'); }} className="text-blue-600 dark:text-blue-400">all runs</button>}
+            {runId && <button onClick={() => { setRunId(null); navigate('/review'); }} className="text-link">all runs</button>}
           </div>
           {total > PAGE && (
-            <div className="flex items-center justify-between text-[12px] text-slate-500">
+            <div className="flex items-center justify-between text-[12px] text-muted">
               <span>Page {Math.floor(offset / PAGE) + 1} of {Math.ceil(total / PAGE)}</span>
               <span className="space-x-2">
                 <button disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))} className="disabled:opacity-30">Prev</button>
@@ -543,7 +555,7 @@ export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
         </div>
 
         <div ref={listRef} onScroll={(e) => setListView((v) => ({ ...v, scroll: e.currentTarget.scrollTop }))} className="relative min-h-0 flex-1 overflow-auto">
-          {visible.length === 0 && <p className="p-4 text-xs text-slate-500">{rows.length ? 'No captures match this search.' : 'No captures match these filters.'}</p>}
+          {visible.length === 0 && <p className="p-4 text-xs text-muted">{rows.length ? 'No captures match this search.' : 'No captures match these filters.'}</p>}
           <div style={{ height: entries.height }} className="relative">
             {windowed.map((e) => {
               if (e.kind === 'group') {
@@ -554,18 +566,18 @@ export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
                 const isCollapsed = collapsed.has(g.key);
                 return (
                   <div key={e.key} style={{ top: e.top, height: e.h }}
-                    className="absolute inset-x-0 flex items-center gap-2 border-b border-slate-200 bg-slate-100 px-2 text-xs dark:border-slate-800 dark:bg-slate-900">
+                    className="absolute inset-x-0 flex items-center gap-1 border-b border-slate-200 bg-slate-100 px-1 text-xs dark:border-slate-800 dark:bg-slate-900">
                     <button onClick={() => setCollapsed((c) => { const n = new Set(c); if (n.has(g.key)) n.delete(g.key); else n.add(g.key); return n; })}
-                      aria-label={isCollapsed ? 'Expand group' : 'Collapse group'} aria-expanded={!isCollapsed} className="text-slate-500">
+                      aria-label={isCollapsed ? 'Expand group' : 'Collapse group'} aria-expanded={!isCollapsed} className="grid size-6 shrink-0 place-items-center text-muted">
                       <Icon name={isCollapsed ? 'chevronRight' : 'chevronDown'} size={14} />
                     </button>
-                    <input type="checkbox" checked={allOn} disabled={!eligible.length} onChange={() => toggleGroup(g)} aria-label="Select all eligible captures in this group" />
+                    <input type="checkbox" checked={allOn} disabled={!eligible.length} onChange={() => toggleGroup(g)} className="m-1.5 shrink-0" aria-label="Select all eligible captures in this group" />
                     <div className="min-w-0 flex-1 truncate">
-                      <span className="font-semibold">{g.scenario}</span> <span className="mono text-slate-500">· {g.checkpoint}</span>
-                      {sort === 'project' && <span className="text-slate-400"> · {g.project}</span>}
+                      <span className="font-semibold">{g.scenario}</span> <span className="mono text-muted">· {g.checkpoint}</span>
+                      {sort === 'project' && <span className="text-muted"> · {g.project}</span>}
                     </div>
-                    {picked > 0 && <span className="text-blue-600 dark:text-blue-400">{picked} sel</span>}
-                    <span className="text-slate-500">{g.items.length}</span>
+                    {picked > 0 && <span className="text-link">{picked} sel</span>}
+                    <span className="text-muted">{g.items.length}</span>
                   </div>
                 );
               }
@@ -578,15 +590,15 @@ export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
                   <div className="checker h-12 w-20 shrink-0 overflow-hidden rounded border border-slate-200 dark:border-slate-700">
                     {r.current_sha256
                       ? <img src={thumbUrl(r.current_sha256, 192) ?? undefined} width={80} height={48} loading="lazy" decoding="async" alt="" className="h-full w-full object-contain" />
-                      : <div className="flex h-full items-center justify-center text-[11px] text-slate-400">no image</div>}
+                      : <div className="flex h-full items-center justify-center text-[11px] text-muted">no image</div>}
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 text-[13px] font-medium">
                       <span className="mono">{r.viewport}</span>
-                      {r.width !== null && r.height !== null && <span className="text-[12px] font-normal text-slate-500">{r.width}×{r.height}</span>}
-                      {multiBrowser && <><span className="text-slate-400">·</span><span className="truncate font-normal text-slate-600 dark:text-slate-300" title={r.browser_key}>{r.browser_key}</span></>}
+                      {r.width !== null && r.height !== null && <span className="text-[12px] font-normal text-muted">{r.width}×{r.height}</span>}
+                      {multiBrowser && <><span className="text-muted">·</span><span className="truncate font-normal text-slate-600 dark:text-slate-300" title={r.browser_key}>{r.browser_key}</span></>}
                     </div>
-                    <div className="mt-0.5 flex items-center gap-2 text-[12px] text-slate-500">
+                    <div className="mt-0.5 flex items-center gap-2 text-[12px] text-muted">
                       <StatusPill r={r} />
                       {r.mismatch_pct !== null && <span className="mono">{r.mismatch_pct.toFixed(2)}%</span>}
                     </div>
@@ -616,15 +628,15 @@ export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
               <button onClick={() => decide('approved')} className="rounded border border-slate-400 bg-white px-2 py-1 dark:border-slate-600 dark:bg-slate-800">Approve change</button>
               <button onClick={reject} className="rounded border border-red-400 bg-white px-2 py-1 text-red-700 dark:bg-slate-800 dark:text-red-300">Reject change</button>
               <button onClick={deferNext} className="rounded border border-slate-400 bg-white px-2 py-1 dark:border-slate-600 dark:bg-slate-800">Defer review</button>
-              <button onClick={() => openPromote(false)} disabled={!targetEligible.length} className="rounded bg-emerald-600 px-2 py-1 text-white disabled:opacity-40">Promote to reference</button>
+              <button onClick={() => openPromote(false)} disabled={!targetEligible.length} className="rounded bg-emerald-700 px-2 py-1 text-white disabled:opacity-40">Promote to reference</button>
               <button onClick={() => openPromote(true)} disabled={!targetEligible.length} className="rounded bg-emerald-700 px-2 py-1 text-white disabled:opacity-40">Approve &amp; promote</button>
-              <button onClick={() => setSelected(new Set())} className="px-2 py-1 text-blue-600 dark:text-blue-400">Clear</button>
+              <button onClick={() => setSelected(new Set())} className="px-2 py-1 text-link">Clear</button>
             </div>
           </div>
         ) : (
           <div className="flex items-center justify-between gap-2 border-t border-slate-200 px-2 py-1.5 text-xs dark:border-slate-800">
-            <span className="text-slate-500">Shift-click to select a range</span>
-            <button onClick={selectAllEligible} disabled={!visible.some((r) => !ineligibleReason(r))} className="text-blue-600 disabled:opacity-40 dark:text-blue-400">Select all eligible</button>
+            <span className="text-muted">Shift-click to select a range</span>
+            <button onClick={selectAllEligible} disabled={!visible.some((r) => !ineligibleReason(r))} className="text-link disabled:opacity-40">Select all eligible</button>
           </div>
         )}
       </section>
@@ -645,16 +657,16 @@ export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
         {error && <div role="alert" className="m-2 flex items-start justify-between gap-2 rounded border border-red-300 bg-red-50 p-2 text-xs text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
           <span>{error}</span><button onClick={() => setError(null)} aria-label="Dismiss" className="shrink-0"><Icon name="close" size={14} /></button></div>}
         {notice && !error && <div className="flex items-center justify-between px-3 pt-2 text-xs text-emerald-700 dark:text-emerald-300"><span>{notice}</span>
-          <span className="text-slate-500">{reviewedVisible} of {visible.length} reviewed · {visible.length - reviewedVisible} remaining</span></div>}
+          <span className="text-muted">{reviewedVisible} of {visible.length} reviewed · {visible.length - reviewedVisible} remaining</span></div>}
 
         {active ? (
           <>
             <header className="space-y-2 border-b border-slate-200 px-3 py-2 dark:border-slate-800">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="min-w-0 truncate text-sm font-semibold">{active.scenario_name} <span className="text-slate-400">/</span> <span className="mono font-normal">{active.key}</span></h2>
+                <h2 className="min-w-0 truncate text-sm font-semibold">{active.scenario_name} <span className="text-muted">/</span> <span className="mono font-normal">{active.key}</span></h2>
                 <StatusPill r={active} />
                 <div className="ml-auto flex items-center gap-1">
-                  <span className="mr-1 text-[12px] text-slate-500">{activeIndexLabel(allOrder, active.id)}</span>
+                  <span className="mr-1 text-[12px] text-muted">{activeIndexLabel(allOrder, active.id)}</span>
                   <button onClick={() => moveActive(-1, false)} title="Previous (k)" className="rounded border border-slate-300 p-1 dark:border-slate-700"><Icon name="chevronLeft" size={14} /></button>
                   <button onClick={() => moveActive(1, false)} title="Next (j)" className="rounded border border-slate-300 p-1 dark:border-slate-700"><Icon name="chevronRight" size={14} /></button>
                   <button onClick={() => setUiPromptFor(active)} title="Generate a UI clean-up prompt from this screenshot (u)" className="ml-1 rounded border border-slate-300 px-2 py-0.5 text-xs dark:border-slate-700">UI prompt</button>
@@ -668,18 +680,26 @@ export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
                 <Meta label="Browser" value={active.browser_key} />
                 <Meta label="Viewport" value={`${active.viewport} · ${active.width ?? '–'}×${active.height ?? '–'}`} />
                 <Meta label="Reference" value={!active.reference_sha256 && isCurrentReference(active) ? `this capture (r${active.head_revision})` : active.reference_sha256 ? `r${active.reference_revision}${active.reference_width && (active.reference_width !== active.width || active.reference_height !== active.height) ? ` (${active.reference_width}×${active.reference_height})` : ''}` : 'none yet'} />
+                {active.branch && <Meta label="Branch" value={active.branch} />}
+                {active.baseline && (active.baseline_branch || active.baseline === 'carried-over') && <Meta label="Compared with" value={BASELINES[active.baseline] ?? active.baseline} />}
                 <Meta label="Changed pixels" value={active.mismatch_pixels !== null ? `${active.mismatch_pixels.toLocaleString()}${active.mismatch_pct !== null ? ` (${active.mismatch_pct.toFixed(3)}%)` : ''}` : '–'} />
                 {sizeChange(active) && <Meta label="Size change" value={sizeChange(active)!} />}
                 <Meta label="Changed regions" value={String(active.regions.length)} />
                 <Meta label="Capture duration" value={active.duration_ms !== null ? `${active.duration_ms} ms` : '–'} />
                 <Meta label="Stability" value={active.status === 'unstable' ? `unstable: ${active.unstable_reason ?? 'unknown'}` : 'stable'} />
                 <Meta label="Review" value={active.review_status} />
-                <Meta label="Browser version" value={!detail ? '…' : detail.diagnostics.browserVersion ?? '–'} />
+                <Meta label="Browser version" value={!detail ? '…' : detail.browser_version ?? detail.diagnostics.browserVersion ?? '–'} />
                 <Meta label="Device pixel ratio" value={!detail ? '…' : detail.stability.deviceScaleFactor !== undefined ? String(detail.stability.deviceScaleFactor) : '–'} />
                 <Meta label="Environment" value={detail ? `${detail.environment}` : '…'} />
                 <Meta label="Script revision" value={!detail ? '…' : detail.stability.scriptRevision ? detail.stability.scriptRevision.slice(0, 12) : '–'} />
               </dl>
 
+              {sameChange.length > 1 && sameChange.some((r) => r.id === active.id) && (
+                <div className="flex flex-wrap items-center gap-3 rounded border border-blue-300 bg-blue-50 px-2 py-1 text-xs text-blue-900 dark:border-blue-800 dark:bg-blue-950 dark:text-blue-100">
+                  <span>Exactly the same change appears in {plural(sameChange.length - 1, 'other capture')} in this list.</span>
+                  <button onClick={() => setSelected(new Set(sameChange.map((r) => r.id)))} className="rounded border border-blue-400 px-2 py-0.5 font-medium dark:border-blue-700">Select all {sameChange.length}</button>
+                </div>
+              )}
               {isCurrentReference(active) && active.reference_revision !== active.head_revision && (
                 <p className="rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-xs text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100">
                   This capture is the current reference (r{active.head_revision}).
@@ -688,6 +708,11 @@ export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
               {!isCurrentReference(active) && active.head_revision !== null && active.head_revision > active.reference_revision && (
                 <p className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
                   Historical result: this comparison was made against r{active.reference_revision}. The current reference is r{active.head_revision}, so this result may no longer apply.
+                </p>
+              )}
+              {detail?.browser_version && detail.reference_browser_version && detail.browser_version !== detail.reference_browser_version && (
+                <p className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
+                  The browser changed since the reference was made ({detail.reference_browser_version}, now {detail.browser_version}). Small differences in text or edges may come from that and not from the page.
                 </p>
               )}
               {!active.reference_sha256 && !isCurrentReference(active) && (
@@ -705,7 +730,7 @@ export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
               {active.status === 'unstable' && <p className="text-xs text-amber-700 dark:text-amber-300">Unstable: {active.unstable_reason}. Not promotable. Fix the page or script rather than raising thresholds.</p>}
               {(active.status === 'script_failure' || active.status === 'infra_failure') && <p className="text-xs text-red-600">{active.item_error}</p>}
 
-              <details className="text-[12px] text-slate-500">
+              <details className="text-[12px] text-muted">
                 <summary className="cursor-pointer select-none">Inspector</summary>
                 <div className="mono mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 break-all">
                   <span>capture</span><span>{active.id}</span>
@@ -713,7 +738,7 @@ export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
                   <span>current sha</span><span>{active.current_sha256 ?? '–'}</span>
                   <span>reference sha</span><span>{active.reference_sha256 ?? '–'}</span>
                   <span>diff sha</span><span>{active.diff_sha256 ?? '–'}</span>
-                  <span>masked px</span><span>{active.masked_mismatch_pixels ?? '–'}</span>
+                  <span>in ignored areas</span><span>{active.raw_mismatch_pixels === null || active.mismatch_pixels === null ? '–' : `${active.raw_mismatch_pixels - active.mismatch_pixels} px`}</span>
                   <span>review comment</span><span>{active.review_comment || '–'}</span>
                   <span>created</span><span>{new Date(active.created_at).toLocaleString()}</span>
                   <span>excluded regions</span><span>{active.mask_regions.length}</span>
@@ -780,7 +805,7 @@ export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
                 <div className="flex items-center gap-1">
                   <button onClick={() => regionNav(-1)} title="Previous changed region (Shift+n)" className="rounded border border-slate-300 p-1 dark:border-slate-700"><Icon name="arrowUp" size={12} /></button>
                   <button onClick={() => regionNav(1)} title="Next changed region (n)" className="rounded border border-slate-300 p-1 dark:border-slate-700"><Icon name="arrowDown" size={12} /></button>
-                  <span className="text-slate-500">{plural(active.regions.length, 'changed region')}</span>
+                  <span className="text-muted">{plural(active.regions.length, 'changed region')}</span>
                 </div>
               )}
               <div className="ml-auto flex flex-wrap items-center gap-1.5">
@@ -789,7 +814,7 @@ export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
                 <button onClick={reject} title="Reject change (r)" className="rounded border border-red-400 px-2 py-1 text-red-700 dark:text-red-300">Reject change</button>
                 <button onClick={deferNext} title="Defer review (d)" className="rounded border border-slate-400 px-2 py-1 dark:border-slate-600">Defer</button>
                 <button onClick={() => openPromote(false)} disabled={!targetEligible.length} title={targetBlocked.length && !targetEligible.length ? `Not promotable: ${ineligibleReason(targetBlocked[0])}` : 'Promote to reference (p)'}
-                  className="rounded bg-emerald-600 px-2 py-1 text-white disabled:opacity-40">Promote to reference</button>
+                  className="rounded bg-emerald-700 px-2 py-1 text-white disabled:opacity-40">Promote to reference</button>
                 <button onClick={() => openPromote(true)} disabled={!targetEligible.length} title="Approve and promote (Shift+p)"
                   className="rounded bg-emerald-800 px-2 py-1 text-white disabled:opacity-40">Approve &amp; promote</button>
               </div>
@@ -801,19 +826,19 @@ export function ReviewPage({ initialRunId, selectNew = false, navigate }: {
             </div>
           </>
         ) : (
-          <div ref={boxRef} className="flex min-h-0 flex-1 items-center justify-center p-6 text-sm text-slate-500">
+          <div ref={boxRef} className="flex min-h-0 flex-1 items-center justify-center p-6 text-sm text-muted">
             {rows.length ? 'Select a capture to compare it.' : 'No captures match these filters. Runs produce captures; they appear here once executed.'}
           </div>
         )}
 
-        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-3 py-1 text-[12px] text-slate-500 dark:border-slate-800">
+        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-3 py-1 text-[12px] text-muted dark:border-slate-800">
           <label className="flex items-center gap-1.5">
             <input type="checkbox" checked={guided} onChange={(e) => setGuided(e.target.checked)} />
             Guided: advance to the next unreviewed capture after a decision
           </label>
           <span className="space-x-2">
             <span>{reviewedVisible}/{visible.length} reviewed</span>
-            <button onClick={() => setHelp(true)} className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400"><Icon name="keyboard" size={12} />Shortcuts (?)</button>
+            <button onClick={() => setHelp(true)} className="inline-flex items-center gap-1 text-link"><Icon name="keyboard" size={12} />Shortcuts (?)</button>
           </span>
         </footer>
       </section>
@@ -877,7 +902,7 @@ function Shot({ src, alt, w, h, scale, gap, opacity }: {
 function Meta({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
-      <dt className="text-[11px] uppercase tracking-wide text-slate-500">{label}</dt>
+      <dt className="text-[11px] uppercase tracking-wide text-muted">{label}</dt>
       <dd className="truncate">{value}</dd>
     </div>
   );
@@ -973,6 +998,8 @@ function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opacity, sp
     const r = c.regions[next];
     const el = scrollers.current.find((s): s is HTMLDivElement => !!s);
     el?.scrollTo({ left: Math.max(0, r.x * scale - 80), top: Math.max(0, r.y * scale - 80), behavior: 'smooth' });
+    // Only when asked to move: zooming must not scroll back to the region.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [regionCmd]);
 
   function updateView(el: HTMLDivElement) {
@@ -1033,7 +1060,7 @@ function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opacity, sp
 
   const pane = (idx: number, label: string, src: string | null, w: number, h: number, gap: typeof curGap = null, extra?: ReactNode) => (
     <div key={label} className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="pb-1 text-[12px] font-medium uppercase tracking-wide text-slate-500">{label}</div>
+      <div className="pb-1 text-[12px] font-medium uppercase tracking-wide text-muted">{label}</div>
       <div data-scroller ref={(el) => { scrollers.current[idx] = el; }} onScroll={(e) => onScrollEl(e.currentTarget)}
         onPointerDown={onPanStart} onDoubleClick={onDoubleClick}
         className="checker relative min-h-0 flex-1 cursor-grab overflow-auto rounded-md border border-slate-200 bg-slate-100 dark:border-slate-800 dark:bg-slate-950">
@@ -1043,7 +1070,7 @@ function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opacity, sp
             {extra}
             {maskLayer()}
           </div>
-        ) : <div className="p-6 text-sm text-slate-500">No image</div>}
+        ) : <div className="p-6 text-sm text-muted">No image</div>}
       </div>
     </div>
   );
@@ -1082,7 +1109,7 @@ function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opacity, sp
   } else if (mode === 'overlay') {
     body = (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div className="pb-1 text-[12px] font-medium uppercase tracking-wide text-slate-500">Reference under current, at {opacity}% opacity</div>
+        <div className="pb-1 text-[12px] font-medium uppercase tracking-wide text-muted">Reference under current, at {opacity}% opacity</div>
         <div data-scroller ref={(el) => { scrollers.current[0] = el; }} onScroll={(e) => onScrollEl(e.currentTarget)} onPointerDown={onPanStart} onDoubleClick={onDoubleClick}
           className="checker relative min-h-0 flex-1 cursor-grab overflow-auto rounded-md border border-slate-200 bg-slate-100 dark:border-slate-800 dark:bg-slate-950">
           <div className="relative" style={sized(allW, allH)}>
@@ -1095,7 +1122,7 @@ function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, opacity, sp
   } else if (mode === 'slider') {
     body = (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div className="pb-1 text-[12px] font-medium uppercase tracking-wide text-slate-500">Drag the divider · reference left, current right · {Math.round(split)}%</div>
+        <div className="pb-1 text-[12px] font-medium uppercase tracking-wide text-muted">Drag the divider · reference left, current right · {Math.round(split)}%</div>
         <div data-scroller ref={(el) => { scrollers.current[0] = el; }} onScroll={(e) => onScrollEl(e.currentTarget)}
           className="checker relative min-h-0 flex-1 overflow-auto rounded-md border border-slate-200 bg-slate-100 dark:border-slate-800 dark:bg-slate-950">
           <div className="relative select-none" style={sized(allW, allH)}
@@ -1157,7 +1184,7 @@ function ShortcutHelp({ onClose }: { onClose: () => void }) {
         className="flex max-h-[80vh] w-full max-w-md flex-col rounded-lg border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
         <div className="space-y-2 border-b border-slate-200 p-3 dark:border-slate-800">
           <div className="flex items-center justify-between"><h2 className="font-semibold">Keyboard shortcuts</h2>
-            <button onClick={onClose} aria-label="Close" className="text-slate-500"><Icon name="close" size={16} /></button></div>
+            <button onClick={onClose} aria-label="Close" className="text-muted"><Icon name="close" size={16} /></button></div>
           <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search shortcuts"
             className="w-full rounded border border-slate-300 bg-transparent px-2 py-1 text-sm dark:border-slate-700" />
         </div>
@@ -1167,7 +1194,7 @@ function ShortcutHelp({ onClose }: { onClose: () => void }) {
               <span>{desc}</span><kbd className="mono shrink-0 rounded border border-slate-300 px-1.5 py-0.5 text-xs dark:border-slate-700">{keys}</kbd>
             </li>
           ))}
-          {shown.length === 0 && <li className="px-2 py-2 text-slate-500">No shortcut matches.</li>}
+          {shown.length === 0 && <li className="px-2 py-2 text-muted">No shortcut matches.</li>}
         </ul>
       </div>
     </div>
@@ -1183,15 +1210,18 @@ function PromoteDialog({ captureIds, approveFirst, onClose, onDone }: {
   const [conflict, setConflict] = useState<{ captureId: string; reason: string }[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // The parent passes a new array on every render; the ids themselves decide whether to ask again.
+  const idList = captureIds.join(',');
   const loadPreview = useCallback(() => {
-    api<{ items: PreviewRow[] }>('/api/promotions/preview', { body: { captureIds } })
+    api<{ items: PreviewRow[] }>('/api/promotions/preview', { body: { captureIds: idList.split(',').filter(Boolean) } })
       .then((r) => setPreview(r.items)).catch((e: Error) => setError(e.message));
-  }, [captureIds.join(',')]);
+  }, [idList]);
   useEffect(() => { loadPreview(); }, [loadPreview]);
 
   const eligible = (preview ?? []).filter((p) => p.eligible);
   const excluded = (preview ?? []).filter((p) => !p.eligible);
   const newCount = eligible.filter((p) => p.currentReferenceRevision === 0).length;
+  const branches = [...new Set(eligible.map((p) => p.branch))];
 
   const confirm = async () => {
     setBusy(true);
@@ -1220,25 +1250,31 @@ function PromoteDialog({ captureIds, approveFirst, onClose, onDone }: {
   // Enter confirms (the comment field has focus when the dialog opens); Escape is handled by the page.
   // A focused button keeps its own Enter behaviour, so Enter on Cancel still cancels.
   const canConfirm = !busy && preview !== null && eligible.length > 0;
-  const confirmRef = useRef(confirm);
-  confirmRef.current = confirm;
+  // Updated together with the screen, so an Enter pressed the moment the list appears is not lost.
+  const onEnter = useRef<() => void>(() => undefined);
+  useLayoutEffect(() => { onEnter.current = () => { if (canConfirm) void confirm(); }; });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
       if (e.target instanceof HTMLButtonElement) return;
       e.preventDefault();
-      if (canConfirm) void confirmRef.current();
+      onEnter.current();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [canConfirm]);
+  }, []);
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-6" role="dialog" aria-modal="true" aria-label="Promote to reference">
       <div className="flex max-h-[85vh] w-full max-w-4xl flex-col rounded-lg bg-white shadow-2xl dark:bg-slate-900">
         <header className="border-b border-slate-200 px-4 py-3 dark:border-slate-800">
           <h2 className="font-semibold">{approveFirst ? 'Approve and promote to reference' : 'Promote to reference'}</h2>
-          <p className="text-xs text-slate-500">Only the listed captures change. Each one replaces its reference as a new revision; previous revisions stay in history. Unselected references are never touched.</p>
+          <p className="text-xs text-muted">Only the listed captures change. Each one replaces its reference as a new revision; previous revisions stay in history. Unselected references are never touched.</p>
+          {branches.some(Boolean) && (
+            <p className="mt-2 rounded border border-blue-300 bg-blue-50 px-2 py-1 text-xs text-blue-900 dark:border-blue-800 dark:bg-blue-950 dark:text-blue-100">
+              This changes the references of {branches.map((b) => (b ? `branch “${b}”` : 'the default branch')).join(' and ')} only.
+            </p>
+          )}
           {preview && (
             <p className="mt-2 text-xs">
               <b>{eligible.length}</b> to promote · <b>{newCount}</b> new · <b>{eligible.length - newCount}</b> existing updated · <b>{excluded.length}</b> excluded
@@ -1249,7 +1285,7 @@ function PromoteDialog({ captureIds, approveFirst, onClose, onDone }: {
           {!preview && !error && <p>Checking eligibility…</p>}
           {preview && (
             <table className="w-full text-left">
-              <thead className="text-[12px] uppercase text-slate-500">
+              <thead className="text-[12px] uppercase text-muted">
                 <tr><th className="py-1">Scenario · checkpoint</th><th>Viewport</th><th>Status</th><th>Current reference</th><th>Will become</th><th>Result</th></tr>
               </thead>
               <tbody>
@@ -1259,7 +1295,7 @@ function PromoteDialog({ captureIds, approveFirst, onClose, onDone }: {
                     <td>{p.viewport}</td>
                     <td><Badge status={p.status} /></td>
                     <td className="mono">{p.currentReferenceRevision === 0 ? 'none' : `r${p.currentReferenceRevision}`}{p.currentReferenceSha256 ? ` ${p.currentReferenceSha256.slice(0, 8)}` : ''}</td>
-                    <td className="mono">r{p.expectedRevision + 1}{p.proposedSha256 ? ` ${p.proposedSha256.slice(0, 8)}` : ''}</td>
+                    <td className="mono">r{p.newRevision}{p.proposedSha256 ? ` ${p.proposedSha256.slice(0, 8)}` : ''}</td>
                     <td>{p.eligible ? <span className="text-emerald-700 dark:text-emerald-300">ready</span> : <span className="text-red-600">{p.reasons.join('; ')}</span>}</td>
                   </tr>
                 ))}
@@ -1276,9 +1312,9 @@ function PromoteDialog({ captureIds, approveFirst, onClose, onDone }: {
           <input autoFocus value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Approval comment (stored in reference history)"
             className="flex-1 rounded border border-slate-300 bg-transparent px-2 py-1.5 text-sm dark:border-slate-700" />
           <button onClick={onClose} className="rounded border border-slate-300 px-3 py-1.5 dark:border-slate-700">Cancel</button>
-          <span className="hidden text-[12px] text-slate-500 sm:inline"><kbd>Enter</kbd> to confirm · <kbd>Esc</kbd> to cancel</span>
+          <span className="hidden text-[12px] text-muted sm:inline"><kbd>Enter</kbd> to confirm · <kbd>Esc</kbd> to cancel</span>
           <button onClick={confirm} disabled={!canConfirm} title="Promote (Enter)"
-            className="rounded bg-emerald-600 px-3 py-1.5 text-white disabled:opacity-40">
+            className="rounded bg-emerald-700 px-3 py-1.5 text-white disabled:opacity-40">
             {approveFirst ? 'Approve and promote' : 'Promote'} {eligible.length} reference{eligible.length === 1 ? '' : 's'}
           </button>
         </footer>

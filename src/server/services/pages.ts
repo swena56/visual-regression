@@ -44,7 +44,7 @@ const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(
  * anything else there. Hand-written scripts are not analysed, so their pages are not listed.
  */
 export async function coveredPages(q: Queryable, config: Config, projectId: string): Promise<{ path: string; scenario: string }[]> {
-  const scenarios = (await q.query('SELECT name, script_path FROM scenarios WHERE project_id = $1 ORDER BY name, id', [projectId])).rows as
+  const scenarios = (await q.query('SELECT name, script_path FROM scenarios WHERE project_id = $1 AND archived_at IS NULL ORDER BY name, id', [projectId])).rows as
     { name: string; script_path: string }[];
   const out = new Map<string, string>();
   for (const s of scenarios) {

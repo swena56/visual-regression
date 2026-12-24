@@ -33,8 +33,8 @@ export function hashToken(token: string): string {
  */
 export function requirementFor(method: string, url: string): Requirement {
   const p = url.split('?')[0];
-  if (p === '/api/health' || p === '/api/session' || p === '/api/auth/oidc/login' || p === '/api/auth/oidc/callback') return 'public';
-  if (p.startsWith('/api/tokens') || p.startsWith('/api/retention')) return 'admin';
+  if (p === '/api/health' || p === '/api/live' || p === '/api/session' || p === '/api/auth/oidc/login' || p === '/api/auth/oidc/callback') return 'public';
+  if (p.startsWith('/api/tokens') || p.startsWith('/api/retention') || p === '/api/maintenance') return 'admin';
   if (method === 'GET' || method === 'HEAD') return 'viewer';
   // Anyone who can read a capture can build the quick prompt; the route itself limits Claude analysis by role.
   if (/^\/api\/captures\/[^/]+\/ui-prompt$/.test(p)) return 'viewer';

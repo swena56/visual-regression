@@ -13,6 +13,8 @@ export interface RunVerdict {
   /** Why the verdict is not `pass`, in plain words. */
   reasons: string[];
   captureCounts: Record<string, number>;
+  /** Changed pixels over all captures, including those within the project's tolerance. */
+  mismatchPixels: number;
   itemCounts: Record<string, number>;
   failedItems: { scenario: string; viewport: string; status: string; error: string | null }[];
   /** Approved references this run should have captured and did not. */
@@ -25,7 +27,8 @@ export interface MissingReference { headId: string; scenario: string; key: strin
  * Approved references of the scenarios in a run that it did not capture, for example because a capture step or a
  * screen size was removed. Left out: retired references, viewports the run was not asked for, other browsers,
  * references first approved after the run was created, and scenario runs that failed or never finished, which are
- * reported on their own.
+ * reported on their own. A run of a branch expects that branch's own references, and the default branch's for
+ * everything the branch has neither approved nor retired itself.
  */
 async function missingReferences(db: Db, runId: string): Promise<MissingReference[]> {
   return (await db.query<MissingReference>(
@@ -33,8 +36,11 @@ async function missingReferences(db: Db, runId: string): Promise<MissingReferenc
        FROM runs r
        JOIN scenarios s ON s.id IN (SELECT scenario_id FROM run_items WHERE run_id = r.id)
        JOIN capture_definitions d ON d.scenario_id = s.id
-       JOIN reference_heads h ON h.capture_definition_id = d.id
+       JOIN reference_heads h ON h.capture_definition_id = d.id AND h.branch IN ('', r.baseline_branch)
       WHERE r.id = $1 AND h.current_revision > 0 AND h.retired_at IS NULL
+        AND (h.branch = r.baseline_branch OR NOT EXISTS (
+          SELECT 1 FROM reference_heads o WHERE o.capture_definition_id = d.id AND o.viewport = h.viewport AND o.browser_key = h.browser_key
+             AND o.branch = r.baseline_branch AND (o.current_revision > 0 OR o.retired_at IS NOT NULL)))
         AND (r.requested_viewports IS NULL OR h.viewport = ANY(r.requested_viewports))
         AND h.browser_key IN (SELECT browser_key FROM run_items WHERE run_id = r.id)
         AND EXISTS (SELECT 1 FROM reference_revisions v WHERE v.head_id = h.id AND v.revision = 1 AND v.created_at <= r.created_at)
@@ -54,8 +60,8 @@ export async function runVerdict(db: Db, runId: string): Promise<RunVerdict | nu
   const run = (await db.query<{ status: string; cancel_requested: boolean }>(
     'SELECT status, cancel_requested FROM runs WHERE id = $1', [runId])).rows[0];
   if (!run) return null;
-  const captures = (await db.query<{ status: string; n: number }>(
-    'SELECT status, count(*)::int AS n FROM captures WHERE run_id = $1 GROUP BY status ORDER BY status', [runId])).rows;
+  const captures = (await db.query<{ status: string; n: number; px: string }>(
+    'SELECT status, count(*)::int AS n, COALESCE(sum(mismatch_pixels), 0) AS px FROM captures WHERE run_id = $1 GROUP BY status ORDER BY status', [runId])).rows;
   const items = (await db.query<{ scenario: string; viewport: string; status: string; error: string | null }>(
     `SELECT s.name AS scenario, i.viewport, i.status, i.error
        FROM run_items i JOIN scenarios s ON s.id = i.scenario_id
@@ -65,6 +71,7 @@ export async function runVerdict(db: Db, runId: string): Promise<RunVerdict | nu
   for (const i of items) itemCounts[i.status] = (itemCounts[i.status] ?? 0) + 1;
   const base = {
     captureCounts: Object.fromEntries(captures.map((c) => [c.status, c.n])),
+    mismatchPixels: captures.reduce((sum, c) => sum + Number(c.px), 0),
     itemCounts,
     failedItems: items.filter((i) => i.status === 'script_failure' || i.status === 'infra_failure'),
   };

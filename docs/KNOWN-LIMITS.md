@@ -7,7 +7,7 @@ What the system does on purpose, and where those choices stop working. Read this
 - Any pixel change counts as a visual change by default (`maxMismatchPct` = 0). Raising it is a per-project decision and should be recorded in the project's notes.
 - Images are compared after masks are applied. Masked areas are excluded from the mismatch count but still stored.
 - Stability is judged by pixel-equal consecutive frames. A page that never settles is reported as `unstable`, not as a change, and is never auto-accepted.
-- Only the pinned Chromium build is used. Renders from a different browser or OS font set will differ; keep runs on the same image.
+- The Docker image pins Chromium and the fonts to a dated Debian archive, so security updates for the browser arrive only when someone moves that date (README, Updating the browser). Outside Docker, the browser is whatever Puppeteer or `CHROMIUM_PATH` provides. Each capture and reference records the exact browser version, and the Review Queue points out a difference.
 
 ## Reference integrity
 
@@ -22,9 +22,10 @@ What the system does on purpose, and where those choices stop working. Read this
 - Single sign-on has been checked against a mock provider in the tests, not yet against a real one. The role is fixed at sign-in, so removing someone from a group at the provider takes effect when their session ends (`OIDC_SESSION_HOURS`, default 8). Signing out does not sign out of the provider. Only signed ID tokens (RS, PS and ES algorithms) are accepted. SSO sessions are not included in backups; people sign in again after a restore.
 - The sign-in cookie is HttpOnly and `SameSite=Strict`. It is `Secure` automatically when the server runs with TLS (`TLS_CERT_FILE`/`TLS_KEY_FILE`). When HTTPS ends at a reverse proxy, set `COOKIE_SECURE=true`; without it the cookie can be sent over plain HTTP.
 - `npm run cert` makes a self-signed certificate for local use. Browsers warn about it, and it is not a substitute for a real certificate on a shared server. Renewed certificate files are reloaded within `TLS_RELOAD_SECONDS` or on SIGHUP, but there is no ACME client: something else (certbot, a proxy) has to obtain and renew the certificate.
-- Open local mode (no tokens and no single sign-on) trusts the `X-Reviewer` header. Do not expose a server in that state.
+- Open local mode (no tokens and no single sign-on) trusts the `X-Reviewer` header. The server refuses to start that way on an address other machines can reach, unless `ALLOW_OPEN_ACCESS=true`.
+- Anyone who may start runs can have a commit status written to any repository `GITHUB_TOKEN` can write to. Limit the token to the repositories you test.
 - **Analyze with Claude** sends the capture's screenshot (and diff image) to Anthropic's API. It needs the editor, reviewer or admin role, is capped by `AI_DAILY_LIMIT` per rolling 24 hours across the server, and caches one result per capture. The cap counts calls, not tokens.
-- Navigation in the recorder is limited to the environment's origin. Scripts run with full access to the network they are on; treat scenario scripts as trusted code.
+- Navigation in the recorder is limited to the environment's origin. Scripts run in their own process without the server's secrets, but with its user's access to files and the network; treat scenario scripts as trusted code. Custom JavaScript steps in the recorder and step debugger run the same way; listeners and timers they set up end with the step.
 
 ## Operations
 
@@ -32,7 +33,16 @@ What the system does on purpose, and where those choices stop working. Read this
 - Backups are logical (JSON per table) plus file copies. All tables come from one database snapshot; image files are copied afterwards, so files from runs that finish during the backup may be included without their rows (harmless, and removed by retention). Scripts edited during the backup may be newer than their revision rows.
 - Restore needs an empty, migrated database. It accepts backups from the same or an older server version (newer columns take their defaults), not from a newer one. Stop the app first.
 - The selector check in the debugger runs the scenario's steps for real against the chosen environment (it clicks, types and submits forms). Point it at a test environment.
-- Retention is off unless a project sets `retentionDays`. Its preview is the only safe way to see what it will delete.
+- Automatic clean-up is off unless `RETENTION_INTERVAL_HOURS` is set, because it deletes. Retention is off for a project unless it sets `retentionDays`. Its preview is the only safe way to see what it will delete.
+
+## Git
+
+- Scenarios and scripts are shared by all branches; only references are separate. A scenario edited for one branch also runs on the others.
+- Set the project's default branch before the first CI run. If it is wrong, runs of the real default branch keep their own references as if it were a side branch.
+- The merge base is matched against the last 200 first-parent commits. A reference approved in a run without Git details, or restored by a rollback, counts for every branch.
+- Without **Carry approvals over**, a change approved on a branch is approved again after the merge. With it, an identical image is accepted even if that branch was never merged.
+- References of merged or abandoned branches are kept, with their images, because the history is append-only.
+- Commit statuses are sent to GitHub only.
 
 ## Data
 

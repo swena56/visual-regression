@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { withTx, type Db, type Tx } from '../db/index.js';
+import { lockHead } from './baselines.js';
 
 export class ConflictError extends Error {
   constructor(message: string, public readonly details: unknown) {
@@ -36,6 +37,10 @@ interface CaptureForPromotion {
   reference_sha256: string | null;
   current_sha256: string | null;
   stability: { scriptRevision?: string };
+  browser_version: string | null;
+  /** The branch whose references the run uses, and the branch of the reference it was compared with ('' = default). */
+  baseline_branch: string;
+  reference_branch: string | null;
   run_status: string;
 }
 
@@ -48,12 +53,14 @@ export async function previewPromotion(db: Db, captureIds: string[]) {
             c.reference_sha256, c.current_sha256, c.reference_head_id, c.mismatch_pct,
             c.stability->>'scriptRevision' AS script_revision,
             r.status AS run_status, s.name AS scenario_name, cd.key AS capture_key,
-            h.current_revision AS head_revision, h.current_sha256 AS head_sha256
+            r.baseline_branch, compared.branch AS reference_branch, h.current_revision AS head_revision, h.current_sha256 AS head_sha256
        FROM captures c
        JOIN runs r ON r.id = c.run_id
        JOIN capture_definitions cd ON cd.id = c.capture_definition_id
        JOIN scenarios s ON s.id = cd.scenario_id
-  LEFT JOIN reference_heads h ON h.id = c.reference_head_id
+  LEFT JOIN reference_heads compared ON compared.id = c.reference_head_id
+  LEFT JOIN reference_heads h ON h.capture_definition_id = c.capture_definition_id AND h.viewport = c.viewport
+            AND h.browser_key = c.browser_key AND h.branch = r.baseline_branch
       WHERE c.id = ANY($1::uuid[])`,
     [captureIds],
   );
@@ -64,7 +71,9 @@ export async function previewPromotion(db: Db, captureIds: string[]) {
     if (!c.current_sha256) reasons.push('no captured image');
     if (c.review_status === 'promoted') reasons.push('already promoted');
     const currentHead = c.head_revision ?? 0;
-    if (currentHead !== c.reference_revision) {
+    // Compared with the default branch: approving starts this branch's own references.
+    const startsBranch = c.reference_branch !== null && c.reference_branch !== c.baseline_branch;
+    if (currentHead !== (startsBranch ? 0 : c.reference_revision)) {
       reasons.push(`reference changed since comparison (compared r${c.reference_revision}, now r${currentHead})`);
     }
     return {
@@ -77,8 +86,11 @@ export async function previewPromotion(db: Db, captureIds: string[]) {
       eligible: reasons.length === 0,
       reasons,
       expectedRevision: c.reference_revision,
-      currentReferenceRevision: currentHead,
-      currentReferenceSha256: c.head_sha256,
+      /** '' is the default branch. */
+      branch: c.baseline_branch,
+      newRevision: currentHead + 1,
+      currentReferenceRevision: startsBranch && currentHead === 0 ? c.reference_revision : currentHead,
+      currentReferenceSha256: startsBranch && currentHead === 0 ? c.reference_sha256 : c.head_sha256,
       proposedSha256: c.current_sha256,
       mismatchPct: c.mismatch_pct,
       scriptRevision: c.script_revision,
@@ -126,22 +138,13 @@ export async function promoteCaptures(db: Db, req: PromotionRequest): Promise<Pr
         continue;
       }
 
-      // Find-or-create the head, then lock it.
-      await tx.query(
-        `INSERT INTO reference_heads (capture_definition_id, viewport, browser_key)
-         VALUES ($1, $2, $3) ON CONFLICT (capture_definition_id, viewport, browser_key) DO NOTHING`,
-        [cap.capture_definition_id, cap.viewport, cap.browser_key],
-      );
-      const headRes = await tx.query<{ id: string; current_revision: number; current_sha256: string | null }>(
-        `SELECT id, current_revision, current_sha256 FROM reference_heads
-          WHERE capture_definition_id = $1 AND viewport = $2 AND browser_key = $3 FOR UPDATE`,
-        [cap.capture_definition_id, cap.viewport, cap.browser_key],
-      );
-      const head = headRes.rows[0];
-
-      if (item.expectedRevision !== cap.reference_revision
-        || head.current_revision !== item.expectedRevision
-        || head.current_sha256 !== cap.reference_sha256) {
+      const head = await lockHead(tx, { captureDefinitionId: cap.capture_definition_id, viewport: cap.viewport, browserKey: cap.browser_key }, cap.baseline_branch);
+      // Compared with this branch's own reference: it must still be the same one. Compared with the default branch's:
+      // this approval starts the branch's own references, so nobody else may have done that since.
+      const fresh = cap.reference_branch === null || cap.reference_branch === cap.baseline_branch
+        ? head.current_revision === cap.reference_revision && head.current_sha256 === cap.reference_sha256
+        : head.current_revision === 0;
+      if (item.expectedRevision !== cap.reference_revision || !fresh) {
         problems.push({
           captureId: item.captureId,
           reason: `stale review: compared against r${cap.reference_revision}, reference is now r${head.current_revision}`,
@@ -153,12 +156,12 @@ export async function promoteCaptures(db: Db, req: PromotionRequest): Promise<Pr
       await tx.query(
         `INSERT INTO reference_revisions (
            head_id, revision, kind, sha256, previous_revision, previous_sha256,
-           source_run_id, source_capture_id, reviewer, comment, browser_key, viewport, script_revision)
-         VALUES ($1, $2, 'promote', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+           source_run_id, source_capture_id, reviewer, comment, browser_key, viewport, script_revision, browser_version)
+         VALUES ($1, $2, 'promote', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
         [
           head.id, newRevision, cap.current_sha256, head.current_revision, head.current_sha256,
           cap.run_id, cap.id, req.reviewer, req.comment, cap.browser_key, cap.viewport,
-          cap.stability?.scriptRevision ?? 'unknown',
+          cap.stability?.scriptRevision ?? 'unknown', cap.browser_version,
         ],
       );
       await tx.query(
@@ -181,6 +184,10 @@ export async function promoteCaptures(db: Db, req: PromotionRequest): Promise<Pr
     if (problems.length > 0) {
       throw new ConflictError('promotion rejected; nothing was changed', problems);
     }
+    // Approving the last open change turns the commit green.
+    await tx.query(
+      `UPDATE runs SET status_due = true, status_attempts = 0, status_next_at = NULL
+        WHERE commit_sha IS NOT NULL AND id IN (SELECT run_id FROM captures WHERE id = ANY($1::uuid[]))`, [ids]);
     await audit(tx, req.reviewer, 'reference.promote', `captures:${ids.length}`, { promoted });
     return promoted;
   });
@@ -189,8 +196,8 @@ export async function promoteCaptures(db: Db, req: PromotionRequest): Promise<Pr
 async function loadCaptureForUpdate(tx: Tx | PoolClient, captureId: string): Promise<CaptureForPromotion | null> {
   const res = await tx.query<CaptureForPromotion>(
     `SELECT c.id, c.run_id, c.status, c.review_status, c.capture_definition_id, c.viewport, c.browser_key,
-            c.reference_head_id, c.reference_revision, c.reference_sha256, c.current_sha256, c.stability,
-            r.status AS run_status
+            c.reference_head_id, c.reference_revision, c.reference_sha256, c.current_sha256, c.stability, c.browser_version,
+            r.status AS run_status, r.baseline_branch, (SELECT h.branch FROM reference_heads h WHERE h.id = c.reference_head_id) AS reference_branch
        FROM captures c JOIN runs r ON r.id = c.run_id
       WHERE c.id = $1 FOR UPDATE OF c`,
     [captureId],
@@ -217,8 +224,8 @@ export async function rollbackReference(
       throw new ConflictError('stale rollback: reference changed', { currentRevision: head.current_revision });
     }
     if (args.toRevision >= head.current_revision) throw new ValidationError('rollback target must be an older revision');
-    const target = await tx.query<{ sha256: string }>(
-      'SELECT sha256 FROM reference_revisions WHERE head_id = $1 AND revision = $2',
+    const target = await tx.query<{ sha256: string; browser_version: string | null }>(
+      'SELECT sha256, browser_version FROM reference_revisions WHERE head_id = $1 AND revision = $2',
       [args.headId, args.toRevision],
     );
     if (!target.rows[0]) throw new ValidationError(`revision ${args.toRevision} does not exist`);
@@ -226,11 +233,12 @@ export async function rollbackReference(
     await tx.query(
       `INSERT INTO reference_revisions (
          head_id, revision, kind, sha256, previous_revision, previous_sha256, rolled_back_to,
-         reviewer, comment, browser_key, viewport, script_revision)
-       VALUES ($1, $2, 'rollback', $3, $4, $5, $6, $7, $8, $9, $10, 'rollback')`,
+         reviewer, comment, browser_key, viewport, script_revision, browser_version)
+       VALUES ($1, $2, 'rollback', $3, $4, $5, $6, $7, $8, $9, $10, 'rollback', $11)`,
       [
         args.headId, newRevision, target.rows[0].sha256, head.current_revision, head.current_sha256,
         args.toRevision, args.reviewer, args.comment || `rollback to r${args.toRevision}`, head.browser_key, head.viewport,
+        target.rows[0].browser_version,
       ],
     );
     await tx.query(
@@ -249,11 +257,19 @@ export async function audit(tx: Tx | PoolClient | Db, actor: string, action: str
 
 /**
  * Retires references, so runs are no longer expected to capture them, or brings them back. Images and history are
- * kept either way. All or nothing. A retired page that is captured again comes back by itself (see the executor).
+ * kept either way. All or nothing. With the run of a branch, the pages are retired on that branch only. A retired page that is captured again comes back by itself (see the executor).
  */
-export async function setRetired(db: Db, req: { headIds: string[]; retired: boolean; reviewer: string; comment: string }): Promise<{ changed: number }> {
+export async function setRetired(db: Db, req: { headIds: string[]; retired: boolean; reviewer: string; comment: string; runId?: string }): Promise<{ changed: number }> {
   return withTx(db, async (tx) => {
-    const ids = [...new Set(req.headIds)];
+    let ids = [...new Set(req.headIds)];
+    const branch = req.runId ? (await tx.query<{ baseline_branch: string }>('SELECT baseline_branch FROM runs WHERE id = $1', [req.runId])).rows[0]?.baseline_branch : undefined;
+    if (branch) {
+      const pages = (await tx.query<{ capture_definition_id: string; viewport: string; browser_key: string }>(
+        'SELECT capture_definition_id, viewport, browser_key FROM reference_heads WHERE id = ANY($1::uuid[]) ORDER BY id', [ids])).rows;
+      if (pages.length !== ids.length) throw new ValidationError('some of these references no longer exist; reload and try again');
+      ids = [];
+      for (const p of pages) ids.push((await lockHead(tx, { captureDefinitionId: p.capture_definition_id, viewport: p.viewport, browserKey: p.browser_key }, branch)).id);
+    }
     const heads = (await tx.query<{ id: string; retired_at: Date | null }>(
       'SELECT id, retired_at FROM reference_heads WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE', [ids])).rows;
     if (heads.length !== ids.length) throw new ValidationError('some of these references no longer exist; reload and try again');
@@ -262,6 +278,12 @@ export async function setRetired(db: Db, req: { headIds: string[]; retired: bool
     await tx.query(
       `UPDATE reference_heads SET retired_at = CASE WHEN $2 THEN now() END, retired_by = CASE WHEN $2 THEN $3 END WHERE id = ANY($1::uuid[])`,
       [changing, req.retired, req.reviewer]);
+    // Runs that were incomplete because of these pages may have a result now.
+    await tx.query(
+      `UPDATE runs SET status_due = true, status_attempts = 0, status_next_at = NULL
+        WHERE commit_sha IS NOT NULL AND created_at > now() - interval '30 days' AND id IN (
+          SELECT i.run_id FROM run_items i JOIN capture_definitions d ON d.scenario_id = i.scenario_id
+            JOIN reference_heads h ON h.capture_definition_id = d.id WHERE h.id = ANY($1::uuid[]))`, [changing]);
     for (const id of changing) await audit(tx, req.reviewer, req.retired ? 'reference.retire' : 'reference.unretire', id, { comment: req.comment });
     return { changed: changing.length };
   });
