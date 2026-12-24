@@ -88,6 +88,7 @@ export function registerScenarioRoutes(app: FastifyInstance, deps: { db: Db; con
       viewports: z.array(z.string().min(1)).min(1).max(20).transform((v) => [...new Set(v)]),
       fullPage: z.boolean().default(true),
       profile: z.string().min(1).max(80).optional(),
+      startGroup: z.string().min(1).max(80).optional(),
       hide: z.array(selector).max(20).default([]),
       environment: z.string().min(1),
     }).parse(req.body);

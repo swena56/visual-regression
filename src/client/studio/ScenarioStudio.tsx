@@ -548,7 +548,7 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged }: {
     <div ref={rootRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={`Scenario ${scenario.name}`} className="fixed inset-0 z-40 flex flex-col bg-canvas outline-none">
       {debugging && spec && (
         <Recorder projectId={project.projectId} environments={Object.keys(project.environments)} viewports={Object.keys(project.viewports)}
-          debugSteps={steps.map(strip)}
+          debugSteps={steps.map(strip)} startGroup={scenario.start_group}
           runTo={debugRunTo}
           defaultViewport={spec.viewports[0]}
           onApply={applyDebugChanges}
@@ -558,7 +558,7 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged }: {
       {picker && pickerStep >= 0 && (
         <SelectorPicker projectId={project.projectId} environments={Object.keys(project.environments)} viewports={Object.keys(project.viewports)}
           defaultViewport={spec?.viewports[0]}
-          live={live} onLive={setLive}
+          live={live} onLive={setLive} startGroup={scenario.start_group}
           prepSteps={steps.slice(0, pickerStep).map(strip)}
           startPath={startPathBefore(pickerStep)}
           initial={picker.list ? '' : String((steps[pickerStep] as unknown as Record<string, unknown>)[picker.key] ?? '')}
@@ -568,6 +568,7 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged }: {
       )}
       {recording && (
         <Recorder projectId={project.projectId} environments={Object.keys(project.environments)} viewports={Object.keys(project.viewports)}
+          startGroup={scenario.start_group}
           onClose={() => setRecording(false)}
           onAppend={(recorded) => { update((sp) => ({ ...sp, steps: [...sp.steps, ...recorded.map(tag)] })); setNotice(`Added ${plural(recorded.length, 'recorded step')}. Save to keep them.`); }} />
       )}
@@ -576,7 +577,7 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged }: {
         <IconButton icon="chevronLeft" label="Back to the project" onClick={() => void close()} />
         <div className="min-w-0 flex-1 md:flex-none md:max-w-72">
           <h1 className="truncate font-semibold" title={scenario.script_path}>{spec?.name || scenario.name}</h1>
-          <div className="truncate text-sm text-muted">{dirty || codeDirty ? 'Unsaved changes' : loaded ? (loaded.mode === 'visual' ? 'Built from steps' : 'Custom code') : '…'}</div>
+          <div className="truncate text-sm text-muted">{dirty || codeDirty ? 'Unsaved changes' : loaded ? `${loaded.mode === 'visual' ? 'Built from steps' : 'Custom code'}${scenario.start_group ? `, starts with ${scenario.start_group}` : ''}` : '…'}</div>
         </div>
         <Segmented label="View" value={tab} onChange={setTab} className="order-last w-full md:order-none md:mx-auto md:w-auto"
           options={[{ id: 'builder', label: 'Steps' }, { id: 'code', label: 'Code' }, { id: 'revisions', label: 'History' }]} />

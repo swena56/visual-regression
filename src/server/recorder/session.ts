@@ -178,6 +178,11 @@ export class RecorderSession {
     return this.run(() => this.page.goto(openUrl(this.baseUrl, target).href, { waitUntil: 'domcontentloaded' }));
   }
 
+  /** Runs the step group the scenario starts with. It is not part of the recorded or loaded steps. */
+  async runStart(group: string) {
+    await this.testStep({ type: 'useGroup', group }).catch((err: Error) => { throw new ValidationError(`the start script failed: ${err.message}`); });
+  }
+
   /** Address-bar navigation. Restricted to the environment's origin. */
   async navigate(target: string) {
     return this.run(async () => {

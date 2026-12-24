@@ -19,6 +19,7 @@ import { registerRecorderRoutes } from './recorder.js';
 import { registerAuthRoutes } from './auth.js';
 import { createRun } from '../services/runs.js';
 import { runOutcomes, runVerdict } from '../services/verdict.js';
+import { setStartGroup } from '../services/startGroup.js';
 import { addIgnoredArea, areasForCapture, removeIgnoredArea } from '../services/ignoredAreas.js';
 import { deleteProject, deleteScenario } from '../services/projects.js';
 import { registerPhase3Routes } from './phase3.js';
@@ -105,7 +106,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     const p = await db.query('SELECT id, name, settings, created_at, archived_at FROM projects WHERE id = $1', [id]);
     if (!p.rows[0]) return notFound();
     const scenarios = await db.query(
-      `SELECT id, name, script_path, tags, viewports, updated_at, archived_at FROM scenarios WHERE project_id = $1 ORDER BY name`,
+      `SELECT id, name, script_path, tags, viewports, start_group, updated_at, archived_at FROM scenarios WHERE project_id = $1 ORDER BY name`,
       [id],
     );
     return { ...p.rows[0], settings: publicSettings(withDefaults(p.rows[0].settings), req.role),
@@ -299,15 +300,22 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       name: z.string().trim().min(1).max(120).optional(),
       tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
       viewports: z.array(z.string().min(1)).min(1).optional(),
+      /** The step group that runs first; null for none. */
+      startGroup: z.string().min(1).max(80).nullable().optional(),
     }).parse(req.body);
-    const res = await db.query(
-      `UPDATE scenarios SET name = COALESCE($2, name), tags = COALESCE($3, tags),
-              viewports = COALESCE($4, viewports), updated_at = now()
-        WHERE id = $1 RETURNING id, name, script_path, tags, viewports`,
-      [id, body.name ?? null, body.tags ?? null, body.viewports ?? null],
-    );
-    if (!res.rows[0]) return notFound();
-    return res.rows[0];
+    return withTx(db, async (tx) => {
+      // The project is locked, so the chosen group cannot be deleted or changed at the same time.
+      const project = (await tx.query<{ settings: unknown }>(
+        'SELECT settings FROM projects WHERE id = (SELECT project_id FROM scenarios WHERE id = $1) FOR UPDATE', [uuid.parse(id)])).rows[0];
+      if (!project) return notFound();
+      if (body.startGroup !== undefined) await setStartGroup(tx, withDefaults(project.settings), id, body.startGroup, reviewer(req));
+      return (await tx.query(
+        `UPDATE scenarios SET name = COALESCE($2, name), tags = COALESCE($3, tags),
+                viewports = COALESCE($4, viewports), updated_at = now()
+          WHERE id = $1 RETURNING id, name, script_path, tags, viewports, start_group`,
+        [id, body.name ?? null, body.tags ?? null, body.viewports ?? null],
+      )).rows[0];
+    });
   });
 
   // ---------- Runs ----------

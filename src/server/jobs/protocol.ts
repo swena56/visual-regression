@@ -41,6 +41,8 @@ export const errorOf = (kind: ErrorKind, message: string, d?: Diagnostics) => (k
 
 export interface ScenarioJob {
   scriptFile: string;
+  /** The step group to run before the script, compiled. */
+  start?: { group: string; source: string };
   setup: PageSetup;
   baseUrl: string;
   env: Record<string, string>;

@@ -10,8 +10,8 @@ const selectorList = (text: string) => (/[([]/.test(text) ? [text] : text.split(
 const validSelector = (s: string) => { try { document.createDocumentFragment().querySelector(s); return true; } catch { return false; } };
 
 /** Paste a list of pages: each becomes a scenario, and a first run of them starts. */
-export function AddPages({ projectId, environments, viewports, profiles, onAdded }: {
-  projectId: string; environments: Record<string, { baseUrl: string }>; viewports: string[]; profiles: string[]; onAdded: (runId: string) => void;
+export function AddPages({ projectId, environments, viewports, profiles, startGroups, onAdded }: {
+  projectId: string; environments: Record<string, { baseUrl: string }>; viewports: string[]; profiles: string[]; startGroups: string[]; onAdded: (runId: string) => void;
 }) {
   const envNames = Object.keys(environments);
   const [text, setText] = useState('/');
@@ -21,6 +21,7 @@ export function AddPages({ projectId, environments, viewports, profiles, onAdded
   });
   const [fullPage, setFullPage] = useState(true);
   const [profile, setProfile] = useState('');
+  const [startGroup, setStartGroup] = useState('');
   const [hide, setHide] = useState('');
   const [env, setEnv] = useState(envNames[0] ?? '');
   const [covered, setCovered] = useState<Map<string, string>>(new Map());
@@ -52,7 +53,7 @@ export function AddPages({ projectId, environments, viewports, profiles, onAdded
     setError(null);
     try {
       const r = await api<{ runId: string | null }>(`/api/projects/${projectId}/pages`, {
-        body: { pages: parsePageLines(text), viewports: vps, fullPage, hide: selectorList(hide), environment: env, ...(profile ? { profile } : {}) },
+        body: { pages: parsePageLines(text), viewports: vps, fullPage, hide: selectorList(hide), environment: env, ...(profile ? { profile } : {}), ...(startGroup ? { startGroup } : {}) },
       });
       if (r.runId) onAdded(r.runId);
       else setError('The project already has all of these pages.');
@@ -98,6 +99,7 @@ export function AddPages({ projectId, environments, viewports, profiles, onAdded
           </div>
         </fieldset>
         <Field label="Sign in as"><Select value={profile} onChange={(e) => setProfile(e.target.value)}><option value="">no sign-in</option>{profiles.map((p) => <option key={p}>{p}</option>)}</Select></Field>
+        {startGroups.length > 0 && <Field label="Start with"><Select value={startGroup} onChange={(e) => setStartGroup(e.target.value)}><option value="">nothing</option>{startGroups.map((g) => <option key={g}>{g}</option>)}</Select></Field>}
         <Field label="Hide elements (CSS selectors, optional)"><Input name="hide" value={hide} onChange={(e) => setHide(e.target.value)} placeholder=".timestamp, .ad-banner" className="mono w-60" /></Field>
         {envNames.length > 1 && <Field label="First run on"><Select value={env} onChange={(e) => setEnv(e.target.value)}>{envNames.map((n) => <option key={n}>{n}</option>)}</Select></Field>}
       </div>

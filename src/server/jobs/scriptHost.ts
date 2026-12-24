@@ -1,7 +1,9 @@
 // Entry point of the process that runs ONE scenario for ONE viewport, started by executor.ts and thrown away after.
 // A script that crashes, loops forever or exhausts memory therefore takes down only itself.
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Browser, Page } from 'puppeteer';
 import type { TraceEvent } from '../../shared/explanation.js';
@@ -13,7 +15,7 @@ import {
 import { signInWithProfile } from '../capture/login.js';
 import { takeSnapshot } from '../capture/snapshot.js';
 import { captureStable } from '../capture/stability.js';
-import { markSteps } from '../scripts/builder.js';
+import { markLines, markSteps } from '../scripts/builder.js';
 import { errorOf, InfraError, kindOf, ScriptError, type Diagnostics, type FromHost, type Rpc, type ScenarioJob, type ToHost } from './protocol.js';
 
 const diagnostics: Diagnostics = { consoleErrors: [], failedRequests: [], pageErrors: [], logs: [] };
@@ -30,6 +32,7 @@ function trace(kind: TraceEvent['kind'], text: string): void {
 }
 let currentStep: string | undefined;
 const STEP_MARKER = '__vrStep';
+(globalThis as Record<string, unknown>)[STEP_MARKER] = (step: string) => { currentStep = step; trace('step', step); };
 
 let browser: Browser | undefined;
 let openPage: Page | undefined;
@@ -113,18 +116,35 @@ async function loadScript(file: string): Promise<{ default?: { run?: unknown } }
   // Older Node 22 releases cannot replace a source while loading; there the timeline has no steps.
   if (marked === null || typeof registerHooks !== 'function') return import(url);
   const marker = `${url}?steps`;
-  (globalThis as Record<string, unknown>)[STEP_MARKER] = (step: string) => { currentStep = step; trace('step', step); };
   const hooks = registerHooks({
     load: (u, context, next) => (u === marker ? { format: 'module', source: marked, shortCircuit: true } : next(u, context)),
   });
   try { return await import(marker); } finally { hooks.deregister(); }
 }
 
+/** Set while the start script runs. */
+let starting = false;
+/** Runs the project's start script in the scenario's page. It shares everything with the scenario except taking captures. */
+async function runStart(start: NonNullable<ScenarioJob['start']>, context: ReturnType<typeof scriptContext>): Promise<void> {
+  starting = true;
+  const file = path.join(os.tmpdir(), 'start.mjs');
+  try {
+    await writeFile(file, markLines(start.source, STEP_MARKER, 'start '));
+    const { default: run } = await import(pathToFileURL(file).href) as { default: (c: unknown) => Promise<void> };
+    await run({ ...context, capture: async () => { throw new ScriptError('a start script cannot take captures; take them in the scenario'); } });
+  } catch (err) {
+    locate(err, file, start.source.split('\n'));
+    throw err;
+  }
+  starting = false;
+  currentStep = undefined;
+}
+
 /** Where in the script an error came from. */
-function locate(err: unknown, file: string): void {
+function locate(err: unknown, file: string, lines = scriptLines): void {
   const at = (err as Error | undefined)?.stack?.split('\n').find((l) => l.includes(pathToFileURL(file).href) || l.includes(file));
   const line = Number(/:(\d+):\d+\)?$/.exec(at ?? '')?.[1]);
-  if (line) diagnostics.failedAt = { line, source: scriptLines[line - 1]?.trim().slice(0, 300) };
+  if (line) diagnostics.failedAt = { line, source: lines[line - 1]?.trim().slice(0, 300) };
 }
 
 async function run(job: ScenarioJob): Promise<void> {
@@ -181,18 +201,24 @@ async function run(job: ScenarioJob): Promise<void> {
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new ScriptError(`scenario exceeded ${job.timeoutMs} ms`)), job.timeoutMs);
   });
-  const script = Promise.resolve().then(() => scenario.run!(scriptContext(page, job)));
+  const script = Promise.resolve().then(async () => {
+    const context = scriptContext(page, job);
+    if (job.start) await runStart(job.start, context);
+    await scenario.run!(context);
+  });
   // The losers of the race must not surface as unhandled rejections later.
   script.catch(() => undefined);
   try {
     await Promise.race([script, timeout, crashed]);
   } catch (err) {
-    locate(err, job.scriptFile);
-    if (err instanceof ScriptError || err instanceof InfraError) throw err;
+    const before = starting && job.start ? `start script "${job.start.group}": ` : '';
+    if (!before) locate(err, job.scriptFile);
+    if (err instanceof InfraError) throw err;
+    if (err instanceof ScriptError) throw before ? new ScriptError(before + err.message) : err;
     // A dead browser also fails the script's pending call, sometimes just before the disconnect is noticed.
     await new Promise((r) => setTimeout(r, 50));
     if (!browser.connected) throw new InfraError('browser crashed or disconnected');
-    throw new ScriptError(err instanceof Error ? err.message : String(err));
+    throw new ScriptError(before + (err instanceof Error ? err.message : String(err)));
   } finally {
     clearTimeout(timer);
   }

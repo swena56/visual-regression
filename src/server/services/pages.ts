@@ -10,6 +10,7 @@ import { withDefaults } from '../routes/schemas.js';
 import { compileSteps, readScript } from '../scripts/builder.js';
 import { SDK_PACKAGE } from '../scripts/sdkPackage.js';
 import { audit, ValidationError } from './references.js';
+import { checkStartGroup } from './startGroup.js';
 import { createRun, type Queryable } from './runs.js';
 
 export interface AddPagesInput {
@@ -18,6 +19,8 @@ export interface AddPagesInput {
   fullPage: boolean;
   /** Sign-in profile to use before opening each page. */
   profile?: string;
+  /** Step group that runs before each page is opened. */
+  startGroup?: string;
   /** Selectors painted over in every capture. */
   hide: string[];
   /** Where the first run goes. */
@@ -80,6 +83,7 @@ export async function addPages(db: Db, config: Config, projectId: string, input:
         if (!settings.viewports[v]) throw new ValidationError(`viewport "${v}" is not defined for this project`);
       }
       if (input.profile && !settings.authProfiles[input.profile]) throw new ValidationError(`there is no sign-in profile named "${input.profile}"`);
+      if (input.startGroup) checkStartGroup(settings, input.startGroup);
       const pages = checkPages(input.pages, Object.values(settings.environments).map((e) => e.baseUrl));
       if (pages.some((p) => p.problem)) throw new PageListError(pages);
 
@@ -99,8 +103,8 @@ export async function addPages(db: Db, config: Config, projectId: string, input:
         const content = compileSteps({ name: page.name, tags: [], viewports: input.viewports, steps }, SDK_PACKAGE);
         const scriptPath = await writeNew(config.scriptsDir, folder, base, content, written);
         const id = (await tx.query(
-          'INSERT INTO scenarios (project_id, name, script_path, viewports) VALUES ($1, $2, $3, $4) RETURNING id',
-          [projectId, page.name, scriptPath, input.viewports])).rows[0].id as string;
+          'INSERT INTO scenarios (project_id, name, script_path, viewports, start_group) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+          [projectId, page.name, scriptPath, input.viewports, input.startGroup ?? null])).rows[0].id as string;
         await tx.query(
           `INSERT INTO script_revisions (scenario_id, revision, mode, content, sha256, actor, comment) VALUES ($1, 1, 'visual', $2, $3, $4, 'added with Add pages')`,
           [id, content, createHash('sha256').update(content, 'utf8').digest('hex'), actor]);

@@ -1,6 +1,5 @@
 import { areasOf } from '../services/ignoredAreas.js';
 import type { ChildProcess } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -14,10 +13,12 @@ import type { PageSnapshot } from '../capture/snapshot.js';
 import { explain, explainUnstable } from '../compare/pageDiff.js';
 import { DEFAULT_STABILITY } from '../capture/stability.js';
 import { withDefaults, type ProjectSettingsT } from '../routes/schemas.js';
+import { compileStart, revisionOf } from '../scripts/builder.js';
 import { ensureSdkPackage } from '../scripts/sdkPackage.js';
 import { mapStrings, redactor, scrubText } from '../security/redact.js';
 import { decryptSecret } from '../security/secrets.js';
 import { pngSize } from '../services/dimensions.js';
+import { startProblem } from '../services/startGroup.js';
 import {
   errorOf, InfraError, ScriptError, type CheckpointResult, type Diagnostics, type FromHost, type ReferenceAnswer, type ScenarioJob, type ToHost,
 } from './protocol.js';
@@ -57,7 +58,6 @@ const LAST_LOOK_MS = 10_000;
 
 const SNAPSHOT_MIME = 'application/vnd.visual-regression.page+gzip';
 
-const sha = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
 
 /**
  * Executes one run item (scenario x viewport) in its own process and browser. Every capture is persisted before the
@@ -67,8 +67,8 @@ const sha = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
  */
 export async function executeRunItem(deps: Deps, item: RunItemRow, signal: AbortSignal): Promise<ExecutionResult> {
   const { db, config } = deps;
-  const row = (await db.query<{ base_url: string; environment: string; settings: unknown; script_path: string; baseline_branch: string; base_commits: string[] | null }>(
-    `SELECT r.baseline_branch, r.base_commits, r.base_url, r.environment, p.settings, s.script_path
+  const row = (await db.query<{ base_url: string; environment: string; settings: unknown; script_path: string; baseline_branch: string; base_commits: string[] | null; start_group: string | null }>(
+    `SELECT s.start_group, r.baseline_branch, r.base_commits, r.base_url, r.environment, p.settings, s.script_path
        FROM run_items i
        JOIN runs r ON r.id = i.run_id
        JOIN projects p ON p.id = r.project_id
@@ -86,15 +86,22 @@ export async function executeRunItem(deps: Deps, item: RunItemRow, signal: Abort
   const script = await readFile(scriptFile).catch(() => null);
   if (!script) throw new ScriptError(`script file not found: ${row.script_path}`);
   await ensureSdkPackage(config.scriptsDir);
+  let start: ScenarioJob['start'];
+  if (row.start_group !== null) {
+    const problem = startProblem(row.start_group, settings.stepGroups[row.start_group]);
+    if (problem) throw new ScriptError(`cannot run the start script: ${problem}`);
+    start = { group: row.start_group, source: compileStart(settings.stepGroups[row.start_group]) };
+  }
 
   const secrets = decryptVariables(settings);
   // Sign-in credentials join the list once a script asks for them.
   const known = Object.values(secrets);
   let redactKnown = redactor(known);
   const redact = (s: string) => redactKnown(s);
-  const recorder = new CheckpointRecorder(deps, item, settings, sha(script), redact, { branch: row.baseline_branch, baseCommits: row.base_commits });
+  const recorder = new CheckpointRecorder(deps, item, settings, revisionOf(script, start?.source), redact, { branch: row.baseline_branch, baseCommits: row.base_commits });
   const job: ScenarioJob = {
     scriptFile,
+    start,
     setup: {
       viewport: { name: item.viewport, ...viewportSize },
       timezone: settings.timezone,

@@ -165,6 +165,24 @@ export function compileSteps(spec: ScenarioSteps, importPath: string, groups: Re
   return `${BUILDER_HEADER}\n// @vr-steps ${model}\n// @vr-body-sha256 ${sha(body)}\n${body}`;
 }
 
+/** The step group a scenario starts with, as a module of its own. It has no imports, so it can run from any folder. */
+export function compileStart(steps: readonly Step[]): string {
+  return [
+    '// Written from a step group. Runs before the scenario, in the same page.',
+    'export default async function start({ page, capture, actions, baseUrl, env, viewport, log }) {',
+    steps.map((s, i) => compileStep(s, String(i + 1))).join('\n\n'),
+    '}',
+    '',
+  ].join('\n');
+}
+
+/** Identifies exactly what ran: the script, and what it started with if anything. */
+export function revisionOf(script: string | Buffer, start?: string): string {
+  const hash = createHash('sha256').update(script);
+  if (start !== undefined) hash.update('\0start\0').update(start);
+  return hash.digest('hex');
+}
+
 export type ScriptReading =
   | { mode: 'visual'; spec: ScenarioSteps }
   | { mode: 'code'; reason: 'hand-written' | 'edited-after-generation' | 'unreadable-model' };
@@ -194,10 +212,14 @@ export function readScript(content: string): ScriptReading {
  * steps can be followed. Line numbers stay the same. Null for a script the builder does not own.
  */
 export function markSteps(content: string, marker: string): string | null {
-  if (readScript(content).mode !== 'visual') return null;
+  return readScript(content).mode === 'visual' ? markLines(content, marker) : null;
+}
+
+/** The same for code known to be generated. `prefix` tells the steps of a start script from the scenario's own. */
+export function markLines(content: string, marker: string, prefix = ''): string {
   return content.split('\n').map((l) => {
     const m = /^ {4}\/\/ step (\d+(?:\.\d+)?): (.*)$/.exec(l);
-    return m && !m[2].endsWith('(disabled, skipped)') ? `    ${marker}(${j(`${m[1]}: ${m[2].replace(/ \(linked: .*\)$/, '')}`)}); ${l.trim()}` : l;
+    return m && !m[2].endsWith('(disabled, skipped)') ? `    ${marker}(${j(`${prefix}${m[1]}: ${m[2].replace(/ \(linked: .*\)$/, '')}`)}); ${l.trim()}` : l;
   }).join('\n');
 }
 

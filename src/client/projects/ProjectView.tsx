@@ -9,6 +9,7 @@ import { plural } from '../lib/format';
 import { useTitle, type Navigate } from '../lib/prefs';
 import { Button, Cell, Check, EmptyState, Loading, Menu, Notice, PageHeader, Popover, Row, Select, Table, TabPanel, Tabs } from '../ui';
 import { NewScenarioDialog } from './NewScenarioDialog';
+import { StartWithDialog } from './StartWithDialog';
 import { ProjectInsights } from './ProjectInsights';
 import { ProjectSettings } from './ProjectSettings';
 import type { ProjectDetail } from './types';
@@ -28,6 +29,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
   const tab: Tab = TABS.find((t) => t.id === wanted)?.id ?? 'scenarios';
   const [project, setProject] = useState<ProjectDetail | null>(null);
   const [editing, setEditing] = useState<ScenarioRef | null>(null);
+  const [starting, setStarting] = useState<ScenarioRef | null>(null);
   const [adding, setAdding] = useState(false);
   /** Null until the user opens or closes the form: an empty project shows it from the start. */
   const [pagesOpen, setPagesOpen] = useState<boolean | null>(null);
@@ -128,6 +130,8 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
   const allViewports = Object.keys(project.settings.viewports);
   const environments = Object.entries(project.settings.environments);
   const empty = project.scenarios.length === 0;
+  // A start script prepares the page; captures belong to scenarios.
+  const startGroups = Object.entries(project.settings.stepGroups ?? {}).filter(([, steps]) => !steps.some((s) => s.type === 'capture')).map(([name]) => name);
 
   return (
     <div className="space-y-4">
@@ -169,21 +173,21 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
           <Button onClick={() => setPagesOpen(!showPages)} aria-expanded={showPages}>{showPages ? 'Close pages' : 'Add pages'}</Button>
         </div>
         {showPages && <AddPages projectId={projectId} environments={project.settings.environments} viewports={allViewports}
-          profiles={Object.keys(project.settings.authProfiles ?? {})} onAdded={(runId) => navigate(`/runs?id=${runId}`)} />}
+          startGroups={startGroups} profiles={Object.keys(project.settings.authProfiles ?? {})} onAdded={(runId) => navigate(`/runs?id=${runId}`)} />}
         {empty ? (
           <EmptyState title="No scenarios yet">Add pages to capture them as they are, or add a scenario to click, type or sign in first.</EmptyState>
         ) : (
           <Table head={['Name', 'Tags', 'Viewports', <span key="a" className="sr-only">Actions</span>]}>
             {project.scenarios.map((s) => (
               <Row key={s.id}>
-                <Cell><button onClick={() => setEditing(s)} className="text-left font-medium hover:underline" title={s.script_path}>{s.name}</button></Cell>
+                <Cell><button onClick={() => setEditing(s)} className="text-left font-medium hover:underline" title={s.script_path}>{s.name}</button>{s.start_group && <span className="block text-sm text-muted">starts with {s.start_group}</span>}</Cell>
                 <Cell label={s.tags.length ? 'Tags' : undefined} className="text-muted">{s.tags.join(', ')}</Cell>
                 <Cell label="Viewports" className="text-muted">{s.viewports.join(', ')}</Cell>
                 <Cell className="md:w-px">
                   <span className="-ml-2 flex items-center gap-1 md:-my-1 md:ml-0 md:justify-end">
                     <Button size="sm" variant="ghost" onClick={() => setEditing(s)}>Open<span className="sr-only"> {s.name}</span></Button>
                     <Button size="sm" variant="ghost" disabled={busy || !env || !viewports.length} onClick={() => startRun([s.id])}>Run<span className="sr-only"> {s.name}</span></Button>
-                    <Menu size="sm" iconOnly="more" label={`More actions for ${s.name}`} items={[{ label: 'Archive', onSelect: () => void setScenarioArchived(s, true) }, { label: 'Delete', danger: true, onSelect: () => void deleteScenario(s) }]} />
+                    <Menu size="sm" iconOnly="more" label={`More actions for ${s.name}`} items={[{ label: 'Start with…', onSelect: () => setStarting(s) }, { label: 'Archive', onSelect: () => void setScenarioArchived(s, true) }, { label: 'Delete', danger: true, onSelect: () => void deleteScenario(s) }]} />
                   </span>
                 </Cell>
               </Row>
@@ -214,6 +218,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
       </TabPanel>
 
       {adding && <NewScenarioDialog projectId={projectId} viewportNames={allViewports} onClose={() => setAdding(false)} onAdded={() => { setAdding(false); void load(); }} />}
+      {starting && <StartWithDialog scenario={starting} groups={startGroups} onClose={() => setStarting(null)} onSaved={() => { setStarting(null); void load(); }} />}
       {editing && (
         <Suspense fallback={null}><ScenarioStudio
           scenario={editing}

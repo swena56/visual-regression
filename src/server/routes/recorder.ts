@@ -8,6 +8,7 @@ import { StepSchema } from '../../shared/steps.js';
 import { decryptSecret } from '../security/secrets.js';
 import { withDefaults } from './schemas.js';
 import { ValidationError } from '../services/references.js';
+import { checkStartGroup } from '../services/startGroup.js';
 
 const uuid = z.string().uuid();
 
@@ -50,6 +51,8 @@ export function registerRecorderRoutes(app: FastifyInstance, deps: { db: Db; con
       startPath: z.string().max(2000).default('/'),
       /** Optional: load a scenario's steps for step-by-step debugging. */
       steps: z.array(z.unknown()).max(100).optional(),
+      /** The step group the scenario starts with. It runs before the session is handed over. */
+      startGroup: z.string().min(1).max(80).optional(),
     }).parse(req.body);
     const proj = await db.query('SELECT settings FROM projects WHERE id = $1', [body.projectId]);
     if (!proj.rows[0]) throw Object.assign(new Error('not found'), { statusCode: 404 });
@@ -61,6 +64,8 @@ export function registerRecorderRoutes(app: FastifyInstance, deps: { db: Db; con
     if (recorder.count() >= config.recorderMaxSessions) {
       throw new ValidationError('too many active recorder sessions; close one first');
     }
+
+    if (body.startGroup) checkStartGroup(settings, body.startGroup);
 
     let secrets: Record<string, string>;
     try {
@@ -86,7 +91,10 @@ export function registerRecorderRoutes(app: FastifyInstance, deps: { db: Db; con
       if (body.steps) session.loadSteps(body.steps);
       await session.configure(settings.timezone, settings.locale);
       await session.guardNavigation();
-      await session.open(body.startPath, !body.steps);
+      // As in a run, loaded steps continue on the page the start script leaves open.
+      if (body.steps) await session.open(body.startPath, false);
+      if (body.startGroup) await session.runStart(body.startGroup);
+      if (!body.steps) await session.open(body.startPath, true);
       recorder.add(session);
       reply.code(201);
       return present(session);

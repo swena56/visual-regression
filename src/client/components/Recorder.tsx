@@ -43,7 +43,7 @@ function describeStep(step: Step): string {
 /** Interactive recorder: a live screenshot of a headless browser the user drives. Steps are added to the scenario only on "Add to scenario". */
 interface SelectorCheck { index: number; type: string; field: string; selector: string; expect: 'one' | 'some'; count: number; visible: number; problem: string | null; group?: { name: string; position: number } }
 
-export function Recorder({ projectId, environments, viewports, onAppend, onClose, debugSteps, runTo, onApply, defaultViewport }: {
+export function Recorder({ projectId, environments, viewports, onAppend, onClose, debugSteps, runTo, onApply, defaultViewport, startGroup }: {
   projectId: string; environments: string[]; viewports: string[];
   onAppend: (steps: Step[]) => void; onClose: () => void;
   /** When set, the panel opens in step-debugging mode with these steps loaded; nothing is added to the scenario. */
@@ -53,6 +53,8 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
   /** Debugging: called with the steps changed in the debugger (such as fixed selectors) when the user applies them to the builder. */
   onApply?: (changes: { index: number; step: Step }[]) => void;
   defaultViewport?: string;
+  /** The step group the scenario starts with; it runs before anything else. */
+  startGroup?: string | null;
 }) {
   const [env, setEnv] = useState(environments[0] ?? '');
   const [viewport, setViewport] = useState(
@@ -91,7 +93,7 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
     setBusy(true); setError(null);
     try {
       const s = await api<SessionState>('/api/recorder/sessions', {
-        body: { projectId, environment: env, viewport, startPath, ...(debugSteps ? { steps: debugSteps } : {}) },
+        body: { projectId, environment: env, viewport, startPath, ...(debugSteps ? { steps: debugSteps } : {}), ...(startGroup ? { startGroup } : {}) },
       });
       sessionRef.current = s.id;
       initialSteps.current = s.steps.map((x) => JSON.stringify(x));

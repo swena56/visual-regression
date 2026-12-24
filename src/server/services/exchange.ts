@@ -7,9 +7,11 @@ import type { Db } from '../db/index.js';
 import { withTx } from '../db/index.js';
 import { parseNewSettings, withDefaults } from '../routes/schemas.js';
 import { resolveScriptPath } from '../routes/scenarios.js';
+import { compileStart, revisionOf } from '../scripts/builder.js';
 import { SDK_PACKAGE } from '../scripts/sdkPackage.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
 import { ValidationError } from './references.js';
+import { checkStartGroup } from './startGroup.js';
 
 export const BUNDLE_FORMAT = 'vr-project';
 export const BUNDLE_VERSION = 1;
@@ -24,6 +26,7 @@ const Bundle = z.object({
     tags: z.array(z.string().max(80)).max(50).default([]),
     viewports: z.array(z.string().min(1)).min(1).max(20),
     script: z.string().max(2_000_000),
+    startGroup: z.string().min(1).max(80).nullish(),
     captures: z.array(z.string().min(1).max(80)).max(500).default([]),
     ignoredAreas: z.array(z.object({
       key: z.string().min(1).max(80), viewport: z.string().min(1), reason: z.string().max(300).default(''),
@@ -55,7 +58,7 @@ export async function exportProject(
   if (!p.rows[0]) return null;
   const settings = withDefaults(p.rows[0].settings);
   const scenarios = (await db.query(
-    'SELECT id, name, script_path, tags, viewports FROM scenarios WHERE project_id = $1 AND archived_at IS NULL ORDER BY name, id', [projectId])).rows;
+    'SELECT id, name, script_path, tags, viewports, start_group FROM scenarios WHERE project_id = $1 AND archived_at IS NULL ORDER BY name, id', [projectId])).rows;
   const out: ProjectBundle['scenarios'] = [];
   for (const s of scenarios) {
     const file = resolveScriptPath(config.scriptsDir, s.script_path);
@@ -75,7 +78,7 @@ export async function exportProject(
       `SELECT d.key, a.viewport, a.reason, a.x, a.y, a.width, a.height FROM ignored_areas a JOIN capture_definitions d ON d.id = a.capture_definition_id
         WHERE d.scenario_id = $1 ORDER BY d.key, a.viewport, a.created_at, a.id`, [s.id])).rows;
     out.push({
-      name: s.name, scriptPath: s.script_path, tags: s.tags, viewports: s.viewports, script,
+      name: s.name, scriptPath: s.script_path, tags: s.tags, viewports: s.viewports, script, startGroup: s.start_group,
       captures: [...new Set(caps.map((c) => c.key))], ignoredAreas, references,
     });
   }
@@ -110,6 +113,7 @@ export async function importProject(
       if (!settings.viewports[v]) throw new ValidationError(`scenario "${s.name}" uses viewport "${v}", which the project does not define`);
     }
   }
+  for (const s of bundle.scenarios) if (s.startGroup) checkStartGroup(settings, s.startGroup);
   const paths = new Set<string>();
   for (const s of bundle.scenarios) {
     if (paths.has(s.scriptPath)) throw new ValidationError(`two scenarios use the script ${s.scriptPath}`);
@@ -138,10 +142,10 @@ export async function importProject(
       for (const s of bundle.scenarios) {
         const file = resolveScriptPath(config.scriptsDir, s.scriptPath);
         // Same identity the executor uses: the hash of the script bytes that actually run.
-        const scriptRevision = sha256(await readFile(file));
+        const scriptRevision = revisionOf(await readFile(file), s.startGroup ? compileStart(settings.stepGroups[s.startGroup]) : undefined);
         const sc = await tx.query(
-          'INSERT INTO scenarios (project_id, name, script_path, tags, viewports) VALUES ($1, $2, $3, $4, $5) RETURNING id',
-          [projectId, s.name, s.scriptPath, s.tags, s.viewports]);
+          'INSERT INTO scenarios (project_id, name, script_path, tags, viewports, start_group) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
+          [projectId, s.name, s.scriptPath, s.tags, s.viewports, s.startGroup ?? null]);
         const defs = new Map<string, string>();
         for (const key of s.captures) {
           const d = await tx.query('INSERT INTO capture_definitions (scenario_id, key) VALUES ($1, $2) RETURNING id', [sc.rows[0].id, key]);

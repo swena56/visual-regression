@@ -33,12 +33,14 @@ export const CHECK_TONE = { ok: 'text-ok', warn: 'text-warn', bad: 'text-bad' } 
  * Picks a selector by clicking an element on the live page. The session is kept by the studio after
  * the picker closes, so the next pick is instant and selector fields can be checked against it.
  */
-export function SelectorPicker({ projectId, environments, viewports, defaultViewport, live, onLive, prepSteps, startPath, initial, title, onPick, onClose }: {
+export function SelectorPicker({ projectId, environments, viewports, defaultViewport, live, onLive, prepSteps, startPath, initial, title, onPick, onClose, startGroup }: {
   projectId: string; environments: string[]; viewports: string[]; defaultViewport?: string;
   live: LiveSession | null; onLive: (s: LiveSession | null) => void;
   /** Steps before the one being edited; replaying them puts the page in the right state. */
   prepSteps: Step[];
   startPath: string; initial: string; title: string;
+  /** The step group the scenario starts with. */
+  startGroup?: string | null;
   onPick: (selector: string) => void; onClose: () => void;
 }) {
   const [env, setEnv] = useState(live?.environment ?? environments[0] ?? '');
@@ -66,7 +68,7 @@ export function SelectorPicker({ projectId, environments, viewports, defaultView
     setBusy('Opening the page…'); setError(null); setReplayNote(null);
     try {
       const s = await api<SessionState>('/api/recorder/sessions', {
-        body: { projectId, environment: env, viewport, startPath: path, ...(replay && prepSteps.length ? { steps: prepSteps } : {}) },
+        body: { projectId, environment: env, viewport, startPath: path, ...(replay && prepSteps.length ? { steps: prepSteps } : {}), ...(startGroup ? { startGroup } : {}) },
       });
       await api(`/api/recorder/sessions/${s.id}/input`, { body: { type: 'mode', mode: 'inspect' } });
       setMode('inspect');

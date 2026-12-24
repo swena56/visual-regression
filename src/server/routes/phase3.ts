@@ -10,6 +10,7 @@ import { groupUsers, recompileGroupUsers } from './scenarios.js';
 import { withDefaults } from './schemas.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
 import { audit, ValidationError } from '../services/references.js';
+import { startProblem, startsWith } from '../services/startGroup.js';
 import { applyRetention, planRetention } from '../services/retention.js';
 import { exportProject, importProject } from '../services/exchange.js';
 import { validateCron } from '../services/cron.js';
@@ -178,6 +179,9 @@ export function registerPhase3Routes(app: FastifyInstance, deps: { db: Db; store
       if (!settings.stepGroups[body.name] && Object.keys(settings.stepGroups).length >= 100) {
         throw new ValidationError('a project can have at most 100 step groups');
       }
+      const starts = await startsWith(tx, id, body.name);
+      const problem = starts.length ? startProblem(body.name, body.steps) : null;
+      if (problem) throw new ValidationError(`${starts.join(', ')} ${starts.length === 1 ? 'starts' : 'start'} with this group, so it cannot take captures`);
       settings.stepGroups[body.name] = body.steps;
       groups = settings.stepGroups;
       await tx.query('UPDATE projects SET settings = $2, updated_at = now() WHERE id = $1', [id, JSON.stringify(settings)]);
@@ -198,6 +202,8 @@ export function registerPhase3Routes(app: FastifyInstance, deps: { db: Db; store
       if (!settings.stepGroups[name]) return notFound();
       const users = await groupUsers(db, config, id, name);
       if (users.length) throw new ValidationError(`group "${name}" is linked from ${users.join(', ')}; unlink it there first`);
+      const starts = await startsWith(tx, id, name);
+      if (starts.length) throw new ValidationError(`${starts.join(', ')} ${starts.length === 1 ? 'starts' : 'start'} with the group "${name}"; choose another start there first`);
       delete settings.stepGroups[name];
       await tx.query('UPDATE projects SET settings = $2, updated_at = now() WHERE id = $1', [id, JSON.stringify(settings)]);
       await audit(tx, req.actor, 'step_group.delete', `${id}:${name}`, {});

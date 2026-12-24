@@ -1,7 +1,7 @@
 import { STEP_CATALOG, type Step, type StepType } from '../../shared/steps';
 
 /** Types and tables of the scenario studio. */
-export interface ScenarioRef { id: string; name: string; script_path: string; tags: string[]; viewports: string[] }
+export interface ScenarioRef { id: string; name: string; script_path: string; tags: string[]; viewports: string[]; start_group: string | null }
 export interface ProjectContext {
   projectId: string;
   stepGroups: Record<string, Step[]>;
