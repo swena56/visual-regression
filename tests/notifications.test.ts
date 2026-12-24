@@ -90,7 +90,7 @@ describe('notifications', () => {
     const { headers, raw, body } = got[0];
     expect(body).toMatchObject({
       event: 'run.needs_attention', text: 'Nightly / live: 1 capture to review', url: `https://vr.example.test/#/runs?id=${run}`,
-      project: 'Nightly', environment: 'live', run: { id: run, outcome: 'needs_review', toReview: 1, failed: 0, missing: 0 },
+      project: 'Nightly', environment: 'live', run: { id: run, outcome: 'needs_review', toReview: 1, notPromoted: 0, failed: 0, missing: 0 },
     });
     expect(headers['x-visual-signature']).toBe(`sha256=${createHmac('sha256', SECRET).update(`${headers['x-visual-timestamp']}.${raw}`).digest('hex')}`);
     expect(headers).toMatchObject({ 'x-visual-event': 'run.needs_attention', 'x-visual-delivery': body.id });

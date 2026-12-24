@@ -88,7 +88,7 @@ const verdict = async (runId: string) => (await app.inject({ url: `/api/runs/${r
 
 describe.concurrent('run outcome in lists', () => {
   it.each([
-    ['clean', { captures: [{ status: 'passed', count: 2 }] }, { outcome: 'passed', toReview: 0, failed: 0, missing: 0 }],
+    ['clean', { captures: [{ status: 'passed', count: 2 }] }, { outcome: 'passed', toReview: 0, notPromoted: 0, failed: 0, missing: 0 }],
     ['changed', { captures: [{ status: 'visual_change', count: 1 }, { status: 'passed', count: 1 }] }, { outcome: 'needs_review', toReview: 1 }],
     ['first', { captures: [{ status: 'missing_reference', count: 2 }] }, { outcome: 'needs_review', toReview: 2 }],
     ['broken', { captures: [], itemStatus: 'script_failure' }, { outcome: 'failed', failed: 1 }],
@@ -109,6 +109,13 @@ describe.concurrent('run outcome in lists', () => {
     // A later run of something else does not hide what waits in this one.
     await t.db.query(`INSERT INTO runs (project_id, environment, base_url, status, created_at) SELECT project_id, 'test', 'http://x', 'completed', now() + interval '1 hour' FROM runs WHERE id = $1`, [runId]);
     expect(await project()).toMatchObject({ pending_review: 1, review_run_id: runId });
+    // Decided but not promoted: nothing is left to review, yet the run has not passed.
+    for (const decision of ['approved', 'rejected']) {
+      await t.db.query('UPDATE captures SET review_status = $2 WHERE run_id = $1', [runId, decision]);
+      expect((await app.inject({ url: `/api/runs/${runId}` })).json()).toMatchObject({ outcome: 'reviewed', toReview: 0, notPromoted: 1 });
+      expect(await project()).toMatchObject({ pending_review: 0 });
+      expect((await app.inject({ url: `/api/runs/${runId}/verdict` })).json().verdict).toBe('fail');
+    }
     await t.db.query(`UPDATE captures SET review_status = 'promoted' WHERE run_id = $1`, [runId]);
     expect((await app.inject({ url: `/api/runs/${runId}` })).json()).toMatchObject({ outcome: 'passed', toReview: 0 });
     expect(await project()).toMatchObject({ pending_review: 0, review_run_id: null });

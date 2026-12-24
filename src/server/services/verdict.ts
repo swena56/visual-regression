@@ -95,12 +95,15 @@ export async function runVerdict(db: Db, runId: string): Promise<RunVerdict | nu
   return { verdict: gaps.length ? 'incomplete' : problems.length ? 'fail' : 'pass', reasons: [...gaps, ...problems], ...base, missingReferences: missing };
 }
 
-/** How a run stands, for lists. `passed` also covers changes a reviewer has since promoted, as on commit statuses. */
-export type Outcome = 'queued' | 'running' | 'cancelled' | 'failed' | 'incomplete' | 'needs_review' | 'passed';
+/** How a run stands, for lists. `passed` also covers changes a reviewer has since promoted, as on commit statuses.
+ * `reviewed` has been decided on, but keeps a difference that was approved or rejected and not promoted. */
+export type Outcome = 'queued' | 'running' | 'cancelled' | 'failed' | 'incomplete' | 'needs_review' | 'reviewed' | 'passed';
 export interface RunOutcome {
   outcome: Outcome;
-  /** Captures that differ from their reference, have none or never settled, and were not promoted. */
+  /** Captures that differ from their reference, have none or never settled, and that nobody has decided on. */
   toReview: number;
+  /** The same, but approved or rejected without being promoted: the next run finds the difference again. */
+  notPromoted: number;
   /** Scenario runs whose script or browser failed. */
   failed: number;
   /** Approved pages the run did not capture. */
@@ -110,11 +113,12 @@ export interface RunOutcome {
 /** The outcome of several runs at once. Like the verdict, a run only passes when nothing speaks against it. */
 export async function runOutcomes(db: Db, runIds: string[]): Promise<Map<string, RunOutcome>> {
   if (!runIds.length) return new Map();
-  const rows = (await db.query<{ id: string; status: string; cancel_requested: boolean; captures: number; to_review: number; items: number; done: number; failed: number }>(
-    `SELECT r.id, r.status, r.cancel_requested, c.captures, c.to_review, i.items, i.done, i.failed
+  const rows = (await db.query<{ id: string; status: string; cancel_requested: boolean; captures: number; to_review: number; not_promoted: number; items: number; done: number; failed: number }>(
+    `SELECT r.id, r.status, r.cancel_requested, c.captures, c.to_review, c.not_promoted, i.items, i.done, i.failed
        FROM runs r,
             LATERAL (SELECT count(*)::int AS captures,
-                            count(*) FILTER (WHERE status <> 'passed' AND review_status <> 'promoted')::int AS to_review
+                            count(*) FILTER (WHERE status <> 'passed' AND review_status = 'pending')::int AS to_review,
+                            count(*) FILTER (WHERE status <> 'passed' AND review_status IN ('approved', 'rejected'))::int AS not_promoted
                        FROM captures WHERE run_id = r.id) c,
             LATERAL (SELECT count(*)::int AS items, count(*) FILTER (WHERE status = 'done')::int AS done,
                             count(*) FILTER (WHERE status IN ('script_failure', 'infra_failure'))::int AS failed
@@ -130,7 +134,7 @@ export async function runOutcomes(db: Db, runIds: string[]): Promise<Map<string,
       : r.status === 'queued' || r.status === 'running' ? r.status
       : r.failed > 0 ? 'failed'
       : absent > 0 || r.done < r.items || r.captures === 0 ? 'incomplete'
-      : r.to_review > 0 ? 'needs_review' : 'passed';
-    return [r.id, { outcome, toReview: r.to_review, failed: r.failed, missing: absent }];
+      : r.to_review > 0 ? 'needs_review' : r.not_promoted > 0 ? 'reviewed' : 'passed';
+    return [r.id, { outcome, toReview: r.to_review, notPromoted: r.not_promoted, failed: r.failed, missing: absent }];
   }));
 }

@@ -260,7 +260,7 @@ All routes are under `/api`. Once access control is on (see below), send `Author
 | PATCH | `/scenarios/:id` | Rename, retag, or change viewports |
 | GET / PUT | `/scenarios/:id/script` | Read or atomically replace the script file |
 | POST | `/projects/:id/runs` | Start a run: `{ environment, scenarioIds?, tags?, viewports?, priority?, git?: { repository, commit, branch, buildUrl, baseCommits } }` |
-| GET | `/runs?projectId=` | Recent runs, each with its `outcome` (`queued`, `running`, `cancelled`, `failed`, `incomplete`, `needs_review` or `passed`) and the counts `toReview`, `failed` and `missing` |
+| GET | `/runs?projectId=` | Recent runs, each with its `outcome` (`queued`, `running`, `cancelled`, `failed`, `incomplete`, `needs_review`, `reviewed` (decided, but a difference was not promoted) or `passed`) and the counts `toReview`, `notPromoted`, `failed` and `missing` |
 | GET | `/runs/:id` | Run with its outcome, items, diagnostics, and capture counts by status |
 | GET | `/runs/:id/verdict` | `pass`, `fail`, `incomplete` or `pending` for the whole run, with reasons and counts |
 | POST | `/runs/:id/cancel` | Cancel queued items and terminate running browsers |
