@@ -47,7 +47,7 @@ Done on 2026-12-18:
 
 Still open:
 
-- **No external alerting for schedules.** A failed start shows on the dashboard only. Each worker instance ticks its own scheduler; the database lock prevents double starts, so no leader election is needed.
+- ~~No external alerting for schedules.~~ A failed start is also sent to the notification webhook, if one is set (README, Notifications). Each worker instance ticks its own scheduler; the database lock prevents double starts, so no leader election is needed.
 - **No local user accounts or passwords.** People sign in through an OIDC provider or with a token. In open local mode (no tokens, no SSO), the reviewer name comes from an unauthenticated header.
 - **No single logout.** Signing out ends the session here, not at the identity provider; group changes apply at the next sign-in.
 - **No ACME client.** The server cannot obtain or renew certificates itself; use certbot or a reverse proxy.
