@@ -6,7 +6,7 @@ export interface ProjectSummary { id: string; name: string; scenario_count: numb
 export interface Settings {
   stepGroups?: Record<string, Step[]>;
   retentionDays?: number;
-  defaultBranch: string; carryOverApprovals: boolean;
+  defaultBranch: string; carryOverApprovals: boolean; replaceOutdatedRuns: boolean;
   environments: Record<string, { baseUrl: string }>;
   viewports: Record<string, { width: number; height: number }>;
   timezone: string; locale: string; frozenTime?: string; randomSeed?: number;

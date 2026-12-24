@@ -48,14 +48,17 @@ export interface ScenarioJob {
   env: Record<string, string>;
   timeoutMs: number;
   policy: StabilityPolicy;
-  comparison: ProjectSettingsT['comparison'];
   /** Sign-in profiles without their passwords; the password is requested when a profile is used. */
   authProfiles: Record<string, Omit<AuthProfile, 'passwordCipher'>>;
   chromiumPath?: string;
 }
 
 /** What a checkpoint is compared with. `token` ties the later result to this exact reference. */
-export interface ReferenceAnswer { token: number; image: Buffer | null; ignoreRegions: Rect[] }
+export interface ReferenceAnswer {
+  token: number; image: Buffer | null; ignoreRegions: Rect[];
+  /** The project's comparison settings with the checkpoint's own limits. */
+  comparison: ProjectSettingsT['comparison'];
+}
 
 export interface CheckpointResult {
   token: number;

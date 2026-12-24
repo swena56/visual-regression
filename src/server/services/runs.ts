@@ -53,13 +53,16 @@ export async function createRun(q: Queryable, r: RunRequest): Promise<{ id: stri
   }
   if (items.length === 0) throw new ValidationError('no scenario/viewport combinations match this run');
 
+  const list = (v?: string[]) => (v?.length ? [...new Set(v)].sort() : null);
+  const selection = JSON.stringify([list(r.scenarioIds), list(r.tags), list(r.viewports)]);
+  const sideBranch = r.git?.branch && r.git.branch !== r.settings.defaultBranch ? r.git.branch : '';
   const run = await q.query(
     `INSERT INTO runs (project_id, environment, base_url, status, requested_by, priority, requested_viewports, repository, commit_sha, branch, build_url,
-                       baseline_branch, base_commits)
-     VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
+                       baseline_branch, base_commits, selection)
+     VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`,
     [r.projectId, r.environment, env.baseUrl, r.requestedBy, r.priority, r.viewports ?? null,
       r.git?.repository ?? null, r.git?.commit ?? null, r.git?.branch ?? null, r.git?.buildUrl ?? null,
-      r.git?.branch && r.git.branch !== r.settings.defaultBranch ? r.git.branch : '', r.git?.baseCommits ?? null],
+      sideBranch, r.git?.baseCommits ?? null, selection],
   );
   const runId = run.rows[0].id as string;
   for (const it of items) {
@@ -70,5 +73,63 @@ export async function createRun(q: Queryable, r: RunRequest): Promise<{ id: stri
     );
   }
   await audit(q as Tx | Db, r.requestedBy, 'run.create', runId, { environment: r.environment, items: items.length });
+  // On the default branch every commit keeps its own result.
+  if (sideBranch && r.git?.commit && r.settings.replaceOutdatedRuns) {
+    const outdated = (await q.query(
+      `SELECT id FROM runs WHERE project_id = $1 AND environment = $2 AND branch = $3 AND repository IS NOT DISTINCT FROM $4 AND commit_sha <> $5
+          AND selection = $6 AND id <> $7 AND status IN ('queued', 'running') AND NOT cancel_requested ORDER BY id`,
+      [r.projectId, r.environment, sideBranch, r.git.repository ?? null, r.git.commit, selection, runId])).rows as { id: string }[];
+    for (const o of outdated) await cancelRun(q as Tx, o.id, r.requestedBy, runId);
+  }
   return { id: runId, items: items.length };
+}
+
+/** Stops a run. Items being worked on end within a second; their worker then closes the run. */
+export async function cancelRun(tx: Tx, runId: string, actor: string, replacedBy: string | null = null): Promise<void> {
+  const r = await tx.query(
+    `UPDATE runs SET cancel_requested = true, replaced_by = $2 WHERE id = $1 AND status IN ('queued', 'running') RETURNING id`, [runId, replacedBy]);
+  if (!r.rows[0]) {
+    if (replacedBy) return;
+    throw new ValidationError('run is not active');
+  }
+  await tx.query(
+    `UPDATE run_items SET status = 'cancelled', error = $2, finished_at = now() WHERE run_id = $1 AND status = 'queued'`,
+    [runId, replacedBy ? 'replaced by a run for a newer commit' : 'cancelled before start']);
+  await tx.query(
+    `UPDATE runs r SET status = 'cancelled', finished_at = now()
+      WHERE r.id = $1 AND NOT EXISTS (SELECT 1 FROM run_items i WHERE i.run_id = r.id AND i.status = 'running')`, [runId]);
+  await audit(tx, actor, 'run.cancel', runId, replacedBy ? { replacedBy } : {});
+}
+
+const MAX_RETRIES = 5;
+
+/**
+ * Repeats the scenario runs that failed or had a capture that never settled. Their earlier results stay, but no longer count.
+ * A visual change alone is not repeated: if it went away the second time, that would hide an unreliable page.
+ * Returns null when there is no such run.
+ */
+export async function retryRun(tx: Tx, runId: string, actor: string): Promise<{ items: number } | null> {
+  const run = (await tx.query<{ status: string; archived_at: Date | null }>(
+    'SELECT r.status, p.archived_at FROM runs r JOIN projects p ON p.id = r.project_id WHERE r.id = $1 FOR UPDATE OF r', [runId])).rows[0];
+  if (!run) return null;
+  if (run.archived_at) throw new ValidationError('this project is archived; restore it to run it again');
+  if (run.status !== 'completed') throw new ValidationError(run.status === 'cancelled' ? 'a cancelled run cannot be continued; start a new one' : 'the run has not finished yet');
+  const again = (await tx.query<{ id: string; retry: number }>(
+    `SELECT i.id, i.retry FROM run_items i JOIN scenarios s ON s.id = i.scenario_id
+      WHERE i.run_id = $1 AND NOT i.superseded AND s.archived_at IS NULL
+        AND (i.status IN ('script_failure', 'infra_failure')
+             OR EXISTS (SELECT 1 FROM captures c WHERE c.run_item_id = i.id AND c.status = 'unstable' AND c.aside IS NULL)) FOR UPDATE OF i`, [runId])).rows;
+  if (!again.length) throw new ValidationError('nothing in this run failed or was unstable');
+  const ids = again.filter((i) => i.retry < MAX_RETRIES).map((i) => i.id);
+  if (!ids.length) throw new ValidationError(`this was repeated ${MAX_RETRIES} times already; look at why it fails`);
+  await tx.query(
+    `INSERT INTO run_items (run_id, scenario_id, viewport, browser_key, priority, status, retry)
+     SELECT run_id, scenario_id, viewport, browser_key, priority, 'queued', retry + 1 FROM run_items WHERE id = ANY($1)`, [ids]);
+  await tx.query('UPDATE run_items SET superseded = true WHERE id = ANY($1)', [ids]);
+  await tx.query('UPDATE captures SET superseded = true WHERE run_item_id = ANY($1)', [ids]);
+  // Whoever was told about the first result is told about the new one.
+  await tx.query(
+    `UPDATE runs SET status = 'queued', finished_at = NULL, notify_checked = false, status_due = true, status_attempts = 0, status_next_at = NULL WHERE id = $1`, [runId]);
+  await audit(tx, actor, 'run.retry', runId, { items: ids.length });
+  return { items: ids.length };
 }

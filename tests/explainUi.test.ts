@@ -10,7 +10,7 @@ import { ensureClientBuilt, startLive, type Live } from './helpers/live.js';
 
 let live: Live, browser: Browser, page: Page, base: string, axe: string;
 let broken = false;
-let changed = '', unstable = '', failed = '';
+let changed = '', unstable = '', failed = '', aside = '', retried = '';
 const problems: string[] = [];
 
 const header = () => `<header class="site" style="background:#eee;padding:10px"><h1 style="margin:0">Shop</h1>${broken ? '' : '<button id="pay">Pay now</button>'}</header>`;
@@ -24,7 +24,7 @@ beforeAll(async () => {
   live = await startLive({
     site: (req, res) => {
       res.setHeader('content-type', 'text/html');
-      if (req.url === '/clock') { res.end(`<h1>Status</h1><p>Now <span class="clock">0</span></p><script>setInterval(() => { document.querySelector('.clock').textContent = performance.now(); }, 5)</script>`); return; }
+      if (req.url === '/clock') { res.end(`<h1>Status</h1><p>Now <span class="clock" style="display:inline-block;width:12em;overflow:hidden">0</span></p><script>setInterval(() => { document.querySelector('.clock').textContent = performance.now(); }, 5)</script>`); return; }
       const row = '<p style="height:300px;margin:0">filler</p>';
       res.end(`<body style="margin:0;font:16px sans-serif">${header()}${req.url === '/help' ? '<p>How can we help?</p>' : `${row}<p class="note">Ships ${broken ? 'never' : 'today'}</p>`}</body>`);
     },
@@ -154,6 +154,84 @@ describe('explanations in the browser', () => {
     await scan('insights');
   });
 
+  it('sets a checkpoint aside, gives it limits of its own, and says so wherever its run is shown', async () => {
+    await go(`review?runId=${changed}`);
+    await shows('button#pay removed');
+    const openSettings = async (on = page) => {
+      await on.locator('button[aria-label="More actions"]').click();
+      await on.locator('::-p-xpath(//*[@role="menuitem"][contains(normalize-space(), "Limits and setting aside")])').click();
+      await shows('Allowed difference', on);
+    };
+    await openSettings();
+    await picture('checkpoint');
+    await scan('checkpoint settings');
+    await page.locator('input[name="maxMismatchPct"]').fill('0.5');
+    await press('Save limits');
+    await shows('say why this checkpoint needs limits');
+    await page.locator('input[name="limitsReason"]').fill('drawn differently');
+    await press('Save limits');
+    await shows('is compared with its own limits from the next run on');
+    await openSettings();
+    await shows('Set by');
+    await page.locator('input[name="asideReason"]').fill('new header is coming');
+    await page.locator('::-p-xpath(//form[@aria-label="Set aside"]//button[normalize-space()="Set aside"])').click();
+    await shows('is set aside until');
+
+    aside = (await live.run('shop')).id;
+    await go(`runs?id=${aside}`);
+    await shows('does not count in this run');
+    await shows('new header is coming');
+    await scan('run with a capture set aside');
+    await picture('aside');
+    await page.locator('section[aria-label="Set aside"] a').click();
+    await shows('This capture does not count in its run');
+    await go(`projects?id=${live.projectId}&tab=insights`);
+    await shows('new header is coming');
+    await scan('insights with a checkpoint set aside');
+  });
+
+  it('masks an element that never settles, and repeats only what failed', async () => {
+    const id = (await live.run('clock')).id;
+    await go(`runs?id=${id}`);
+    await press('Retry failed');
+    await shows('Before the retry: 1 scenario run');
+    await page.waitForFunction(() => /finished on retry 1/.test(document.body.innerText), { timeout: 60_000 });
+    await page.locator('::-p-xpath(//summary[contains(., "Before the retry")])').click();
+    await picture('retried');
+    await scan('retried run');
+    retried = id;
+    await page.locator('::-p-xpath(//a[normalize-space()="Open their captures"])').click();
+    await shows('From before a retry of its run');
+    await page.evaluate(() => localStorage.clear());
+
+    await go(`review?runId=${id}`);
+    await shows('Most likely span.clock');
+    await page.keyboard.press('i');
+    await press('Mask span.clock');
+    await shows('Whatever is masked is no longer checked');
+    await scan('mask question');
+    await press('Mask it');
+    await shows('Masked in "status" (script revision 1)');
+    expect((await live.run('clock')).captures[0].status).toBe('missing_reference');
+  });
+
+  it('lets a scenario start with a step group', async () => {
+    const made = await live.app.inject({ method: 'POST', url: `/api/projects/${live.projectId}/step-groups`, payload: { name: 'cookies', steps: [{ type: 'wait', ms: 50 }] } });
+    expect(made.statusCode, made.body).toBeLessThan(300);
+    await go(`projects?id=${live.projectId}`);
+    await shows('shop');
+    await page.locator('button[aria-label="More actions for shop"]').click();
+    await page.locator('::-p-xpath(//*[@role="menuitem"][contains(normalize-space(), "Start with")])').click();
+    await page.waitForSelector('[role="dialog"] select, dialog select');
+    await scan('start with');
+    await page.select('[role="dialog"] select, dialog select', 'cookies');
+    await page.locator('button[form="start-with"]').click();
+    await shows('starts with cookies');
+    await picture('start-with');
+    await scan('project with a start script');
+    expect((await live.run('shop')).item.status).toBe('done');
+  });
+
   it('works on a phone and a tablet, in the dark theme too', async () => {
     for (const width of [390, 820]) {
       const p = await open(width);
@@ -167,6 +245,19 @@ describe('explanations in the browser', () => {
       await shows('What changed on the page', p);
       await scan(`${width} px details`, p);
       await picture(`details-${width}`, p);
+      await p.keyboard.press('Escape');
+      await go(`review?runId=${changed}&capture=${capture}`, p);
+      await p.locator('button[aria-label="More actions"]').click();
+      await p.locator('::-p-xpath(//*[@role="menuitem"][contains(normalize-space(), "Limits and setting aside")])').click();
+      await shows('Allowed difference', p);
+      await scan(`${width} px checkpoint settings`, p);
+      await picture(`checkpoint-${width}`, p);
+      for (const [route, text] of [[`runs?id=${aside}`, 'does not count in this run'], [`runs?id=${retried}`, 'Before the retry']]) {
+        await go(route, p);
+        await shows(text, p);
+        await scan(`${width} px ${text}`, p);
+        await picture(`${text.slice(0, 6)}-${width}`, p);
+      }
       for (const route of [`runs?id=${failed}`, `projects?id=${live.projectId}&tab=insights`]) {
         await go(route, p);
         await shows(route.startsWith('runs') ? 'The page when it failed' : 'Unreliable checkpoints', p);

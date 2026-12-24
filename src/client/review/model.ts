@@ -19,8 +19,14 @@ export interface CaptureRow {
   baseline: string | null; branch: string | null; baseline_branch: string;
   /** Areas left out of this comparison, set by a reviewer or in the script. */
   ignore_regions?: Box[] | null;
+  /** Set when the checkpoint had been set aside: this capture does not decide its run. */
+  aside: Aside | null;
+  /** Replaced by a retry: kept to look at, no longer counted and not to be approved. */
+  superseded: boolean; retry: number;
   mask_regions: MaskRect[]; head_revision: number | null; head_sha256: string | null;
 }
+
+export interface Aside { reason: string; until: string; by: string }
 
 /** What a capture was compared with, in words. */
 export const BASELINES: Record<string, string> = {
@@ -43,6 +49,7 @@ export interface CaptureDetail {
   environment: string; base_url: string;
   browser_version: string | null; reference_browser_version: string | null;
   diagnostics: { browserVersion?: string; consoleErrors?: string[]; pageErrors?: string[]; failedRequests?: string[]; events?: TraceEvent[] };
+  comparison: { maxMismatchPct?: number; colorThreshold?: number; limits?: { by: string; reason: string } } | null;
   stability: { scriptRevision?: string; attempts?: number; reason?: string; deviceScaleFactor?: number; elements?: UnstableElement[] };
 }
 
@@ -68,7 +75,9 @@ export const QUICK: { id: string; label: string; query: Record<string, string> }
   { id: 'high', label: 'High severity', query: { severity: 'high' } },
   { id: 'missing', label: 'New', query: { status: 'missing_reference' } },
   { id: 'unstable', label: 'Unstable', query: { status: 'unstable' } },
-  { id: 'pending', label: 'Pending', query: { reviewStatus: 'pending' } },
+  { id: 'pending', label: 'Pending', query: { reviewStatus: 'pending', aside: 'false' } },
+  { id: 'aside', label: 'Set aside', query: { aside: 'true' } },
+  { id: 'superseded', label: 'Before a retry', query: { superseded: 'true' } },
   { id: 'approved', label: 'Approved', query: { reviewStatus: 'approved' } },
   { id: 'rejected', label: 'Rejected', query: { reviewStatus: 'rejected' } },
   { id: 'promoted', label: 'Promoted', query: { reviewStatus: 'promoted' } },
@@ -86,6 +95,7 @@ const VP_ORDER: Record<string, number> = { desktop: 0, tablet: 1, mobile: 2 };
 
 /** Why a capture cannot be promoted, or null when it can. Mirrors the server's preview rules for display only. */
 export function ineligibleReason(r: CaptureRow): string | null {
+  if (r.superseded) return 'replaced by a retry';
   if (r.review_status === 'promoted') return 'already promoted';
   if (r.status === 'passed') return 'no change to promote';
   if (r.status === 'unstable') return 'unstable, not promotable';

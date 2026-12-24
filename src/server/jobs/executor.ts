@@ -17,6 +17,7 @@ import { compileStart, revisionOf } from '../scripts/builder.js';
 import { ensureSdkPackage } from '../scripts/sdkPackage.js';
 import { mapStrings, redactor, scrubText } from '../security/redact.js';
 import { decryptSecret } from '../security/secrets.js';
+import { comparisonFor, ownSettings, SETTINGS_COLUMNS, type Aside, type OwnLimits, type SettingsRow } from '../services/checkpointSettings.js';
 import { pngSize } from '../services/dimensions.js';
 import { startProblem } from '../services/startGroup.js';
 import {
@@ -113,7 +114,6 @@ export async function executeRunItem(deps: Deps, item: RunItemRow, signal: Abort
     env: { ...settings.env, ...secrets, BASE_URL: row.base_url, ENVIRONMENT: row.environment, VIEWPORT: item.viewport },
     timeoutMs: settings.scriptTimeoutMs,
     policy: { ...DEFAULT_STABILITY, ...settings.stability },
-    comparison: settings.comparison,
     authProfiles: Object.fromEntries(Object.entries(settings.authProfiles).map(([name, { passwordCipher: _c, ...p }]) => [name, p])),
     chromiumPath: config.chromiumPath,
   };
@@ -244,7 +244,7 @@ function killGroup(pid: number): void {
 class CheckpointRecorder {
   count = 0;
   browserVersion: string | null = null;
-  private pending = new Map<number, { checkpoint: Checkpoint; base: Baseline | null }>();
+  private pending = new Map<number, { checkpoint: Checkpoint; base: Baseline | null; comparison: ProjectSettingsT['comparison']; limits: OwnLimits | null; aside: Aside | null }>();
   private nextToken = 1;
 
   constructor(
@@ -257,10 +257,13 @@ class CheckpointRecorder {
     const { db, store } = this.deps;
     if (typeof rawKey !== 'string' || !rawKey.trim() || rawKey.length > 200) throw new ScriptError('capture() needs a checkpoint name of 1 to 200 characters');
     // Created on first use, then reused by key.
-    const captureDefinitionId = (await db.query<{ id: string }>(
+    const definition = (await db.query<SettingsRow & { id: string }>(
       `INSERT INTO capture_definitions (scenario_id, key) VALUES ($1, $2)
-       ON CONFLICT (scenario_id, key) DO UPDATE SET key = EXCLUDED.key RETURNING id`,
-      [this.item.scenario_id, rawKey])).rows[0].id;
+       ON CONFLICT (scenario_id, key) DO UPDATE SET key = EXCLUDED.key RETURNING id, ${SETTINGS_COLUMNS}`,
+      [this.item.scenario_id, rawKey])).rows[0];
+    const captureDefinitionId = definition.id;
+    const { limits, aside } = ownSettings(definition);
+    const comparison = comparisonFor(this.settings, limits);
     const checkpoint = { captureDefinitionId, viewport: this.item.viewport, browserKey: this.item.browser_key };
     const base = await resolveBaseline(db, checkpoint, this.git.branch, this.git.baseCommits);
     // A retired page that is captured again is in use again, so its next disappearance must be reported. Only on its own branch.
@@ -270,8 +273,8 @@ class CheckpointRecorder {
       [captureDefinitionId, this.item.viewport, this.item.browser_key, this.git.branch]);
     const ignored = await areasOf(db, captureDefinitionId, this.item.viewport);
     const token = this.nextToken++;
-    this.pending.set(token, { checkpoint, base });
-    return { token, image: base?.sha256 ? await store.read(base.sha256) : null, ignoreRegions: ignored.map(({ x, y, width, height }) => ({ x, y, width, height })) };
+    this.pending.set(token, { checkpoint, base, comparison, limits, aside });
+    return { token, comparison, image: base?.sha256 ? await store.read(base.sha256) : null, ignoreRegions: ignored.map(({ x, y, width, height }) => ({ x, y, width, height })) };
   }
 
   async record(r: CheckpointResult): Promise<null> {
@@ -280,7 +283,7 @@ class CheckpointRecorder {
     this.pending.delete(r.token);
     let cmp = r.comparison;
     let base = p.base;
-    const { comparison } = this.settings;
+    const { comparison } = p;
     let status: string;
     if (!r.report.stable) status = 'unstable';
     else if (!base?.sha256 || !cmp) status = 'missing_reference';
@@ -319,9 +322,9 @@ class CheckpointRecorder {
          reference_head_id, reference_revision, reference_sha256, current_sha256, diff_sha256,
          width, height, reference_width, reference_height, mismatch_pixels, mismatch_pct,
          raw_mismatch_pixels, regions, comparison, stability, duration_ms, mask_regions, browser_version, baseline, change_signature,
-         snapshot_sha256, explanation, severity, component)
+         snapshot_sha256, explanation, severity, component, aside)
        SELECT i.run_id, i.id, $3, i.viewport, i.browser_key, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24,
-              $25, $26, $27, $28
+              $25, $26, $27, $28, $29
          FROM run_items i WHERE i.id = $1 AND i.worker_id = $2 AND i.status = 'running'`,
       [
         this.item.id, this.item.worker_id, p.checkpoint.captureDefinitionId, status,
@@ -329,7 +332,7 @@ class CheckpointRecorder {
         size?.width ?? null, size?.height ?? null, cmp?.reference.width ?? null, cmp?.reference.height ?? null,
         cmp?.mismatchPixels ?? exact, cmp?.mismatchPct ?? exact, cmp?.rawMismatchPixels ?? exact,
         JSON.stringify(cmp?.regions ?? r.report.changingRegions),
-        JSON.stringify({ ...(cmp?.comparison ?? comparison), ignoreRegions: r.ignoreRegions, maskSelectors: r.maskSelectors, mode: 'pixelmatch', alignment: cmp?.alignment ?? null }),
+        JSON.stringify({ ...comparison, ...cmp?.comparison, ...(p.limits ? { limits: { by: p.limits.by, reason: p.limits.reason } } : {}), ignoreRegions: r.ignoreRegions, maskSelectors: r.maskSelectors, mode: 'pixelmatch', alignment: cmp?.alignment ?? null }),
         JSON.stringify({
           stable: r.report.stable,
           attempts: r.report.attempts,
@@ -342,7 +345,7 @@ class CheckpointRecorder {
           scriptRevision: this.scriptRevision,
         }),
         r.durationMs, JSON.stringify(r.maskRects), this.browserVersion, base?.source ?? null, status === 'visual_change' ? cmp?.signature ?? null : null,
-        snapshotSha, why && JSON.stringify(why.explanation), why?.severity ?? null, why?.component ?? null,
+        snapshotSha, why && JSON.stringify(why.explanation), why?.severity ?? null, why?.component ?? null, p.aside && JSON.stringify(p.aside),
       ],
     );
     if (written.rowCount === 0) throw new InfraError('another worker took over this item');

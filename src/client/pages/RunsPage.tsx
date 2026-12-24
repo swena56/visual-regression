@@ -12,12 +12,13 @@ const FINISHED = new Set(['done', 'script_failure', 'infra_failure', 'cancelled'
 interface RunRow extends RunOutcome {
   id: string; project_name: string; environment: string; status: string; cancel_requested: boolean;
   created_at: string; started_at: string | null; finished_at: string | null; item_total: number; item_finished: number;
-  branch: string | null; commit_sha: string | null; baseline_branch: string;
+  branch: string | null; commit_sha: string | null; baseline_branch: string; replaced_by: string | null;
 }
 interface RunItem {
-  id: string; scenario_name: string; viewport: string; status: string; attempts: number; error: string | null;
+  id: string; scenario_name: string; viewport: string; status: string; attempts: number; error: string | null; retry: number; superseded: boolean;
   capture_count: number; failure_sha256: string | null; diagnostics: { events?: TraceEvent[]; failedAt?: { step?: string; line?: number; source?: string }; consoleErrors?: string[]; failedRequests?: string[]; pageHttpErrors?: string[]; pageErrors?: string[]; browserVersion?: string };
 }
+interface AsideCapture { captureId: string; scenario: string; key: string; viewport: string; status: string; reason: string; until: string }
 interface MissingReference { headId: string; scenario: string; key: string; viewport: string }
 interface RunDetail extends RunRow { items: RunItem[]; captureCounts: Record<string, number>; base_url: string; requested_by: string;
   repository: string | null; build_url: string | null; status_reported: string | null; status_error: string | null; base_commits: string[] | null }
@@ -81,6 +82,7 @@ const NoRuns = ({ navigate }: { navigate: (to: string) => void }) => (
 function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: string) => void }) {
   const [run, setRun] = useState<RunDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
   useEffect(() => {
     let alive = true;
     const tick = () => api<RunDetail>(`/api/runs/${runId}`).then((r) => alive && setRun(r)).catch((e) => alive && setError(e.message));
@@ -93,11 +95,12 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
 
   // Approved pages this run should have captured. Asked for once the run is over; the server decides.
   const [missing, setMissing] = useState<MissingReference[]>([]);
+  const [aside, setAside] = useState<AsideCapture[]>([]);
   const [retireError, setRetireError] = useState<string | null>(null);
-  const loadMissing = useCallback(() => api<{ missingReferences?: MissingReference[] }>(`/api/runs/${runId}/verdict`)
-    .then((v) => setMissing(v.missingReferences ?? [])).catch((e: Error) => setRetireError(e.message)), [runId]);
+  const loadMissing = useCallback(() => api<{ missingReferences?: MissingReference[]; setAside?: AsideCapture[] }>(`/api/runs/${runId}/verdict`)
+    .then((v) => { setMissing(v.missingReferences ?? []); setAside(v.setAside ?? []); }).catch((e: Error) => setRetireError(e.message)), [runId]);
   const over = run?.id === runId && (run.status === 'completed' || run.status === 'cancelled');
-  useEffect(() => { setMissing([]); setRetireError(null); if (over) void loadMissing(); }, [over, loadMissing]);
+  useEffect(() => { setMissing([]); setAside([]); setRetireError(null); if (over) void loadMissing(); }, [over, loadMissing]);
 
   const retire = async (refs: MissingReference[]) => {
     const what = refs.length === 1 ? `${refs[0].scenario} · ${refs[0].key} (${refs[0].viewport})` : `these ${refs.length} pages`;
@@ -114,18 +117,29 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
   if (!run) return error ? <Notice tone="bad">This run could not be loaded: {error}</Notice> : <Loading what="the run" />;
   const active = run.status === 'queued' || run.status === 'running';
   const counts = Object.entries(run.captureCounts);
-  const errorPages = run.items.filter((i) => i.diagnostics?.pageHttpErrors?.length).length;
+  const errorPages = run.items.filter((i) => !i.superseded && i.diagnostics?.pageHttpErrors?.length).length;
   /** Captures without a reference: the first run of a page. */
   const newShots = run.captureCounts.missing_reference ?? 0;
-  const finished = run.items.filter((i) => FINISHED.has(i.status)).length;
-  const total = run.items.length;
+  const counted = run.items.filter((i) => !i.superseded);
+  const earlier = run.items.filter((i) => i.superseded);
+  const finished = counted.filter((i) => FINISHED.has(i.status)).length;
+  const total = counted.length;
   const pct = total ? Math.round((finished / total) * 100) : 0;
   // What went wrong comes first.
   const rank = (i: RunItem) => (i.status.endsWith('_failure') ? 0 : i.diagnostics?.pageHttpErrors?.length || (i.status === 'done' && i.capture_count === 0) ? 1 : 2);
-  const items = [...run.items].sort((a, b) => rank(a) - rank(b));
+  const items = [...counted].sort((a, b) => rank(a) - rank(b));
   const cancel = async () => {
     if (!(await confirmDialog({ title: 'Cancel this run?', message: 'Running browsers are terminated. Captures already taken are kept.', confirmLabel: 'Cancel run', cancelLabel: 'Keep running', danger: true }))) return;
     api(`/api/runs/${run.id}/cancel`, { body: {} }).then(() => setError(null)).catch((e: Error) => setError(e.message));
+  };
+  const canRetry = run.status === 'completed' && (counted.some((i) => i.status.endsWith('_failure')) || (run.captureCounts.unstable ?? 0) > aside.filter((a) => a.status === 'unstable').length);
+  const retry = async () => {
+    setRetrying(true);
+    try {
+      await api(`/api/runs/${run.id}/retry`, { body: {} });
+      setError(null);
+      setRun(await api<RunDetail>(`/api/runs/${run.id}`));
+    } catch (e) { setError((e as Error).message); } finally { setRetrying(false); }
   };
   const reviewNew = run.status === 'completed' && newShots > 0;
 
@@ -141,6 +155,7 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
         actions={(
           <>
             {active && <Button variant="danger-quiet" disabled={run.cancel_requested} onClick={cancel}>{run.cancel_requested ? 'Cancelling…' : 'Cancel run'}</Button>}
+            {canRetry && <Button disabled={retrying} onClick={retry} title="Repeats the scenario runs that failed or never settled, not those that changed">Retry failed</Button>}
             <Button variant={reviewNew || active ? 'secondary' : 'primary'} onClick={() => navigate(`/review?runId=${run.id}`)} disabled={counts.length === 0}>Open in review</Button>
             {reviewNew && <Button variant="primary" onClick={() => navigate(`/review?runId=${run.id}&new=1`)}>Review {plural(newShots, 'new screenshot')}</Button>}
           </>
@@ -162,6 +177,7 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
 
       {error && <Notice tone="bad" onDismiss={() => setError(null)}>{error}</Notice>}
       {retireError && <Notice tone="bad" onDismiss={() => setRetireError(null)}>{retireError}</Notice>}
+      {run.replaced_by && <Notice tone="info">Replaced by <a href={`#/runs?id=${run.replaced_by}`} className="text-link underline">a run for a newer commit</a> of this branch, so it has no result.</Notice>}
       {run.baseline_branch && !run.base_commits && <Notice tone="warn">The merge base of this branch is unknown, so it is compared with the default branch as it is now. Changes merged by others may show up here.</Notice>}
       {run.status_error && <Notice tone="warn">The commit status could not be sent: {run.status_error}</Notice>}
       {errorPages > 0 && <Notice tone="warn" role="status">{plural(errorPages, 'item')} opened an error page, such as “not found”. See the details below before approving.</Notice>}
@@ -181,10 +197,31 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
         </section>
       )}
 
+      {aside.length > 0 && (
+        <section aria-label="Set aside">
+          <Notice tone="info">{plural(aside.length, 'capture does', 'captures do')} not count in this run, because the checkpoint was set aside.</Notice>
+          <ul className="max-h-60 overflow-auto px-3">
+            {aside.map((a) => (
+              <li key={a.captureId} className="flex flex-wrap items-center gap-x-3 border-b border-line py-1 last:border-b-0">
+                <a href={`#/review?${new URLSearchParams({ runId, capture: a.captureId })}`} className="text-link hover:underline">{a.scenario} / {a.key} · {a.viewport}</a>
+                <StatusBadge status={a.status} /><span className="text-sm text-muted">until {a.until}: {a.reason}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {/* Next to the list of runs a small tablet has no room for every column; the number of captures matters least. */}
       <Table head={['Scenario', 'Viewport', 'Status', 'Captures', 'Details']} className="md:max-lg:[&_:is(td,th):nth-child(4)]:hidden">
         {items.map((i) => <ItemRow key={i.id} i={i} />)}
       </Table>
+      {earlier.length > 0 && (
+        <details>
+          <summary className="font-medium">Before the retry: {plural(earlier.length, 'scenario run')}</summary>
+          <p className="my-2 text-sm text-muted">Kept to look into, but no longer counted. <a href={`#/review?${new URLSearchParams({ runId, before: 'retry' })}`} className="text-link hover:underline">Open their captures</a></p>
+          <Table head={['Scenario', 'Viewport', 'Status', 'Captures', 'Details']}>{earlier.map((i) => <ItemRow key={i.id} i={i} />)}</Table>
+        </details>
+      )}
     </div>
   );
 }
@@ -198,7 +235,7 @@ function ItemRow({ i }: { i: RunItem }) {
     <Row>
       <Cell className="font-medium md:min-w-28">{i.scenario_name}</Cell>
       <Cell label="Viewport" className="text-muted">{i.viewport}</Cell>
-      <Cell><StatusBadge status={i.status} /></Cell>
+      <Cell><StatusBadge status={i.status} />{i.retry > 0 && !i.superseded && <span className="block text-sm text-muted">{i.status === 'done' ? `finished on retry ${i.retry}` : `retry ${i.retry}`}</span>}</Cell>
       <Cell label="Captures">{i.capture_count}</Cell>
       <Cell className="text-sm md:min-w-28 lg:w-1/2">
         {i.error && <div className="break-words text-bad">{i.error}</div>}

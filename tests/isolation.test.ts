@@ -70,6 +70,9 @@ beforeAll(async () => {
       `INSERT INTO scenarios (project_id, name, script_path, viewports) VALUES ($1, $2, $3, '{small}') RETURNING id`, [projectId, name, `${name}.mjs`])).rows[0].id;
   }
 });
+const runFolders = async () => (await readdir(os.tmpdir())).filter((f) => f.startsWith('vr-run-'));
+let foldersBefore: string[] = [];
+beforeAll(async () => { foldersBefore = await runFolders(); });
 afterAll(async () => {
   await t?.stop();
   site?.close();
@@ -129,8 +132,8 @@ describe('scenario scripts run apart from the server', () => {
     expect(text).not.toMatch(/SECRET_KEY|DATABASE_URL|GITHUB_TOKEN|ANTHROPIC/);
     expect(items.locale.diagnostics.logs).toEqual(['de-DE | 1.234,5 | 1.1.1970', 'header de-DE,de;q=0.9']);
     expect((await capturesOf(runId))[0].browser_version).toMatch(/Chrome\/\d+/);
-    // Browser profiles of finished and killed runs are gone.
-    expect((await readdir(os.tmpdir())).filter((f) => f.startsWith('vr-run-'))).toEqual([]);
+    // Browser profiles of finished and killed runs are gone. Folders from before are not ours: a server that was killed leaves one.
+    expect((await runFolders()).filter((f) => !foldersBefore.includes(f))).toEqual([]);
   });
 
   it('stores the mismatch with and without ignored areas', async () => {

@@ -17,6 +17,8 @@ export interface FlakyCheckpoint {
   retried: number;
   /** The element last seen changing while the page was captured. */
   element: string | null; selector: string | null;
+  /** For those that came and went: the elements that differed, at most three. */
+  differed: string[];
 }
 export interface ComponentHealth { component: string; changes: number; checkpoints: number; high: number; promoted: number; rejected: number; pending: number }
 export interface Insights {
@@ -24,6 +26,8 @@ export interface Insights {
   weeks: Week[];
   flaky: FlakyCheckpoint[];
   components: ComponentHealth[];
+  /** Checkpoints that do not count at the moment. */
+  setAside: { scenarioId: string; scenario: string; key: string; reason: string; until: string; by: string }[];
   /** Seconds from the end of a run to the decision on its captures, by a person. */
   review: { decided: number; median: number | null; p90: number | null; waiting: number; oldestWaiting: string | null };
   coverage: { scenarios: number; scenariosRun: number; checkpoints: number; withReference: number; ignoredAreas: number };

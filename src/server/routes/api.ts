@@ -17,9 +17,10 @@ import { registerScenarioRoutes, resolveScriptPath } from './scenarios.js';
 import { SDK_PACKAGE, SDK_PATH } from '../scripts/sdkPackage.js';
 import { registerRecorderRoutes } from './recorder.js';
 import { registerAuthRoutes } from './auth.js';
-import { createRun } from '../services/runs.js';
+import { cancelRun, createRun, retryRun } from '../services/runs.js';
 import { runOutcomes, runVerdict } from '../services/verdict.js';
 import { setStartGroup } from '../services/startGroup.js';
+import { maskUnstable, setAside, setLimits, settingsForCapture } from '../services/checkpointSettings.js';
 import { addIgnoredArea, areasForCapture, removeIgnoredArea } from '../services/ignoredAreas.js';
 import { deleteProject, deleteScenario } from '../services/projects.js';
 import { registerPhase3Routes } from './phase3.js';
@@ -352,8 +353,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     const res = await db.query(
       `SELECT r.id, r.project_id, p.name AS project_name, r.environment, r.base_url, r.status, r.cancel_requested,
               r.requested_by, r.created_at, r.started_at, r.finished_at, r.branch, r.commit_sha, r.baseline_branch,
-              (SELECT count(*)::int FROM run_items i WHERE i.run_id = r.id) AS item_total,
-              (SELECT count(*)::int FROM run_items i WHERE i.run_id = r.id AND i.status IN ('done','script_failure','infra_failure','cancelled')) AS item_finished
+              (SELECT count(*)::int FROM run_items i WHERE i.run_id = r.id AND NOT i.superseded) AS item_total,
+              (SELECT count(*)::int FROM run_items i WHERE i.run_id = r.id AND NOT i.superseded AND i.status IN ('done','script_failure','infra_failure','cancelled')) AS item_finished
          FROM runs r JOIN projects p ON p.id = r.project_id
         WHERE ($1::uuid IS NULL OR r.project_id = $1)
         ORDER BY r.created_at DESC LIMIT $2`,
@@ -372,15 +373,15 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     );
     if (!run.rows[0]) return notFound();
     const items = await db.query(
-      `SELECT i.id, i.scenario_id, s.name AS scenario_name, i.viewport, i.status, i.attempts, i.error,
+      `SELECT i.id, i.scenario_id, s.name AS scenario_name, i.viewport, i.status, i.attempts, i.error, i.retry, i.superseded,
               i.diagnostics, i.failure_sha256, i.started_at, i.finished_at,
               (SELECT count(*)::int FROM captures c WHERE c.run_item_id = i.id) AS capture_count
          FROM run_items i JOIN scenarios s ON s.id = i.scenario_id
-        WHERE i.run_id = $1 ORDER BY s.name, i.viewport`,
+        WHERE i.run_id = $1 ORDER BY s.name, i.viewport, i.retry DESC`,
       [id],
     );
     const counts = await db.query(
-      `SELECT status, count(*)::int AS n FROM captures WHERE run_id = $1 GROUP BY status`,
+      `SELECT status, count(*)::int AS n FROM captures WHERE run_id = $1 AND NOT superseded GROUP BY status`,
       [id],
     );
     return {
@@ -399,27 +400,13 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
 
   app.post('/api/runs/:id/cancel', async (req) => {
     const { id } = req.params as { id: string };
-    await withTx(db, async (tx) => {
-      const r = await tx.query(
-        `UPDATE runs SET cancel_requested = true WHERE id = $1 AND status IN ('queued', 'running') RETURNING id`,
-        [id],
-      );
-      if (!r.rows[0]) throw new ValidationError('run is not active');
-      await tx.query(
-        `UPDATE run_items SET status = 'cancelled', error = 'cancelled before start', finished_at = now()
-          WHERE run_id = $1 AND status = 'queued'`,
-        [id],
-      );
-      await audit(tx, reviewer(req), 'run.cancel', id, {});
-    });
-    // Finalise immediately when nothing is still running; otherwise the worker finalises it.
-    await db.query(
-      `UPDATE runs r SET status = 'cancelled', finished_at = now()
-        WHERE r.id = $1 AND r.status IN ('queued', 'running')
-          AND NOT EXISTS (SELECT 1 FROM run_items i WHERE i.run_id = r.id AND i.status = 'running')`,
-      [id],
-    );
+    await withTx(db, (tx) => cancelRun(tx, uuid.parse(id), reviewer(req)));
     return { ok: true };
+  });
+
+  app.post('/api/runs/:id/retry', async (req) => {
+    const id = uuid.parse((req.params as { id: string }).id);
+    return (await withTx(db, (tx) => retryRun(tx, id, reviewer(req)))) ?? notFound();
   });
 
   // ---------- Captures ----------
@@ -430,6 +417,10 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       scenarioId: uuid.optional(),
       status: z.string().optional(),
       reviewStatus: z.string().optional(),
+      /** true: only captures of checkpoints that were set aside; false: only the others. */
+      aside: z.enum(['true', 'false']).optional(),
+      /** true: only captures that a retry has replaced. They are left out otherwise. */
+      superseded: z.enum(['true', 'false']).default('false'),
       viewport: z.string().optional(),
       minMismatchPct: z.coerce.number().min(0).optional(),
       severity: z.enum(SEVERITIES).optional(),
@@ -447,6 +438,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     if (q.status) add('c.status = ?', q.status);
     if (q.reviewStatus) add('c.review_status = ?', q.reviewStatus);
     if (q.viewport) add('c.viewport = ?', q.viewport);
+    where.push(q.superseded === 'true' ? 'c.superseded' : 'NOT c.superseded');
+    if (q.aside) where.push(`c.aside IS ${q.aside === 'true' ? 'NOT ' : ''}NULL`);
     if (q.severity) add('c.severity = ?', q.severity);
     if (q.minMismatchPct !== undefined) add('c.mismatch_pct >= ?', q.minMismatchPct);
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -464,7 +457,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
               c.mismatch_pixels, c.mismatch_pct, c.raw_mismatch_pixels, c.regions, c.mask_regions, c.duration_ms, c.created_at, c.comparison->'alignment' AS alignment, c.comparison->'ignoreRegions' AS ignore_regions,
               cd.key, s.id AS scenario_id, s.name AS scenario_name, s.tags, p.id AS project_id, p.name AS project_name,
               i.error AS item_error, c.stability->>'reason' AS unstable_reason,
-              c.baseline, c.change_signature, r.branch, r.baseline_branch, c.severity, c.component,
+              c.baseline, c.change_signature, r.branch, r.baseline_branch, c.severity, c.component, c.aside, c.superseded, i.retry,
               c.explanation->'changes'->0->>'detail' AS change_detail, c.explanation->'changes'->0->>'element' AS change_element,
               -- A branch without its own reference is still measured against what it was compared with.
               COALESCE(h.current_revision, CASE WHEN r.baseline_branch <> '' THEN c.reference_revision END) AS head_revision,
@@ -512,6 +505,26 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
   });
   app.delete('/api/ignored-areas/:id', async (req) => {
     return (await removeIgnoredArea(db, uuid.parse((req.params as { id: string }).id), reviewer(req))) ? { ok: true } : notFound();
+  });
+
+  // How strictly the checkpoint of a capture is compared, and whether it counts at the moment.
+  const captureOf = (req: { params: unknown }) => uuid.parse((req.params as { id: string }).id);
+  app.get('/api/captures/:id/checkpoint', async (req) => (await settingsForCapture(db, captureOf(req))) ?? notFound());
+  app.put('/api/captures/:id/limits', async (req) => {
+    const body = z.object({
+      maxMismatchPct: z.number().min(0).max(100).nullable(), colorThreshold: z.number().min(0).max(1).nullable(), reason: z.string().trim().max(300).default(''),
+    }).parse(req.body);
+    return (await setLimits(db, captureOf(req), body, reviewer(req))) ?? notFound();
+  });
+  app.put('/api/captures/:id/aside', async (req) => {
+    const body = z.object({ until: z.iso.date(), reason: z.string().trim().max(300) }).parse(req.body);
+    return (await setAside(db, captureOf(req), body, reviewer(req))) ?? notFound();
+  });
+  app.delete('/api/captures/:id/aside', async (req) => (await setAside(db, captureOf(req), null, reviewer(req))) ?? notFound());
+  // Changes the scenario's script, so it needs an editor.
+  app.post('/api/captures/:id/mask', async (req) => {
+    const { selector } = z.object({ selector: z.string().min(1).max(500) }).parse(req.body);
+    return (await maskUnstable(db, config, captureOf(req), selector, reviewer(req))) ?? notFound();
   });
 
   // UI clean-up prompt for a capture. mode=ai sends the screenshot to Claude (server-side); mode=template needs no network.
@@ -599,7 +612,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       const r = await tx.query(
         `UPDATE captures SET review_status = $2, review_comment = $3, reviewed_by = $4,
                 reviewed_at = CASE WHEN $2 = 'pending' THEN NULL ELSE now() END
-          WHERE id = ANY($1::uuid[]) AND review_status <> 'promoted' RETURNING id`,
+          WHERE id = ANY($1::uuid[]) AND review_status <> 'promoted' AND NOT superseded RETURNING id`,
         [body.captureIds, body.decision, body.comment, reviewer(req)],
       );
       await audit(tx, reviewer(req), 'capture.review', `captures:${body.captureIds.length}`, { decision: body.decision });

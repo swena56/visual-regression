@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as RMouseEvent } from 'react';
-import { promptDialog } from '../components/Dialogs';
+import { confirmDialog, promptDialog } from '../components/Dialogs';
 import { ResizeHandle } from '../components/ResizeHandle';
 import { UiPromptDialog } from '../components/UiPromptDialog';
 import { api, artifactUrl } from '../lib/api';
 import { plural } from '../lib/format';
 import { modalOpen } from '../lib/modal';
 import { useIsPhone, useIsWide, usePersisted, useTitle, type Navigate } from '../lib/prefs';
+import { CheckpointDialog } from '../review/CheckpointDialog';
 import { CaptureList, type Filters } from '../review/CaptureList';
 import { DecisionBar } from '../review/DecisionBar';
 import { DetailsPanel } from '../review/DetailsPanel';
@@ -21,12 +22,14 @@ import { Stage } from '../review/Stage';
 import { PHONE_MODES, Toolbar } from '../review/Toolbar';
 import { cx, Button, EmptyState, IconButton, Menu, Notice, Sheet, StatusBadge, statusLabel } from '../ui';
 
-export function ReviewPage({ initialRunId, captureId, selectNew = false, navigate }: {
+export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeRetry = false, navigate }: {
   initialRunId: string | null; navigate: Navigate;
   /** The open capture. On a phone, no capture means the list. */
   captureId: string | null;
   /** Opened from a run's "Review new screenshots": show the captures without a reference, all selected, ready to promote. */
   selectNew?: boolean;
+  /** Open with the captures that a retry replaced. */
+  beforeRetry?: boolean;
 }) {
   // Opens the scenario studio (script editor) on the Projects page for the scenario that produced a capture.
   const phone = useIsPhone();
@@ -48,6 +51,7 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [promote, setPromote] = useState<{ ids: string[]; approveFirst: boolean } | null>(null);
+  const [settingsFor, setSettingsFor] = useState<CaptureRow | null>(null);
   const [uiPromptFor, setUiPromptFor] = useState<CaptureRow | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [help, setHelp] = useState(false);
@@ -132,6 +136,7 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
 
   const newPending = useRef(selectNew);
   useEffect(() => { if (newPending.current) setQuick('missing'); }, [setQuick]);
+  useEffect(() => { if (beforeRetry) setQuick('superseded'); }, [beforeRetry, setQuick]);
   useEffect(() => {
     // Wait for the filtered list: the first response may still hold every capture of the run.
     if (!newPending.current || quick !== 'missing' || !rows.length || rows.some((r) => r.status !== 'missing_reference' || r.run_id !== runId)) return;
@@ -298,7 +303,7 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
   const nextUnreviewed = (fromId: string | null, skip: Set<string>): string | null => {
     const start = fromId ? allOrder.findIndex((r) => r.id === fromId) : -1;
     const ordered = [...allOrder.slice(start + 1), ...allOrder.slice(0, start + 1)];
-    return ordered.find((r) => r.review_status === 'pending' && !skip.has(r.id))?.id ?? null;
+    return ordered.find((r) => r.review_status === 'pending' && !r.aside && !skip.has(r.id))?.id ?? null;
   };
   const advance = (skip: Set<string>) => {
     if (!guided || !showCapture) return;
@@ -347,6 +352,17 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
       return;
     }
     setPromote({ ids: targetEligible.map((r) => r.id), approveFirst });
+  };
+
+  /** Masks an element that keeps the page from settling: in the scenario's steps, or by saying what to write. */
+  const maskElement = async (r: CaptureRow, selector: string) => {
+    if (!(await confirmDialog({ title: `Mask ${selector}?`, confirmLabel: 'Mask it', message: `The capture step "${r.key}" gets this mask, as a new revision of the script. Whatever is masked is no longer checked, on every screen size.\n\nIf the checkpoint has a reference, the next run shows the mask as a change. Promote that once.` }))) return;
+    try {
+      const m = await api<{ added: true; revision: number } | { added: false; where: string; line: string }>(`/api/captures/${r.id}/mask`, { body: { selector } });
+      setError(null);
+      setNotice(m.added ? `Masked in "${r.key}" (script revision ${m.revision}). Run the scenario again to see the effect.` : null);
+      if (!m.added && (await confirmDialog({ title: 'Add this mask by hand', confirmLabel: 'Open the scenario', message: `It is not added for you, because it belongs in ${m.where}.\n\nAdd:\n${m.line}` }))) openScript(r);
+    } catch (e) { setError((e as Error).message); }
   };
 
   /** Points at an area of the images. On a small screen the details lie over them, so they close. */
@@ -511,6 +527,7 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
                       { label: 'UI clean-up prompt', keys: phone ? undefined : 'u', onSelect: () => setUiPromptFor(active) },
                       ...(phone ? [] : [{ label: fullscreen ? 'Exit full screen' : 'Full screen', keys: 'f', onSelect: () => setFullscreen((f) => !f) }]),
                       ...(active.current_sha256 && active.width ? [{ label: 'Ignore part of this page', onSelect: () => draw(active.id) }] : []),
+                      { label: 'Limits and setting aside', onSelect: () => setSettingsFor(active) },
                       'separator' as const,
                       { label: 'Go to the next capture after a decision', checked: guided, onSelect: () => setGuided(!guided) },
                       ...(phone ? [] : [{ label: 'Keyboard shortcuts', keys: '?', onSelect: () => setHelp(true) }]),
@@ -521,6 +538,8 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
                 {/* These bear on the decision, so they stay in view and are not moved to the details. */}
                 <div className="mt-1 space-y-1 empty:hidden">
                   {!drawing && <ChangeSummary c={active} detail={detail} region={region} onDetails={openDetails} />}
+                  {active.superseded && <Notice tone="info">From before a retry of its run. The retry counts instead, so this one cannot be approved.</Notice>}
+                  {active.aside && <Notice tone="info">Set aside until {active.aside.until} by {active.aside.by}: {active.aside.reason}. This capture does not count in its run.</Notice>}
                   {active.status === 'unstable' && <Notice tone="warn">Unstable: {active.unstable_reason}. {detail?.stability.elements?.[0] && <>Most likely <b className="font-medium">{detail.stability.elements[0].element}</b>: {detail.stability.elements[0].cause}. </>}It cannot be promoted. Fix the page or script rather than raising thresholds.</Notice>}
                   {(active.status === 'script_failure' || active.status === 'infra_failure') && <Notice tone="bad">{active.item_error}</Notice>}
                   {!isCurrentReference(active) && active.head_revision !== null && active.head_revision > active.reference_revision && (
@@ -548,7 +567,7 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
                     regionCmd={regionCmd} onRegion={setRegion} opacity={opacity} split={split} onSplit={setSplit} paneSplit={paneSplit} onPaneSplit={setPaneSplit} maskView={maskView}
                     drawing={drawing ? { areas: ignored, draft, onDraft: setDraft } : null} />
                 </div>
-                {wide && detailsPinned && <aside aria-label="Details" className="w-80 shrink-0 overflow-auto border-l border-line"><DetailsPanel c={active} detail={detail} onShow={showArea} onEditScript={() => openScript(active)} /></aside>}
+                {wide && detailsPinned && <aside aria-label="Details" className="w-80 shrink-0 overflow-auto border-l border-line"><DetailsPanel c={active} detail={detail} onShow={showArea} onEditScript={() => openScript(active)} onMask={(sel) => void maskElement(active, sel)} /></aside>}
               </div>
               {!drawing && decision}
             </>
@@ -561,7 +580,8 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, navigat
         </section>
       )}
 
-      {detailsSheet && active && <Sheet title="Details" onClose={() => setDetailsSheet(false)}><DetailsPanel c={active} detail={detail} onShow={showArea} onEditScript={() => openScript(active)} /></Sheet>}
+      {detailsSheet && active && <Sheet title="Details" onClose={() => setDetailsSheet(false)}><DetailsPanel c={active} detail={detail} onShow={showArea} onEditScript={() => openScript(active)} onMask={(sel) => void maskElement(active, sel)} /></Sheet>}
+      {settingsFor && <CheckpointDialog c={settingsFor} onClose={() => setSettingsFor(null)} onSaved={(m) => { setSettingsFor(null); setError(null); setNotice(m); }} />}
       {uiPromptFor && (
         <UiPromptDialog captureId={uiPromptFor.id} title={`${uiPromptFor.scenario_name} / ${uiPromptFor.key} (${uiPromptFor.viewport})`}
           screenshotSha={uiPromptFor.current_sha256} onClose={() => setUiPromptFor(null)} />

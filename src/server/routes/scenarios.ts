@@ -42,15 +42,17 @@ export async function saveScript(
   db: Db,
   config: Config,
   scenario: { id: string; script_path: string },
-  content: string,
+  /** The new script, or a function that makes it once the scenario is locked. */
+  source: string | (() => Promise<string>),
   actor: string,
   comment: string,
   extra?: (tx: Tx) => Promise<void>,
 ): Promise<{ revision: number; mode: 'visual' | 'code' }> {
   const file = resolveScriptPath(config.scriptsDir, scenario.script_path);
-  const mode = readScript(content).mode;
   return withTx(db, async (tx) => {
     await tx.query('SELECT id FROM scenarios WHERE id = $1 FOR UPDATE', [scenario.id]);
+    const content = typeof source === 'string' ? source : await source();
+    const mode = readScript(content).mode;
     if (extra) await extra(tx);
     const next = await tx.query<{ n: number }>(
       'SELECT COALESCE(MAX(revision), 0) + 1 AS n FROM script_revisions WHERE scenario_id = $1', [scenario.id]);

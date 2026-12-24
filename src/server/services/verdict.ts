@@ -22,7 +22,13 @@ export interface RunVerdict {
   missingReferences: MissingReference[];
   /** Changes nobody has decided on, the most severe first. At most 50; `captureCounts` has the total. */
   changes: ChangedCapture[];
+  /** Captures that do not decide this run, because their checkpoint was set aside when they were taken. */
+  setAside: AsideCapture[];
+  /** Scenario runs that failed or were unstable at first, and passed when they were repeated. */
+  passedOnRetry: { scenario: string; viewport: string; retry: number }[];
 }
+
+export interface AsideCapture { captureId: string; scenario: string; key: string; viewport: string; status: string; reason: string; until: string; by: string }
 
 export interface ChangedCapture {
   captureId: string; scenario: string; key: string; viewport: string; mismatchPct: number | null;
@@ -54,9 +60,9 @@ async function missingReferences(db: Db, runIds: string[]): Promise<(MissingRefe
         AND h.browser_key IN (SELECT browser_key FROM run_items WHERE run_id = r.id)
         AND EXISTS (SELECT 1 FROM reference_revisions v WHERE v.head_id = h.id AND v.revision = 1 AND v.created_at <= r.created_at)
         AND NOT EXISTS (SELECT 1 FROM captures c WHERE c.run_id = r.id AND c.capture_definition_id = d.id
-                           AND c.viewport = h.viewport AND c.browser_key = h.browser_key)
+                           AND c.viewport = h.viewport AND c.browser_key = h.browser_key AND NOT c.superseded)
         AND NOT EXISTS (SELECT 1 FROM run_items i WHERE i.run_id = r.id AND i.scenario_id = s.id
-                           AND i.viewport = h.viewport AND i.status <> 'done')
+                           AND i.viewport = h.viewport AND i.status <> 'done' AND NOT i.superseded)
       ORDER BY s.name, d.key, h.viewport`, [runIds])).rows;
 }
 
@@ -66,22 +72,28 @@ async function missingReferences(db: Db, runIds: string[]): Promise<(MissingRefe
  * later fails it until this function says otherwise. Returns null when the run does not exist.
  */
 export async function runVerdict(db: Db, runId: string): Promise<RunVerdict | null> {
-  const run = (await db.query<{ status: string; cancel_requested: boolean }>(
-    'SELECT status, cancel_requested FROM runs WHERE id = $1', [runId])).rows[0];
+  const run = (await db.query<{ status: string; cancel_requested: boolean; replaced_by: string | null }>(
+    'SELECT status, cancel_requested, replaced_by FROM runs WHERE id = $1', [runId])).rows[0];
   if (!run) return null;
-  const captures = (await db.query<{ status: string; n: number; px: string }>(
-    'SELECT status, count(*)::int AS n, COALESCE(sum(mismatch_pixels), 0) AS px FROM captures WHERE run_id = $1 GROUP BY status ORDER BY status', [runId])).rows;
-  const items = (await db.query<{ scenario: string; viewport: string; status: string; error: string | null }>(
-    `SELECT s.name AS scenario, i.viewport, i.status, i.error
+  const captures = (await db.query<{ status: string; n: number; px: string; counted: number }>(
+    'SELECT status, count(*)::int AS n, count(*) FILTER (WHERE aside IS NULL)::int AS counted, COALESCE(sum(mismatch_pixels), 0) AS px FROM captures WHERE run_id = $1 AND NOT superseded GROUP BY status ORDER BY status', [runId])).rows;
+  const items = (await db.query<{ scenario: string; viewport: string; status: string; error: string | null; retry: number; clean: boolean }>(
+    `SELECT s.name AS scenario, i.viewport, i.status, i.error, i.retry,
+            NOT EXISTS (SELECT 1 FROM captures c WHERE c.run_item_id = i.id AND c.status <> 'passed') AS clean
        FROM run_items i JOIN scenarios s ON s.id = i.scenario_id
-      WHERE i.run_id = $1 ORDER BY s.name, i.viewport`, [runId])).rows;
+      WHERE i.run_id = $1 AND NOT i.superseded ORDER BY s.name, i.viewport`, [runId])).rows;
 
   const changes = (await db.query<ChangedCapture>(
     `SELECT c.id AS "captureId", s.name AS scenario, d.key, c.viewport, c.mismatch_pct AS "mismatchPct", c.severity, c.component,
             (c.explanation->'changes'->0->>'element') || ': ' || (c.explanation->'changes'->0->>'detail') AS summary
        FROM captures c JOIN capture_definitions d ON d.id = c.capture_definition_id JOIN scenarios s ON s.id = d.scenario_id
-      WHERE c.run_id = $1 AND c.status = 'visual_change' AND c.review_status = 'pending'
+      WHERE c.run_id = $1 AND c.status = 'visual_change' AND c.review_status = 'pending' AND c.aside IS NULL AND NOT c.superseded
       ORDER BY array_position(ARRAY['high', 'medium', 'low'], c.severity) NULLS LAST, c.mismatch_pct DESC, s.name, d.key, c.viewport LIMIT 50`, [runId])).rows;
+
+  const setAside = (await db.query<AsideCapture>(
+    `SELECT c.id AS "captureId", s.name AS scenario, d.key, c.viewport, c.status, c.aside->>'reason' AS reason, c.aside->>'until' AS until, c.aside->>'by' AS by
+       FROM captures c JOIN capture_definitions d ON d.id = c.capture_definition_id JOIN scenarios s ON s.id = d.scenario_id
+      WHERE c.run_id = $1 AND c.aside IS NOT NULL AND NOT c.superseded ORDER BY s.name, d.key, c.viewport`, [runId])).rows;
 
   const itemCounts: Record<string, number> = {};
   for (const i of items) itemCounts[i.status] = (itemCounts[i.status] ?? 0) + 1;
@@ -89,16 +101,19 @@ export async function runVerdict(db: Db, runId: string): Promise<RunVerdict | nu
     captureCounts: Object.fromEntries(captures.map((c) => [c.status, c.n])),
     mismatchPixels: captures.reduce((sum, c) => sum + Number(c.px), 0),
     itemCounts,
-    failedItems: items.filter((i) => i.status === 'script_failure' || i.status === 'infra_failure'),
+    failedItems: items.filter((i) => i.status === 'script_failure' || i.status === 'infra_failure').map(({ scenario, viewport, status, error }) => ({ scenario, viewport, status, error })),
     changes,
+    setAside,
+    passedOnRetry: items.filter((i) => i.retry > 0 && i.status === 'done' && i.clean).map(({ scenario, viewport, retry }) => ({ scenario, viewport, retry })),
   };
   if (run.status === 'queued' || run.status === 'running') {
     return { verdict: 'pending', reasons: ['the run has not finished'], ...base, missingReferences: [] };
   }
+  if (run.replaced_by) return { verdict: 'incomplete', reasons: ['replaced by a run for a newer commit'], ...base, missingReferences: [] };
   const missing = (await missingReferences(db, [runId])).map(({ runId: _run, ...m }) => m);
 
   const problems = [
-    ...captures.filter((c) => c.status !== 'passed').map((c) => `${c.n} capture(s): ${c.status}`),
+    ...captures.filter((c) => c.status !== 'passed' && c.counted > 0).map((c) => `${c.counted} capture(s): ${c.status}`),
     ...Object.entries(itemCounts).filter(([s]) => s === 'script_failure' || s === 'infra_failure').map(([s, n]) => `${n} scenario run(s): ${s}`),
   ];
   const unfinished = items.filter((i) => !['done', 'script_failure', 'infra_failure'].includes(i.status)).length;
@@ -107,6 +122,7 @@ export async function runVerdict(db: Db, runId: string): Promise<RunVerdict | nu
   if (unfinished > 0) gaps.push(`${unfinished} of ${items.length} scenario run(s) did not finish`);
   // A failed script explains a run without captures; otherwise an empty run checked nothing.
   if (captures.length === 0 && base.failedItems.length === 0) gaps.push('the run took no captures');
+  else if (base.failedItems.length === 0 && captures.every((c) => c.counted === 0)) gaps.push('every page it captured is set aside');
   if (missing.length > 0) gaps.push(`${missing.length} approved page(s) were not captured`);
 
   return { verdict: gaps.length ? 'incomplete' : problems.length ? 'fail' : 'pass', reasons: [...gaps, ...problems], ...base, missingReferences: missing };
@@ -125,21 +141,23 @@ export interface RunOutcome {
   failed: number;
   /** Approved pages the run did not capture. */
   missing: number;
+  /** Captures left out of all this, because their checkpoint was set aside. */
+  setAside: number;
 }
 
 /** The outcome of several runs at once. Like the verdict, a run only passes when nothing speaks against it. */
 export async function runOutcomes(db: Db, runIds: string[]): Promise<Map<string, RunOutcome>> {
   if (!runIds.length) return new Map();
-  const rows = (await db.query<{ id: string; status: string; cancel_requested: boolean; captures: number; to_review: number; not_promoted: number; items: number; done: number; failed: number }>(
-    `SELECT r.id, r.status, r.cancel_requested, c.captures, c.to_review, c.not_promoted, i.items, i.done, i.failed
+  const rows = (await db.query<{ id: string; status: string; cancel_requested: boolean; captures: number; to_review: number; not_promoted: number; aside: number; items: number; done: number; failed: number }>(
+    `SELECT r.id, r.status, r.cancel_requested, c.captures, c.to_review, c.not_promoted, c.aside, i.items, i.done, i.failed
        FROM runs r,
-            LATERAL (SELECT count(*)::int AS captures,
-                            count(*) FILTER (WHERE status <> 'passed' AND review_status = 'pending')::int AS to_review,
-                            count(*) FILTER (WHERE status <> 'passed' AND review_status IN ('approved', 'rejected'))::int AS not_promoted
-                       FROM captures WHERE run_id = r.id) c,
+            LATERAL (SELECT count(*) FILTER (WHERE aside IS NULL)::int AS captures, count(*) FILTER (WHERE aside IS NOT NULL)::int AS aside,
+                            count(*) FILTER (WHERE status <> 'passed' AND review_status = 'pending' AND aside IS NULL)::int AS to_review,
+                            count(*) FILTER (WHERE status <> 'passed' AND review_status IN ('approved', 'rejected') AND aside IS NULL)::int AS not_promoted
+                       FROM captures WHERE run_id = r.id AND NOT superseded) c,
             LATERAL (SELECT count(*)::int AS items, count(*) FILTER (WHERE status = 'done')::int AS done,
                             count(*) FILTER (WHERE status IN ('script_failure', 'infra_failure'))::int AS failed
-                       FROM run_items WHERE run_id = r.id) i
+                       FROM run_items WHERE run_id = r.id AND NOT superseded) i
       WHERE r.id = ANY($1)`, [runIds])).rows;
   const missing = new Map<string, number>();
   for (const m of await missingReferences(db, rows.filter((r) => r.status === 'completed').map((r) => r.id))) {
@@ -152,6 +170,6 @@ export async function runOutcomes(db: Db, runIds: string[]): Promise<Map<string,
       : r.failed > 0 ? 'failed'
       : absent > 0 || r.done < r.items || r.captures === 0 ? 'incomplete'
       : r.to_review > 0 ? 'needs_review' : r.not_promoted > 0 ? 'reviewed' : 'passed';
-    return [r.id, { outcome, toReview: r.to_review, notPromoted: r.not_promoted, failed: r.failed, missing: absent }];
+    return [r.id, { outcome, toReview: r.to_review, notPromoted: r.not_promoted, failed: r.failed, missing: absent, setAside: r.aside }];
   }));
 }

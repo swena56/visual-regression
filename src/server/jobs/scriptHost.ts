@@ -297,9 +297,9 @@ async function checkpoint(page: Page, job: ScenarioJob, key: string, opts: Captu
   const ignoreRegions = [...(opts.ignoreRegions ?? []), ...reference.ignoreRegions];
   const comparison = report.stable && reference.image
     ? await compareImages(frame, reference.image, {
-      colorThreshold: job.comparison.colorThreshold,
-      includeAntialiasing: job.comparison.includeAntialiasing,
-      diffColor: job.comparison.diffColor,
+      colorThreshold: reference.comparison.colorThreshold,
+      includeAntialiasing: reference.comparison.includeAntialiasing,
+      diffColor: reference.comparison.diffColor,
       ignoreRegions,
     })
     : null;

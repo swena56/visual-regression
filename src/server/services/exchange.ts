@@ -32,6 +32,9 @@ const Bundle = z.object({
       key: z.string().min(1).max(80), viewport: z.string().min(1), reason: z.string().max(300).default(''),
       x: z.number().int().min(0), y: z.number().int().min(0), width: z.number().int().min(1), height: z.number().int().min(1),
     })).max(5000).default([]),
+    limits: z.array(z.object({
+      key: z.string().min(1).max(80), maxMismatchPct: z.number().min(0).max(100).nullable(), colorThreshold: z.number().min(0).max(1).nullable(), reason: z.string().max(300).default(''),
+    })).max(500).default([]),
     references: z.array(z.object({
       key: z.string().min(1).max(80),
       viewport: z.string().min(1),
@@ -77,9 +80,12 @@ export async function exportProject(
     const ignoredAreas = (await db.query(
       `SELECT d.key, a.viewport, a.reason, a.x, a.y, a.width, a.height FROM ignored_areas a JOIN capture_definitions d ON d.id = a.capture_definition_id
         WHERE d.scenario_id = $1 ORDER BY d.key, a.viewport, a.created_at, a.id`, [s.id])).rows;
+    const limits = (await db.query(
+      `SELECT key, max_mismatch_pct AS "maxMismatchPct", color_threshold AS "colorThreshold", COALESCE(limits_reason, '') AS reason FROM capture_definitions
+        WHERE scenario_id = $1 AND (max_mismatch_pct IS NOT NULL OR color_threshold IS NOT NULL) ORDER BY key`, [s.id])).rows;
     out.push({
       name: s.name, scriptPath: s.script_path, tags: s.tags, viewports: s.viewports, script, startGroup: s.start_group,
-      captures: [...new Set(caps.map((c) => c.key))], ignoredAreas, references,
+      captures: [...new Set(caps.map((c) => c.key))], ignoredAreas, limits, references,
     });
   }
   return {
@@ -157,6 +163,11 @@ export async function importProject(
           await tx.query(
             `INSERT INTO ignored_areas (capture_definition_id, viewport, x, y, width, height, reason, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
             [defId, a.viewport, a.x, a.y, a.width, a.height, a.reason, actor]);
+        }
+        for (const l of s.limits) {
+          if (!defs.has(l.key)) throw new ValidationError(`the limits of "${l.key}" have no matching capture in scenario "${s.name}"`);
+          await tx.query('UPDATE capture_definitions SET max_mismatch_pct = $2, color_threshold = $3, limits_reason = $4, limits_by = $5 WHERE id = $1',
+            [defs.get(l.key), l.maxMismatchPct, l.colorThreshold, l.reason, actor]);
         }
         for (const ref of s.references) {
           const defId = defs.get(ref.key);

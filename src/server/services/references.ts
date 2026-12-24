@@ -39,6 +39,7 @@ interface CaptureForPromotion {
   stability: { scriptRevision?: string };
   browser_version: string | null;
   /** The branch whose references the run uses, and the branch of the reference it was compared with ('' = default). */
+  superseded: boolean;
   baseline_branch: string;
   reference_branch: string | null;
   run_status: string;
@@ -49,7 +50,7 @@ const ELIGIBLE_STATUSES = new Set(['visual_change', 'missing_reference']);
 /** Preview: what would happen for each capture, without writing anything. */
 export async function previewPromotion(db: Db, captureIds: string[]) {
   const res = await db.query(
-    `SELECT c.id, c.status, c.review_status, c.viewport, c.browser_key, c.reference_revision,
+    `SELECT c.id, c.status, c.superseded, c.review_status, c.viewport, c.browser_key, c.reference_revision,
             c.reference_sha256, c.current_sha256, c.reference_head_id, c.mismatch_pct,
             c.stability->>'scriptRevision' AS script_revision,
             r.status AS run_status, s.name AS scenario_name, cd.key AS capture_key,
@@ -68,6 +69,7 @@ export async function previewPromotion(db: Db, captureIds: string[]) {
     const reasons: string[] = [];
     if (!ELIGIBLE_STATUSES.has(c.status)) reasons.push(`status "${c.status}" cannot be promoted`);
     if (c.run_status !== 'completed') reasons.push('run has not completed');
+    if (c.superseded) reasons.push('replaced by a retry');
     if (!c.current_sha256) reasons.push('no captured image');
     if (c.review_status === 'promoted') reasons.push('already promoted');
     const currentHead = c.head_revision ?? 0;
@@ -119,6 +121,10 @@ export async function promoteCaptures(db: Db, req: PromotionRequest): Promise<Pr
       const cap = await loadCaptureForUpdate(tx, item.captureId);
       if (!cap) {
         problems.push({ captureId: item.captureId, reason: 'capture not found' });
+        continue;
+      }
+      if (cap.superseded) {
+        problems.push({ captureId: item.captureId, reason: 'replaced by a retry' });
         continue;
       }
       if (!ELIGIBLE_STATUSES.has(cap.status)) {
@@ -195,7 +201,7 @@ export async function promoteCaptures(db: Db, req: PromotionRequest): Promise<Pr
 
 async function loadCaptureForUpdate(tx: Tx | PoolClient, captureId: string): Promise<CaptureForPromotion | null> {
   const res = await tx.query<CaptureForPromotion>(
-    `SELECT c.id, c.run_id, c.status, c.review_status, c.capture_definition_id, c.viewport, c.browser_key,
+    `SELECT c.id, c.run_id, c.status, c.superseded, c.review_status, c.capture_definition_id, c.viewport, c.browser_key,
             c.reference_head_id, c.reference_revision, c.reference_sha256, c.current_sha256, c.stability, c.browser_version,
             r.status AS run_status, r.baseline_branch, (SELECT h.branch FROM reference_heads h WHERE h.id = c.reference_head_id) AS reference_branch
        FROM captures c JOIN runs r ON r.id = c.run_id

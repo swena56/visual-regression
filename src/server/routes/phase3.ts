@@ -34,19 +34,19 @@ export function registerPhase3Routes(app: FastifyInstance, deps: { db: Db; store
          waiting.pending_review, waiting.review_run_id,
          (SELECT row_to_json(x) FROM (
             SELECT r.id, r.environment, r.status, r.requested_by, r.created_at, r.finished_at,
-                   (SELECT count(*)::int FROM run_items i WHERE i.run_id = r.id) AS items
+                   (SELECT count(*)::int FROM run_items i WHERE i.run_id = r.id AND NOT i.superseded) AS items
             FROM runs r WHERE r.project_id = p.id ORDER BY r.created_at DESC LIMIT 1) x) AS last_run
        FROM projects p,
             -- What waits for review, and the newest run it is in: the last run may cover other pages.
             LATERAL (SELECT count(*)::int AS pending_review, (array_agg(latest.run_id ORDER BY latest.created_at DESC))[1] AS review_run_id FROM (
-            SELECT DISTINCT ON (r.baseline_branch, c.capture_definition_id, c.viewport, c.browser_key) c.review_status, c.status, c.run_id, r.created_at
+            SELECT DISTINCT ON (r.baseline_branch, c.capture_definition_id, c.viewport, c.browser_key) c.review_status, c.status, c.aside, c.run_id, r.created_at
               FROM captures c JOIN runs r ON r.id = c.run_id
               JOIN capture_definitions d ON d.id = c.capture_definition_id JOIN scenarios s ON s.id = d.scenario_id
-             WHERE r.project_id = p.id AND s.archived_at IS NULL
+             WHERE r.project_id = p.id AND s.archived_at IS NULL AND NOT c.superseded
                -- Branches are merged or abandoned sooner or later; old ones no longer wait for anyone.
                AND (r.baseline_branch = '' OR r.created_at > now() - interval '14 days')
              ORDER BY r.baseline_branch, c.capture_definition_id, c.viewport, c.browser_key, c.created_at DESC, c.id DESC) latest
-           WHERE latest.review_status = 'pending'
+           WHERE latest.review_status = 'pending' AND latest.aside IS NULL
              AND latest.status IN ('visual_change', 'missing_reference', 'unstable')) waiting
       WHERE p.archived_at IS NULL ORDER BY p.name`);
     const schedules = await db.query(

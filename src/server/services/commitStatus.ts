@@ -15,16 +15,17 @@ const REQUEST_TIMEOUT_MS = 10_000;
 export async function commitState(db: Db, runId: string): Promise<{ state: CommitState; description: string } | null> {
   const v = await runVerdict(db, runId);
   if (!v) return null;
+  const aside = (v.passedOnRetry.length ? `, ${v.passedOnRetry.length} passed on retry` : '') + (v.setAside.length ? `, ${v.setAside.length} set aside` : '');
   const total = Object.values(v.captureCounts).reduce((a, b) => a + b, 0);
   if (v.verdict === 'pending') return { state: 'pending', description: 'Visual tests are running' };
-  if (v.verdict === 'pass') return { state: 'success', description: `${total} capture(s), no changes` };
+  if (v.verdict === 'pass') return { state: 'success', description: `${total} capture(s), no changes${aside}` };
   if (v.verdict === 'incomplete') return { state: 'error', description: `No result: ${v.reasons.join('; ')}` };
   const open = (await db.query<{ n: number }>(
-    `SELECT count(*)::int AS n FROM captures WHERE run_id = $1 AND status <> 'passed' AND review_status <> 'promoted'`, [runId])).rows[0].n;
+    `SELECT count(*)::int AS n FROM captures WHERE run_id = $1 AND status <> 'passed' AND review_status <> 'promoted' AND aside IS NULL AND NOT superseded`, [runId])).rows[0].n;
   if (open === 0 && v.failedItems.length === 0) {
-    return { state: 'success', description: `${total - (v.captureCounts.passed ?? 0)} change(s) approved, ${total} capture(s) in total` };
+    return { state: 'success', description: `Changes approved, ${total} capture(s) in total${aside}` };
   }
-  return { state: 'failure', description: open ? `${open} of ${total} capture(s) need review` : v.reasons.join('; ') };
+  return { state: 'failure', description: open ? `${open} of ${total} capture(s) need review${aside}` : v.reasons.join('; ') };
 }
 
 /**

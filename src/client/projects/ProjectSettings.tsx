@@ -40,11 +40,12 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
   const [vars, setVars] = useState<{ name: string; value: string }[]>([]);
   const [defaultBranch, setDefaultBranch] = useState('main');
   const [carryOver, setCarryOver] = useState(false);
+  const [replaceOld, setReplaceOld] = useState(true);
   const [busy, setBusy] = useState(false);
 
-  const { environments: e0, retentionDays, frozenTime: f0, randomSeed, comparison, defaultBranch: b0, carryOverApprovals } = project.settings;
+  const { environments: e0, retentionDays, frozenTime: f0, randomSeed, comparison, defaultBranch: b0, carryOverApprovals, replaceOutdatedRuns } = project.settings;
   const { viewports: v0, timezone: tz0, locale: l0, stability: s0, scriptTimeoutMs: t0 } = project.settings;
-  const stored = JSON.stringify([v0, tz0, l0, s0, t0, e0, retentionDays, f0, randomSeed, comparison, project.settings.env, b0, carryOverApprovals]);
+  const stored = JSON.stringify([v0, tz0, l0, s0, t0, e0, retentionDays, f0, randomSeed, comparison, project.settings.env, b0, carryOverApprovals, replaceOutdatedRuns]);
   useEffect(() => {
     setEnvs(Object.entries(project.settings.environments).map(([name, e]) => ({ name, baseUrl: e.baseUrl })));
     setScreens(Object.entries(v0).map(([name, v]) => ({ name, width: String(v.width), height: String(v.height) })));
@@ -60,6 +61,7 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
     setVars(Object.entries(project.settings.env).map(([name, value]) => ({ name, value })));
     setDefaultBranch(project.settings.defaultBranch);
     setCarryOver(project.settings.carryOverApprovals);
+    setReplaceOld(project.settings.replaceOutdatedRuns);
     // Compared by content: loading the project again, for example after saving a secret, must not undo what is being typed here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id, stored]);
@@ -116,7 +118,7 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
           ...rest, environments, viewports, env, stability, timezone: timezone.trim() || 'UTC', locale: locale.trim() || 'en-US',
           // Shown in whole seconds: an exact value set through the API stays unless it was changed here.
           scriptTimeoutMs: timeoutS === Math.round(t0 / 1000) ? t0 : timeoutS * 1000, comparison: { ...rest.comparison, maxMismatchPct: allowance, colorThreshold, includeAntialiasing: antialiasing },
-          defaultBranch: defaultBranch.trim() || 'main', carryOverApprovals: carryOver,
+          defaultBranch: defaultBranch.trim() || 'main', carryOverApprovals: carryOver, replaceOutdatedRuns: replaceOld,
           ...(frozenTime ? { frozenTime } : {}), ...(seedValue !== undefined ? { randomSeed: seedValue } : {}),
           ...(days !== undefined ? { retentionDays: days } : {}),
         },
@@ -206,6 +208,8 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
         <Field label="Default branch" className="w-52"><Input name="defaultBranch" value={defaultBranch} onChange={(e) => setDefaultBranch(e.target.value)} className="mono" /></Field>
         <Check name="carryOverApprovals" checked={carryOver} onChange={(e) => setCarryOver(e.target.checked)} label="Carry approvals over after a merge"
           hint="When the default branch shows exactly the image someone approved on a branch in the last 90 days, accept it without asking again. When off, each change is approved once more after the merge." />
+        <Check name="replaceOutdatedRuns" checked={replaceOld} onChange={(e) => setReplaceOld(e.target.checked)} label="Stop runs for outdated commits"
+          hint="A run for another commit of the same branch cancels unfinished runs of the same scenarios. Never on the default branch." />
       </Part>
       <Part title="Clean-up" hint="Finished runs older than this are deleted. References are kept.">
         <Field label="Keep finished runs for (days)" className="w-52"><Input value={retention} onChange={(e) => setRetention(e.target.value)} inputMode="numeric" placeholder="keep everything" /></Field>

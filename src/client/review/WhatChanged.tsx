@@ -65,7 +65,7 @@ export function ChangeList({ c, detail, onShow }: { c: CaptureRow; detail: Captu
 }
 
 /** What keeps the page from settling, with a selector to mask it. Masking is left to the reviewer: it hides real changes too. */
-export function UnstableElements({ elements, onShow, onEditScript }: { elements: UnstableElement[]; onShow: (b: Box) => void; onEditScript: () => void }) {
+export function UnstableElements({ elements, onShow, onEditScript, onMask }: { elements: UnstableElement[]; onShow: (b: Box) => void; onEditScript: () => void; onMask: (selector: string) => void }) {
   const [copied, setCopied] = useState<string | null>(null);
   if (!elements.length) return null;
   const copy = (selector: string) => navigator.clipboard.writeText(selector).then(() => setCopied(selector), () => setCopied(null));
@@ -77,11 +77,12 @@ export function UnstableElements({ elements, onShow, onEditScript }: { elements:
           <li key={u.selector} className="text-sm">
             <button onClick={() => onShow(u.box)} title="Show it on the image" className="ctl -mx-2 h-auto w-full rounded-md px-2 py-1 text-left hover:bg-hover"><b className="font-medium">{u.element}</b>: {u.cause}</button>
             <div className="flex items-center gap-2"><code className="mono min-w-0 flex-1 break-all text-muted">{u.selector}</code>
-              <Button size="sm" onClick={() => void copy(u.selector)}>{copied === u.selector ? 'Copied' : 'Copy selector'}</Button></div>
+              <Button size="sm" onClick={() => void copy(u.selector)}>{copied === u.selector ? 'Copied' : 'Copy selector'}</Button>
+              <Button size="sm" onClick={() => onMask(u.selector)}>Mask<span className="sr-only"> {u.element}</span></Button></div>
           </li>
         ))}
       </ul>
-      <p className="mt-2 text-sm text-muted">Make the content fixed if you can. Otherwise add the selector to the checkpoint’s masks; whatever is masked is no longer checked.</p>
+      <p className="mt-2 text-sm text-muted">Make the content fixed if you can. Otherwise mask it; whatever is masked is no longer checked.</p>
       <Button size="sm" className="mt-2" onClick={onEditScript}>Open the scenario</Button>
     </section>
   );

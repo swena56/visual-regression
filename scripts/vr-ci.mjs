@@ -11,6 +11,8 @@
 // it reports the result on the commit. --no-wait then starts the run and exits 0 at once; make the commit status a
 // required check, because the job itself no longer says anything about the result.
 //
+// --retry-failed <n> repeats scenario runs that failed or were unstable, up to n times. Visual changes are never repeated.
+//
 // Exit codes:
 //   0  every capture passed
 //   1  at least one capture needs attention: visual change, missing baseline, unstable, or a failed script
@@ -105,8 +107,12 @@ async function api(method, path, body) {
 }
 
 if (!url || !args.project || !args.env) {
-  fail('usage: vr-ci.mjs --url <server> --project <name> --env <environment> [--tags a,b] [--timeout seconds] [--commit sha] [--branch name] [--repository owner/name] [--no-wait]');
+  fail('usage: vr-ci.mjs --url <server> --project <name> --env <environment> [--tags a,b] [--timeout seconds] [--commit sha] [--branch name] [--repository owner/name] [--retry-failed n] [--no-wait]');
 }
+
+const retries = args['retry-failed'] === undefined ? 0 : Number(args['retry-failed']);
+if (!Number.isInteger(retries) || retries < 0) fail('--retry-failed needs a whole number, such as 1');
+if (retries && args['no-wait']) fail('--retry-failed has to wait for the result, so it cannot be used with --no-wait');
 
 try {
   const projects = await api('GET', '/api/projects');
@@ -127,22 +133,31 @@ try {
   }
 
   const deadline = Date.now() + timeoutMs;
-  let run;
-  for (;;) {
-    run = await api('GET', `/api/runs/${started.id}`);
-    if (run.status === 'completed' || run.status === 'cancelled') break;
-    if (Date.now() > deadline) fail(`run ${started.id} did not finish within ${timeoutMs / 1000}s`);
-    await new Promise((r) => setTimeout(r, 3000));
+  let run, result;
+  for (let left = retries; ; left--) {
+    for (;;) {
+      run = await api('GET', `/api/runs/${started.id}`);
+      if (run.status === 'completed' || run.status === 'cancelled') break;
+      if (Date.now() > deadline) fail(`run ${started.id} did not finish within ${timeoutMs / 1000}s`);
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    // The server decides, over the whole run. An older server has no verdict route: that is an error, never a pass.
+    result = await api('GET', `/api/runs/${started.id}/verdict`);
+    const unsettled = result.captureCounts.unstable ?? 0;
+    if (left <= 0 || run.status !== 'completed' || (!result.failedItems.length && !unsettled)) break;
+    // What was unstable may all be set aside; the server then has nothing to repeat, and the result stands.
+    const again = await api('POST', `/api/runs/${started.id}/retry`, {}).catch((err) => { console.log(`not repeated: ${err.message}`); return null; });
+    if (!again) break;
+    console.log(`repeating ${again.items} scenario run(s) that failed or were unstable`);
   }
-
-  // The server decides, over the whole run. An older server has no verdict route: that is an error, never a pass.
-  const result = await api('GET', `/api/runs/${started.id}/verdict`);
   const total = Object.values(result.captureCounts).reduce((a, b) => a + b, 0);
   console.log(`run ${started.id} ${run.status}: ${total} capture(s)`);
   for (const [status, n] of Object.entries(result.captureCounts)) console.log(`  ${status.padEnd(18)} ${n}`);
   for (const c of result.changes ?? []) {
     console.log(`  ${(c.severity ?? 'changed').padEnd(18)} ${c.scenario} / ${c.key} [${c.viewport}] ${c.summary ?? `${Number(c.mismatchPct ?? 0).toFixed(2)}% of the image`}`);
   }
+  for (const p of result.passedOnRetry ?? []) console.log(`  passed on retry ${p.retry}: ${p.scenario} [${p.viewport}]`);
+  for (const a of result.setAside ?? []) console.log(`  set aside until ${a.until}: ${a.scenario} / ${a.key} [${a.viewport}] ${a.status}, does not count (${a.reason})`);
   for (const i of result.failedItems) console.log(`  ${i.status}: ${i.scenario} [${i.viewport}] ${i.error ?? ''}`);
   for (const m of result.missingReferences ?? []) console.log(`  not captured: ${m.scenario} / ${m.key} [${m.viewport}]`);
   if (result.missingReferences?.length) console.log('  If these pages were removed on purpose, retire them on the run page (details link below).');

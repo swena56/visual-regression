@@ -43,6 +43,19 @@ export function ProjectInsights({ projectId, navigate }: { projectId: string; na
         <p className="text-sm text-muted">Counted from the stored runs. Runs removed by automatic clean-up are not included.</p>
         <Select aria-label="Period" value={days} onChange={(e) => setDays(Number(e.target.value))}>{PERIODS.map((d) => <option key={d} value={d}>Last {d} days</option>)}</Select>
       </div>
+      {data.setAside.length > 0 && (
+        <section>
+          <h2 className="text-lg font-semibold">Set aside</h2>
+          <p className="text-sm text-muted">Captured, but not counted until the day has passed. Take one back in from a capture of it, under More actions.</p>
+          <Table head={['Checkpoint', 'Until', 'Reason', 'By']}>
+            {data.setAside.map((a) => (
+              <Row key={`${a.scenarioId}|${a.key}`}>
+                <Cell className="font-medium">{a.scenario} / {a.key}</Cell><Cell label="Until" className="tabular whitespace-nowrap">{a.until}</Cell><Cell label="Reason">{a.reason}</Cell><Cell label="By" className="text-muted">{a.by}</Cell>
+              </Row>
+            ))}
+          </Table>
+        </section>
+      )}
       {data.weeks.length === 0 ? <EmptyState title="No runs in this period">Choose a longer period, or run the project.</EmptyState> : (
         <>
           <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -61,7 +74,7 @@ export function ProjectInsights({ projectId, navigate }: { projectId: string; na
                     <Cell label="Unstable" className="tabular">{f.unstable} of {f.captures}</Cell>
                     <Cell label="Came and went" className="tabular">{f.cameAndWent}</Cell>
                     <Cell label="Needed a retry" className="tabular">{f.retried}</Cell>
-                    <Cell label="Keeps changing">{f.element ? <span title={f.selector ?? undefined}>{f.element}</span> : <span className="text-muted">not known</span>}</Cell>
+                    <Cell label="Keeps changing">{f.element ? <span title={f.selector ?? undefined}>{f.element}</span> : f.differed.length ? f.differed.join(', ') : <span className="text-muted">not known</span>}</Cell>
                   </Row>
                 ))}
               </Table>

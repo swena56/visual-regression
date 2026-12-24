@@ -19,7 +19,7 @@ function Group({ title, rows }: { title: string; rows: ([string, ReactNode] | fa
 }
 
 /** Everything known about the open capture that is not needed for most decisions. */
-export function DetailsPanel({ c, detail, onShow, onEditScript }: { c: CaptureRow; detail: CaptureDetail | null; /** Points at an area of the images. */ onShow: (b: Box) => void; onEditScript: () => void }) {
+export function DetailsPanel({ c, detail, onShow, onEditScript, onMask }: { c: CaptureRow; detail: CaptureDetail | null; /** Points at an area of the images. */ onShow: (b: Box) => void; onEditScript: () => void; onMask: (selector: string) => void }) {
   const later = (value: ReactNode | undefined) => (detail ? value ?? '–' : '…');
   const sha = (s: string | null) => (s ? <a href={artifactUrl(s)!} target="_blank" rel="noreferrer" title={s} className="mono text-link hover:underline">{s.slice(0, 12)}</a> : '–');
   const excluded = excludedAreas(c);
@@ -28,10 +28,12 @@ export function DetailsPanel({ c, detail, onShow, onEditScript }: { c: CaptureRo
   return (
     <div className="space-y-5 p-4">
       <ChangeList c={c} detail={detail} onShow={onShow} />
-      <UnstableElements elements={detail?.stability.elements ?? []} onShow={onShow} onEditScript={onEditScript} />
+      <UnstableElements elements={detail?.stability.elements ?? []} onShow={onShow} onEditScript={onEditScript} onMask={onMask} />
       <Group title="Comparison" rows={[
         ['Changed', c.mismatch_pixels === null ? '–' : `${c.mismatch_pixels.toLocaleString()} px${c.mismatch_pct !== null ? ` (${c.mismatch_pct.toFixed(3)}%)` : ''}`],
         ['Regions', c.regions.length],
+        ['Allowed', later(detail?.comparison?.maxMismatchPct !== undefined ? `${detail.comparison.maxMismatchPct}%, colour tolerance ${detail.comparison.colorThreshold}` : undefined)],
+        !!detail?.comparison?.limits && ['Own limits', `${detail.comparison.limits.reason} (${detail.comparison.limits.by})`],
         ['Size change', sizeChange(c) ?? 'none'],
         ['In ignored areas', c.raw_mismatch_pixels === null || c.mismatch_pixels === null ? '–' : `${(c.raw_mismatch_pixels - c.mismatch_pixels).toLocaleString()} px`],
         ['Reference', c.reference_sha256 ? `r${c.reference_revision}${c.reference_width ? ` · ${c.reference_width}×${c.reference_height}` : ''}` : isCurrentReference(c) ? `this capture (r${c.head_revision})` : 'none yet'],

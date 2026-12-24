@@ -136,7 +136,7 @@ export function App() {
           {active === 'projects' && <ProjectsPage navigate={navigate} initialProjectId={params.get('id')} initialScenarioId={params.get('scenario')} tab={params.get('tab')} />}
           {active === 'admin' && isAdmin && <AdminPage open={!session.authRequired} onSignedIn={refreshSession} onError={onError} />}
           {active === 'runs' && <RunsPage navigate={navigate} runId={params.get('id')} />}
-          {active === 'review' && <ReviewPage initialRunId={params.get('runId')} captureId={params.get('capture')} selectNew={params.get('new') === '1'} navigate={navigate} />}
+          {active === 'review' && <ReviewPage initialRunId={params.get('runId')} captureId={params.get('capture')} selectNew={params.get('new') === '1'} beforeRetry={params.get('before') === 'retry'} navigate={navigate} />}
           {active === 'references' && <ReferencesPage navigate={navigate} />}
           </ErrorBoundary>
         </div>

@@ -78,6 +78,8 @@ export const ProjectSettings = z.object({
   defaultBranch: z.string().trim().min(1).max(250).default('main'),
   /** After a merge, accept images on the default branch that are identical to ones approved on another branch. */
   carryOverApprovals: z.boolean().default(false),
+  /** A run for a newer commit of a side branch cancels unfinished runs of the same selection for older ones. */
+  replaceOutdatedRuns: z.boolean().default(true),
 }).passthrough();
 
 export type ProjectSettingsT = z.infer<typeof ProjectSettings>;
