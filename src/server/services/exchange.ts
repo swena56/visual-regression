@@ -17,7 +17,7 @@ export const BUNDLE_VERSION = 1;
 const Bundle = z.object({
   format: z.literal(BUNDLE_FORMAT),
   version: z.literal(BUNDLE_VERSION),
-  project: z.object({ name: z.string().trim().min(1).max(120), settings: z.record(z.unknown()) }),
+  project: z.object({ name: z.string().trim().min(1).max(120), settings: z.record(z.string(), z.unknown()) }),
   scenarios: z.array(z.object({
     name: z.string().min(1).max(200),
     scriptPath: z.string().min(1).max(500),
@@ -51,7 +51,7 @@ export async function exportProject(
   if (!p.rows[0]) return null;
   const settings = withDefaults(p.rows[0].settings);
   const scenarios = (await db.query(
-    'SELECT id, name, script_path, tags, viewports FROM scenarios WHERE project_id = $1 ORDER BY name, id', [projectId])).rows;
+    'SELECT id, name, script_path, tags, viewports FROM scenarios WHERE project_id = $1 AND archived_at IS NULL ORDER BY name, id', [projectId])).rows;
   const out: ProjectBundle['scenarios'] = [];
   for (const s of scenarios) {
     const file = resolveScriptPath(config.scriptsDir, s.script_path);
@@ -59,7 +59,7 @@ export async function exportProject(
     const caps = (await db.query(
       `SELECT d.key, h.viewport, h.browser_key, h.current_sha256
        FROM capture_definitions d
-       LEFT JOIN reference_heads h ON h.capture_definition_id = d.id AND h.current_sha256 IS NOT NULL AND h.retired_at IS NULL
+       LEFT JOIN reference_heads h ON h.capture_definition_id = d.id AND h.branch = '' AND h.current_sha256 IS NOT NULL AND h.retired_at IS NULL
        WHERE d.scenario_id = $1 ORDER BY d.key, h.viewport, h.browser_key`, [s.id])).rows;
     const references: ProjectBundle['scenarios'][number]['references'] = [];
     for (const c of caps) {
@@ -80,6 +80,8 @@ export async function exportProject(
       settings: {
         ...settings,
         authProfiles: {},
+        // Secret variables are left out like passwords; set them again after an import.
+        secretEnv: {},
         env: opts.includeEnvValues ? settings.env : Object.fromEntries(Object.keys(settings.env).map((k) => [k, ''])),
       },
     },
@@ -95,7 +97,7 @@ export async function importProject(
   db: Db, store: ArtifactStore, config: Config, bundleInput: unknown, actor: string,
 ): Promise<{ id: string; scenarios: number; references: number }> {
   const bundle = Bundle.parse(bundleInput);
-  const settings = parseNewSettings({ ...bundle.project.settings, authProfiles: {} });
+  const settings = parseNewSettings({ ...bundle.project.settings, authProfiles: {}, secretEnv: {} });
   for (const s of bundle.scenarios) {
     for (const v of s.viewports) {
       if (!settings.viewports[v]) throw new ValidationError(`scenario "${s.name}" uses viewport "${v}", which the project does not define`);

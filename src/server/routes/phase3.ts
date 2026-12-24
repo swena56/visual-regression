@@ -11,6 +11,7 @@ import { audit, ValidationError } from '../services/references.js';
 import { applyRetention, planRetention } from '../services/retention.js';
 import { exportProject, importProject } from '../services/exchange.js';
 import { validateCron } from '../services/cron.js';
+import { maintenanceStatus } from '../services/maintenance.js';
 
 const uuid = z.string().uuid();
 const STEP_GROUP_NAME = GROUP_NAME;
@@ -25,12 +26,15 @@ export function registerPhase3Routes(app: FastifyInstance, deps: { db: Db; store
     const projects = await db.query(
       `SELECT p.id, p.name,
          (SELECT coalesce(array_agg(k ORDER BY k), '{}') FROM jsonb_object_keys(p.settings->'environments') k) AS environments,
-         (SELECT count(*)::int FROM scenarios s WHERE s.project_id = p.id) AS scenario_count,
+         (SELECT count(*)::int FROM scenarios s WHERE s.project_id = p.id AND s.archived_at IS NULL) AS scenario_count,
          (SELECT count(*)::int FROM (
-            SELECT DISTINCT ON (c.capture_definition_id, c.viewport, c.browser_key) c.review_status, c.status
+            SELECT DISTINCT ON (r.baseline_branch, c.capture_definition_id, c.viewport, c.browser_key) c.review_status, c.status
               FROM captures c JOIN runs r ON r.id = c.run_id
-             WHERE r.project_id = p.id
-             ORDER BY c.capture_definition_id, c.viewport, c.browser_key, c.created_at DESC, c.id DESC) latest
+              JOIN capture_definitions d ON d.id = c.capture_definition_id JOIN scenarios s ON s.id = d.scenario_id
+             WHERE r.project_id = p.id AND s.archived_at IS NULL
+               -- Branches are merged or abandoned sooner or later; old ones no longer wait for anyone.
+               AND (r.baseline_branch = '' OR r.created_at > now() - interval '14 days')
+             ORDER BY r.baseline_branch, c.capture_definition_id, c.viewport, c.browser_key, c.created_at DESC, c.id DESC) latest
            WHERE latest.review_status = 'pending'
              AND latest.status IN ('visual_change', 'missing_reference', 'unstable')) AS pending_review,
          (SELECT row_to_json(x) FROM (
@@ -39,7 +43,7 @@ export function registerPhase3Routes(app: FastifyInstance, deps: { db: Db; store
                    (SELECT count(*)::int FROM captures c WHERE c.run_id = r.id
                       AND c.status IN ('visual_change', 'unstable', 'script_failure', 'infra_failure')) AS problems
             FROM runs r WHERE r.project_id = p.id ORDER BY r.created_at DESC LIMIT 1) x) AS last_run
-       FROM projects p ORDER BY p.name`);
+       FROM projects p WHERE p.archived_at IS NULL ORDER BY p.name`);
     const schedules = await db.query(
       `SELECT id, project_id, environment, interval_minutes, cron, timezone, enabled, next_run_at, last_run_id, last_attempt_at, last_error
        FROM schedules ORDER BY created_at`);
@@ -190,6 +194,8 @@ export function registerPhase3Routes(app: FastifyInstance, deps: { db: Db; store
   });
 
   // ---------- Retention (admin) ----------
+  app.get('/api/maintenance', async () => maintenanceStatus({ db, config }));
+
   app.post('/api/retention/preview', async () => {
     const plan = await planRetention(db);
     const byProject = new Map<string, { project: string; runs: number; oldest: string; newest: string }>();
@@ -214,6 +220,9 @@ export function registerPhase3Routes(app: FastifyInstance, deps: { db: Db; store
   app.get('/api/projects/:id/export', async (req, reply) => {
     const { id } = req.params as { id: string };
     const { includeEnv } = z.object({ includeEnv: z.enum(['true', 'false']).default('false') }).parse(req.query);
+    if (includeEnv === 'true' && req.role !== 'admin') {
+      return reply.code(403).send({ error: 'forbidden', message: 'exporting variable values needs the admin role' });
+    }
     const bundle = await exportProject(db, store, config, uuid.parse(id), { includeEnvValues: includeEnv === 'true' });
     if (!bundle) return notFound();
     const name = bundle.project.name.replace(/[^A-Za-z0-9_.-]+/g, '-');

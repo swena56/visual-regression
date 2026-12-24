@@ -23,10 +23,7 @@ export function resolveScriptPath(scriptsDir: string, rel: string): string {
 }
 
 const uuid = z.string().uuid();
-const reviewer = (req: FastifyRequest) => {
-  const v = req.headers['x-reviewer'];
-  return typeof v === 'string' && v.trim() ? v.trim().slice(0, 120) : 'anonymous';
-};
+const reviewer = (req: FastifyRequest) => req.actor;
 const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
 
 async function writeAtomic(file: string, content: string): Promise<void> {

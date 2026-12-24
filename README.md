@@ -43,7 +43,7 @@ Remaining work is in [docs/ROADMAP.md](docs/ROADMAP.md). Limits and the reasons 
 **Not built yet** (called out so nothing looks like a silent gap)
 - Redis and BullMQ. The queue lives in PostgreSQL, which removes an infrastructure dependency. Revisit it when workers run on separate machines.
 - Server-Sent Events. The UI polls every 1.5 to 2 seconds.
-- Process-level sandboxing for scripts. Scripts run as code inside the worker runtime with their own browser process; they are not isolated from the filesystem or network.
+- Full sandboxing for scripts. Each scenario runs in its own process without the server's secrets, with a memory limit and a hard time limit, but it can still reach the filesystem and network.
 - Local user accounts with passwords (people sign in with SSO or a token), notifications, dashboard trends, S3-compatible storage, a second browser engine, and live screenshot preview while authoring. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Quick start (Docker)
@@ -57,6 +57,12 @@ open http://127.0.0.1:8765
 Create your first project in the UI (Projects, then New project) and add an environment whose `baseUrl` is reachable from inside the container.
 
 The Compose file binds the app to `127.0.0.1` on the host. Named volumes `pgdata` and `appdata` hold all state; rebuilding the image does not touch them.
+
+With `APP_BIND` set to another address, the server refuses to start until sign-in is set up, because anyone who can reach it would be an administrator. Create the first token before starting it:
+
+```bash
+docker compose run --rm app npm run token -- create admin admin
+```
 
 Inside the container, the command-line tools run from the compiled build, so they need no dev dependencies:
 
@@ -96,6 +102,15 @@ Open http://127.0.0.1:5173, go to **Projects → Demo Shop → Run all scenarios
 | `DATA_DIR` | `./data` | Artifacts (`objects/`) and temp files (`tmp/`) |
 | `SCRIPTS_DIR` | `$DATA_DIR/scripts` | Scenario script files |
 | `HOST` / `PORT` | `127.0.0.1` / `8765` | Listen address |
+| `PUBLISHED_HOST` | `HOST` | Address people reach the server on, when `HOST` differs (Compose sets it from `APP_BIND`) |
+| `ALLOW_OPEN_ACCESS` | `false` | Start without any sign-in on an address other machines can reach |
+| `PUBLIC_URL` | unset | Address people open in the browser, for links in commit statuses |
+| `GITHUB_TOKEN` / `GITHUB_API_URL` | unset / `https://api.github.com` | Report results on commits (see CI). In Compose: `VR_GITHUB_TOKEN`, `VR_GITHUB_API_URL` |
+| `BACKUP_DIR` | unset | Turns on automatic backups into this folder |
+| `BACKUP_INTERVAL_HOURS` / `BACKUP_KEEP` | `24` / `7` | How often, and how many automatic backups to keep |
+| `RETENTION_INTERVAL_HOURS` | `0` (off) | Hours between automatic clean-ups of runs past their project's retention period |
+| `SCRIPT_MEMORY_MB` | `1024` | Memory limit for the process that runs one scenario's script |
+| `SHUTDOWN_GRACE_MS` | `5000` | How long a stopping server lets scenarios finish before handing them back to the queue |
 | `WORKER_CONCURRENCY` | `1` | Browser runs in parallel |
 | `WORKER_ENABLED` | `true` | Set `false` on an API-only process |
 | `CHROMIUM_PATH` | Puppeteer's Chrome | Use a specific browser binary |
@@ -111,6 +126,8 @@ Open http://127.0.0.1:5173, go to **Projects → Demo Shop → Run all scenarios
 | `RECORDER_MAX_SESSIONS` | `2` | Concurrent interactive recorder browsers |
 | `ORPHAN_TIMEOUT_MS` | `60000` | Heartbeat age after which a claimed item is recovered |
 | `DEFAULT_TIMEZONE` / `DEFAULT_LOCALE` | `UTC` / `en-US` | Defaults for new projects |
+
+The server checks all of these at startup and lists every invalid value at once.
 
 Project settings (validated on save):
 
@@ -130,6 +147,10 @@ Project settings (validated on save):
 Environments, `frozenTime`, `randomSeed`, `maxMismatchPct` and `retentionDays` can be edited under **Projects → Project settings**; the rest are set through the API. Projects created in the UI start with a fixed clock and random seed unless you clear that option; projects created through the API do not. Environment addresses must start with `http://` or `https://`.
 
 `maxMismatchPct` defaults to `0`, so any changed pixel is a visual change. Raise it only deliberately, per project, and record why.
+
+**Secret variables.** Keys and tokens a script needs belong under **Secret variables** on the project page, not in `env`. Scripts read both as `env.NAME`. Secret values are encrypted with `SECRET_KEY`, replaced by `[secret]` in stored logs and errors, never returned by the API, and left out of exports. Hiding them in logs is a safety net: a script can still print a changed form of the value.
+
+**Archiving.** **Archive** on a project or scenario stops it from running, schedules included, and takes it out of lists. Runs, references and scripts are kept, and it can be restored from the same page.
 
 ## Adding pages
 
@@ -214,13 +235,16 @@ All routes are under `/api`. Once access control is on (see below), send `Author
 | GET / POST | `/projects` | List or create projects |
 | GET | `/projects/:id` | Project with scenarios |
 | PUT | `/projects/:id/settings` | Replace settings (validated) |
+| PUT | `/projects/:id/archived`, `/scenarios/:id/archived` | `{ archived }`: archive or restore. `GET /projects?archived=true` lists archived projects |
+| PUT / DELETE | `/projects/:id/secrets/:name` | Set `{ value }` or delete a secret variable. Values are never returned |
+| GET | `/maintenance` | Automatic backup and clean-up: settings, last success and last error (admin) |
 | GET | `/scripts` | Script files under `SCRIPTS_DIR` |
 | POST | `/projects/:id/scenarios` | Register a scenario (`createTemplate: true` writes a starter script) |
 | GET | `/projects/:id/pages` | Pages the project's builder scenarios already capture |
 | POST | `/projects/:id/pages` | Add pages and start a run: `{ pages: [{ path, name? }], viewports, environment, fullPage?, profile?, hide? }`. All or nothing |
 | PATCH | `/scenarios/:id` | Rename, retag, or change viewports |
 | GET / PUT | `/scenarios/:id/script` | Read or atomically replace the script file |
-| POST | `/projects/:id/runs` | Start a run: `{ environment, scenarioIds?, tags?, viewports?, priority? }` |
+| POST | `/projects/:id/runs` | Start a run: `{ environment, scenarioIds?, tags?, viewports?, priority?, git?: { repository, commit, branch, buildUrl, baseCommits } }` |
 | GET | `/runs?projectId=` | Recent runs |
 | GET | `/runs/:id` | Run with items, diagnostics, and capture counts by status |
 | GET | `/runs/:id/verdict` | `pass`, `fail`, `incomplete` or `pending` for the whole run, with reasons and counts |
@@ -318,14 +342,65 @@ A missing baseline counts as needing review, so a new capture fails the build un
     VR_TOKEN: ${{ secrets.VR_CI_TOKEN }}
 ```
 
+### Branches
+
+Each Git branch has its own references, so two pull requests can change the same page without affecting each other. Set the project's **Default branch** (Projects → Project settings, `main` unless changed). Runs of that branch, and runs without a branch such as those started in the UI or by a schedule, use the project's main references.
+
+A run of any other branch is compared with, in this order:
+
+1. the reference approved on that branch, if there is one;
+2. the default branch's reference as it was at the merge base, so work merged by others since does not show up;
+3. the default branch's current reference, when the merge base is unknown. The run page says so.
+
+`vr-ci.mjs` finds the merge base with `git`, which needs the full history:
+
+```yaml
+- uses: actions/checkout@v4
+  with: { fetch-depth: 0 }
+- run: node scripts/vr-ci.mjs --url ${{ vars.VR_URL }} --project Storefront --env staging
+  env:
+    VR_TOKEN: ${{ secrets.VR_CI_TOKEN }}
+```
+
+Promoting a capture from a branch run changes that branch's references only; the dialog names the branch. Retiring a page from a branch's run page also affects only that branch. The Reference Library shows the default branch and has a **Branch** filter once other branches have references.
+
+**After a merge**, the default branch's next run shows the change again, to be approved once more. Turn on **Carry approvals over after a merge** to accept it automatically when the image is identical, to the byte, to one approved on a branch in the last 90 days. The revision is marked `merge` and names the original reviewer. It does not check that the branch was really merged. An image the default branch had before is never brought back this way.
+
+### The same change on many pages
+
+When several captures in the review list changed in exactly the same way, such as a new header, the review page says so and **Select all** picks them for one decision. "Same" means the same pixels changed from and to the same colours; the position on the page may differ. A page that also changed elsewhere is not included and needs its own look. It covers the captures loaded in the list, and captures made before this feature have no such information.
+
+### Results on commits
+
+With `GITHUB_TOKEN` set on the server (a token that may write commit statuses on the repository) the result of each run appears on its commit as `visual/<project>/<environment>`. Set `PUBLIC_URL` so the status links to the run.
+
+| Status | Meaning |
+|---|---|
+| pending | The run has not finished |
+| success | Every capture passed, or every change was promoted to a reference by a reviewer |
+| failure | Captures need review, or a scenario failed |
+| error | No result: cancelled, partial or empty run, or an approved page was not captured |
+
+Promoting the last open change turns the status green without a new run. In GitHub Actions the runner finds the repository, commit, branch and build link itself, and uses the branch's own commit for pull requests. In GitLab CI these are recorded on the run, but nothing is reported back. Elsewhere pass `--repository owner/name --commit <full sha> --branch <name> --build-url <url>`.
+
+To free the CI job while the tests run, add `--no-wait` and make the status a **required check** in the branch protection rules: the job then always succeeds once the run has started. A status that cannot be sent is retried with growing pauses, and the reason is shown on the run page.
+
 ## Retention
 
-Set `retentionDays` on a project (Projects → Project settings). `npm run retention` previews what would be deleted; `npm run retention -- --apply` deletes it. Or use Access → Preview cleanup in the UI.
+Set `retentionDays` on a project (Projects → Project settings). `npm run retention` previews what would be deleted; `npm run retention -- --apply` deletes it. Or use Access → Preview cleanup in the UI. Set `RETENTION_INTERVAL_HOURS` (for example `24`) to do it automatically; look at the preview first.
 
 - Finished runs older than the period are deleted, with their captures.
 - Runs that sourced a promoted reference are kept, so the reference history stays traceable.
 - Images that nothing references are removed when they are over a day old.
 - Reference revisions and audit events are never deleted.
+
+## Updating the browser
+
+The Docker image pins its base image by digest, and Chromium and the fonts by a dated Debian archive, so a rebuild renders exactly as before. That also means security updates arrive only when you move the pins, so do it regularly:
+
+1. In the `Dockerfile`, set `DEBIAN_SNAPSHOT` to a recent date and update the digest in `NODE_IMAGE` (`docker buildx imagetools inspect node:22-bookworm-slim` prints the current one).
+2. Rebuild, start, and run every project once against pages that have not changed.
+3. In the Review Queue, captures from the new browser say so. Promote the ones that differ only in rendering.
 
 ## Export and import
 
@@ -336,6 +411,28 @@ Projects → **Export** downloads one JSON file with the settings, scripts, capt
 - **Debug steps** (scenario builder) loads the steps as they are now, including unsaved edits, into a live browser. Run the next step, run to the end, or skip a step. A failing step stops the sequence and keeps the cursor on it, so you can fix the step and retry. Nothing is written to the scenario. Network mocks apply to the debug session's later requests, and custom JavaScript steps run with `page`, `actions`, `env`, `viewport` and `log`; their `capture()` calls are listed but take no images.
 - **Save steps as group** keeps a sequence of steps under a name in the project. **Insert group** copies it into any scenario. Inserted copies are independent of the group. A copied capture step whose key the scenario already uses is renamed on insert (`cart` becomes `cart-2`), and the editor says so. Linking a group whose keys clash shows a warning, because saving would fail.
 - **Check selectors** in the debugger runs the remaining steps on the live page and, before each step, counts what its selectors match. It flags selectors that match nothing, and single-element selectors (click, type, assert, and so on) that match more than one element, where the first match is used. Steps inside a linked group are checked one by one and labelled with the group name and position.
+
+## Monitoring
+
+- `GET /api/live` answers while the process runs; `GET /api/health` also checks the database. Both need no token.
+- `GET /api/metrics` gives the queue, results and durations of the last hour, commit-status errors, automatic backup and clean-up, and free disk space in the Prometheus format. It needs a token (role `viewer` is enough) once the server has any.
+
+```yaml
+# Prometheus: scrape, then alert
+- job_name: visual
+  metrics_path: /api/metrics
+  authorization: { credentials_file: /etc/prometheus/visual-token }
+  static_configs: [{ targets: ['visual.example.com:8765'] }]
+---
+- alert: VisualQueueStuck        # waiting for 15 minutes
+  expr: visual_queue_oldest_seconds > 900
+- alert: VisualBackupOld         # adjust to BACKUP_INTERVAL_HOURS
+  expr: time() - visual_maintenance_last_success_timestamp_seconds{task="backup"} > 172800
+- alert: VisualDiskLow
+  expr: visual_disk_free_bytes / visual_disk_size_bytes < 0.1
+- alert: VisualInfraFailures
+  expr: visual_items_finished_last_hour{status="infra_failure"} > 5
+```
 
 ## Backup and restore
 
@@ -350,6 +447,10 @@ docker compose exec app npm run backup -- /data/backups/2026-12-17
 ```
 
 Restore checks each table's checksum and the schema version, and refuses to load into a database that already has projects. A backup made by an older version of the server restores into a newer one: columns and tables added since then take their defaults or start empty. A backup from a newer server is refused; upgrade first. The `appdata` volume and the database are backed up by the same command, so they stay consistent with each other. Backups contain sign-in passwords only in encrypted form; keep `SECRET_KEY` with them, or the passwords cannot be used after a restore.
+
+### Automatic backups
+
+Set `BACKUP_DIR` (in Docker, for example `/data/backups`). The server then writes `auto-<time>` folders every `BACKUP_INTERVAL_HOURS` and keeps the newest `BACKUP_KEEP`. Each is a complete copy, so allow for that many times the size of your images. Folders are readable by the server's user only, get their final name once complete, and other folders in `BACKUP_DIR` are never touched. The Access page shows the last success and the last error. A backup on the same disk does not survive losing the disk: copy the folder elsewhere, and restore one now and then to be sure it works.
 
 The older `pg_dump` route still works:
 
@@ -385,6 +486,10 @@ npm run typecheck
 - `tests/cron.test.ts`: cron parsing, time zones, and daylight-saving transitions.
 - `tests/phase3.test.ts`: access control and token expiry, interval and cron schedules, retention, backup and restore (including from an older schema), export and import, the CI runner, HTTPS and certificate reload, the UI-prompt cache and daily cap, and the image-size backfill.
 - `tests/oidc.test.ts`: single sign-on against a mock OpenID Connect provider: PKCE, state, nonce, signature, audience and expiry checks, role mapping, open-redirect protection, sign-out and session expiry.
+- `tests/isolation.test.ts`: scripts that crash, loop or exit, secrets kept from scripts, several workers on one queue, shutdown, and a database outage during a run.
+- `tests/keycloak.test.ts`: sign-in, roles and refusal with a real Keycloak in a browser. Skipped unless `KEYCLOAK_ISSUER` is set; the file says how to start one.
+- `tests/branches.test.ts`: baselines per branch, merge bases, carrying approvals over, and the CI runner in a Git repository.
+- `tests/operations.test.ts`: commit statuses against a stand-in GitHub, automatic backups and clean-up, archiving, and security headers.
 - `tests/sdkPackage.test.ts`: scripts import `@visual-regression/sdk` from any folder; old relative imports still load.
 
 Release check, against a running server whose checkpoints all have approved references:
@@ -395,14 +500,16 @@ node scripts/repeatability.mjs --url http://127.0.0.1:8765 --project "Demo Shop"
 
 It exits 0 only if every run finishes with every capture `passed`. See [docs/VERIFICATION.md](docs/VERIFICATION.md) for the latest results.
 
-Not yet covered by automated tests: browser crash recovery and orphan recovery under a real killed worker.
+`.github/workflows/ci.yml` runs type checks, lint, build, the dependency audit, all tests, and a start of the Docker image.
+
+Not yet covered by automated tests: browser crash recovery.
 
 ## Troubleshooting
 
 - **`script failed to load: Cannot find package ...`**: the scenario imports something that does not resolve from `SCRIPTS_DIR`. Import the SDK as `@visual-regression/sdk`; the server installs it into `SCRIPTS_DIR/node_modules` when it starts, so check that the directory is writable. Other npm packages are not available to scripts unless you install them in `SCRIPTS_DIR`.
 - **`readiness timeout` or a waiting-for-selector error in run detail**: the page did not reach the expected state. Check the item's console and request diagnostics, then fix `waitFor`. Do not raise timeouts to hide a broken page.
 - **`unstable`**: the page kept changing between frames. `stability.changingRegions` on the capture shows where. Mask the dynamic element, freeze its source, or wait for the real end state.
-- **Tiny differences on every run**: usually font rendering or a different browser build. Pin `BROWSER_KEY`, use the same Chrome everywhere, and avoid comparing across different OS font stacks.
+- **Tiny differences on every run**: usually font rendering or a different browser build. The Review Queue says when a reference was made with another browser version. Pin `BROWSER_KEY`, use the same Chrome everywhere, and avoid comparing across different OS font stacks.
 - **Chrome fails to start in Docker**: `CHROMIUM_NO_SANDBOX=true` and `shm_size: 1gb` are already set in the image and Compose file.
 - **Runs stuck in `queued`**: check `WORKER_ENABLED` and the server log. Items of cancelled runs are never claimed.
 - **409 on promotion**: a reference changed since the capture was compared. Re-run the scenario or review again; the response lists the stale captures.

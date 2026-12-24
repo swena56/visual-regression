@@ -51,9 +51,11 @@ export function chromiumArgs(config: { noSandbox?: boolean }): string[] {
   ];
 }
 
-export async function launchBrowser(cfg: Config): Promise<Browser> {
+/** `pipe` makes the browser exit when this process does, even if this process is killed. */
+export async function launchBrowser(cfg: Pick<Config, 'chromiumPath'>, opts: { pipe?: boolean } = {}): Promise<Browser> {
   return puppeteer.launch({
     headless: true,
+    pipe: opts.pipe ?? false,
     executablePath: cfg.chromiumPath,
     args: chromiumArgs({ noSandbox: process.env.CHROMIUM_NO_SANDBOX === 'true' }),
     protocolTimeout: 60_000,
@@ -90,6 +92,22 @@ function determinismScript(seed: number | undefined, frozenTime: string | undefi
 /** Device pixel ratio every capture is taken at. Recorded with each capture so reviewers see the real value. */
 export const DEVICE_SCALE_FACTOR = 1;
 
+/** Number and date formatting, navigator.language and the Accept-Language header all follow the project's locale. */
+async function emulateLocale(page: Page, locale: string): Promise<void> {
+  const base = locale.split('-')[0];
+  const cdp = await page.createCDPSession();
+  try {
+    await cdp.send('Emulation.setLocaleOverride', { locale: locale.replace(/-/g, '_') });
+  } catch (err) {
+    throw new Error(`the browser does not support the locale "${locale}": ${(err as Error).message}`);
+  }
+  await cdp.send('Emulation.setUserAgentOverride', {
+    userAgent: await page.browser().userAgent(),
+    acceptLanguage: base === locale ? locale : `${locale},${base}`,
+  });
+  // The session stays attached: detaching it would drop the overrides.
+}
+
 export async function configurePage(page: Page, setup: PageSetup): Promise<void> {
   await page.setViewport({
     width: setup.viewport.width,
@@ -97,7 +115,7 @@ export async function configurePage(page: Page, setup: PageSetup): Promise<void>
     deviceScaleFactor: DEVICE_SCALE_FACTOR,
   });
   await page.emulateTimezone(setup.timezone);
-  await page.setExtraHTTPHeaders({ 'Accept-Language': setup.locale });
+  await emulateLocale(page, setup.locale);
   await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
   const script = determinismScript(setup.randomSeed, setup.frozenTime);
   if (script) await page.evaluateOnNewDocument(script);

@@ -15,7 +15,7 @@ export async function runDueSchedules(db: Db, browserKey: string, log: Scheduler
     const due = await tx.query(
       `SELECT s.id, s.project_id, s.environment, s.interval_minutes, s.cron, s.timezone, p.settings
        FROM schedules s JOIN projects p ON p.id = s.project_id
-       WHERE s.enabled AND s.next_run_at <= now()
+       WHERE s.enabled AND s.next_run_at <= now() AND p.archived_at IS NULL
        ORDER BY s.next_run_at
        LIMIT 20
        FOR UPDATE OF s SKIP LOCKED`,

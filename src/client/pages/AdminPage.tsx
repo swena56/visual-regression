@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { confirmDialog } from '../components/Dialogs';
 import { plural } from '../lib/format';
 import { api, ApiError } from '../lib/api';
@@ -9,6 +9,7 @@ interface RetentionPreview {
   projects: { project: string; runs: number; oldest: string; newest: string }[];
   sampleRuns: { id: string; project: string; finishedAt: string }[];
 }
+interface Maintenance { task: 'backup' | 'retention'; enabled: boolean; intervalHours: number; keep?: number; succeeded_at: string | null; error: string | null; result: string | null }
 const ROLES = ['viewer', 'editor', 'reviewer', 'admin'] as const;
 const msg = (e: unknown) => (e instanceof ApiError ? (e.body?.message ?? e.message) : String(e));
 const when = (s: string | null) => (s ? new Date(s).toLocaleString() : '—');
@@ -24,8 +25,12 @@ export function AdminPage({ onError }: { onError: (m: string) => void }) {
   const [expires, setExpires] = useState('90');
   const [preview, setPreview] = useState<RetentionPreview | null>(null);
 
-  const load = () => api<Token[]>('/api/tokens').then(setTokens).catch((e) => onError(msg(e)));
-  useEffect(() => { void load(); }, []);
+  const load = useCallback(() => api<Token[]>('/api/tokens').then(setTokens).catch((e) => onError(msg(e))), [onError]);
+  const [maintenance, setMaintenance] = useState<Maintenance[]>([]);
+  useEffect(() => {
+    void load();
+    api<Maintenance[]>('/api/maintenance').then(setMaintenance).catch((e) => onError(msg(e)));
+  }, [load, onError]);
 
   const create = async (e: FormEvent) => {
     e.preventDefault();
@@ -63,7 +68,7 @@ export function AdminPage({ onError }: { onError: (m: string) => void }) {
 
       <section className="space-y-3">
         <h2 className="font-semibold">API tokens</h2>
-        <p className="text-sm text-slate-500">
+        <p className="text-sm text-muted">
           Tokens sign people and CI jobs in. Roles: <b>viewer</b> reads results; <b>editor</b> manages scenarios, runs and schedules;
           <b> reviewer</b> approves captures and promotes references; <b>admin</b> manages tokens and retention.
         </p>
@@ -95,7 +100,7 @@ export function AdminPage({ onError }: { onError: (m: string) => void }) {
         )}
         <div className="overflow-auto rounded-lg border border-slate-200 dark:border-slate-800">
           <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-left text-xs text-slate-500 dark:bg-slate-900">
+            <thead className="bg-slate-50 text-left text-xs text-muted dark:bg-slate-900">
               <tr><th className="px-3 py-2">Name</th><th className="px-3 py-2">Role</th><th className="px-3 py-2">Created by</th><th className="px-3 py-2">Created</th><th className="px-3 py-2">Last used</th><th className="px-3 py-2">Expires</th><th className="px-3 py-2">Status</th><th /></tr>
             </thead>
             <tbody>
@@ -103,17 +108,17 @@ export function AdminPage({ onError }: { onError: (m: string) => void }) {
                 <tr key={t.id} className="border-t border-slate-200 dark:border-slate-800">
                   <td className="px-3 py-2">{t.name}</td>
                   <td className="px-3 py-2">{t.role}</td>
-                  <td className="px-3 py-2 text-slate-500">{t.created_by}</td>
-                  <td className="px-3 py-2 text-slate-500">{when(t.created_at)}</td>
-                  <td className="px-3 py-2 text-slate-500">{when(t.last_used_at)}</td>
-                  <td className="px-3 py-2 text-slate-500">{t.expires_at ? when(t.expires_at) : 'never'}</td>
+                  <td className="px-3 py-2 text-muted">{t.created_by}</td>
+                  <td className="px-3 py-2 text-muted">{when(t.created_at)}</td>
+                  <td className="px-3 py-2 text-muted">{when(t.last_used_at)}</td>
+                  <td className="px-3 py-2 text-muted">{t.expires_at ? when(t.expires_at) : 'never'}</td>
                   <td className="px-3 py-2">{t.revoked_at ? <span className="text-red-600">revoked</span> : t.expired ? <span className="text-amber-700 dark:text-amber-300">expired</span> : 'active'}</td>
                   <td className="px-3 py-2 text-right">{!t.revoked_at && <button onClick={() => revoke(t)} className="text-xs text-red-600 underline">revoke</button>}</td>
                 </tr>
               ))}
               {tokens?.length === 0 && (
                 <tr className="border-t border-slate-200 dark:border-slate-800">
-                  <td colSpan={8} className="px-3 py-6 text-center text-slate-500">No tokens yet. The app runs in open local mode until the first token is created.</td>
+                  <td colSpan={8} className="px-3 py-6 text-center text-muted">No tokens yet. The app runs in open local mode until the first token is created.</td>
                 </tr>
               )}
             </tbody>
@@ -123,7 +128,7 @@ export function AdminPage({ onError }: { onError: (m: string) => void }) {
 
       <section className="space-y-3">
         <h2 className="font-semibold">Retention</h2>
-        <p className="text-sm text-slate-500">
+        <p className="text-sm text-muted">
           Projects with a retention period delete finished runs older than that, and images nothing references any more.
           Runs that sourced a promoted reference are kept. Set the period in a project's settings.
         </p>
@@ -136,21 +141,36 @@ export function AdminPage({ onError }: { onError: (m: string) => void }) {
         {preview && (
           <div className="text-sm">
             {preview.runs + preview.artifacts === 0
-              ? <span className="text-slate-500">Nothing to clean up.</span>
+              ? <span className="text-muted">Nothing to clean up.</span>
               : <span>Would delete {plural(preview.runs, 'run')} and {plural(preview.artifacts, 'image')}, about {(preview.bytes / 1e6).toFixed(1)} MB.</span>}
             {preview.projects.length > 0 && (
               <table className="mt-2 text-left text-xs">
-                <thead className="text-slate-500"><tr><th className="pr-4 font-medium">Project</th><th className="pr-4 font-medium">Runs</th><th className="font-medium">Finished between</th></tr></thead>
+                <thead className="text-muted"><tr><th className="pr-4 font-medium">Project</th><th className="pr-4 font-medium">Runs</th><th className="font-medium">Finished between</th></tr></thead>
                 <tbody>
                   {preview.projects.map((p) => (
-                    <tr key={p.project}><td className="pr-4">{p.project}</td><td className="pr-4">{p.runs}</td><td className="text-slate-500">{when(p.oldest)} – {when(p.newest)}</td></tr>
+                    <tr key={p.project}><td className="pr-4">{p.project}</td><td className="pr-4">{p.runs}</td><td className="text-muted">{when(p.oldest)} – {when(p.newest)}</td></tr>
                   ))}
                 </tbody>
               </table>
             )}
           </div>
         )}
-        <p className="text-xs text-slate-500">Backups are made from the command line: <code>npm run backup -- &lt;directory&gt;</code>. Restore with <code>npm run restore -- &lt;directory&gt;</code>.</p>
+      </section>
+
+      <section aria-label="Automatic tasks" className="space-y-3">
+        <h2 className="font-semibold">Automatic tasks</h2>
+        <ul className="space-y-2 text-sm">
+          {maintenance.map((m) => (
+            <li key={m.task}>
+              <b>{m.task === 'backup' ? 'Backup' : 'Clean-up'}</b>{' '}
+              {m.enabled
+                ? <>every {plural(m.intervalHours, 'hour')}{m.keep ? `, keeping ${m.keep}` : ''}. <span className="text-muted">Last success: {when(m.succeeded_at)}{m.result ? ` (${m.result})` : ''}</span></>
+                : <span className="text-muted">is off. Set <code>{m.task === 'backup' ? 'BACKUP_DIR' : 'RETENTION_INTERVAL_HOURS'}</code> on the server to turn it on.</span>}
+              {m.enabled && m.error && <div role="alert" className="text-red-600">The last attempt failed: {m.error}</div>}
+            </li>
+          ))}
+        </ul>
+        <p className="text-xs text-muted">Make a backup by hand with <code>npm run backup -- &lt;directory&gt;</code>. Restore with <code>npm run restore -- &lt;directory&gt;</code>.</p>
       </section>
     </div>
   );

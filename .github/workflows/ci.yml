@@ -1,0 +1,77 @@
+name: CI
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci
+        env: { PUPPETEER_SKIP_DOWNLOAD: '1' }
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high
+
+  # Starts its own PostgreSQL and drives real Chrome.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci
+      - run: npm test
+        env:
+          # Ubuntu runners do not allow the user namespaces Chrome's sandbox needs.
+          CHROMIUM_NO_SANDBOX: 'true'
+
+  # Single sign-on against a real identity provider.
+  sso:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      - name: Start Keycloak
+        run: |
+          docker run -d --name keycloak -p 127.0.0.1:18791:8080 \
+            -v "$PWD/tests/helpers/keycloak-realm.json:/opt/keycloak/data/import/realm.json:ro" \
+            quay.io/keycloak/keycloak:26.8.4 start-dev --import-realm
+          curl --fail --silent --retry 60 --retry-delay 2 --retry-all-errors -o /dev/null http://127.0.0.1:18791/realms/main/.well-known/openid-configuration
+      - run: npx vitest run tests/keycloak.test.ts
+        env:
+          KEYCLOAK_ISSUER: http://127.0.0.1:18791/realms/main
+          CHROMIUM_NO_SANDBOX: 'true'
+      - if: failure()
+        run: docker logs keycloak
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image and start it as the README describes
+        run: |
+          cp .env.example .env
+          docker compose up -d --build --wait --wait-timeout 120
+          curl --fail http://127.0.0.1:8765/api/health
+      - if: failure()
+        run: docker compose logs

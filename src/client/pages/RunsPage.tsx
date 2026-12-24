@@ -8,13 +8,15 @@ const FINISHED = new Set(['done', 'script_failure', 'infra_failure', 'cancelled'
 interface RunRow {
   id: string; project_name: string; environment: string; status: string; cancel_requested: boolean;
   created_at: string; started_at: string | null; finished_at: string | null; item_total: number; item_finished: number;
+  branch: string | null; commit_sha: string | null; baseline_branch: string;
 }
 interface RunItem {
   id: string; scenario_name: string; viewport: string; status: string; attempts: number; error: string | null;
   capture_count: number; diagnostics: { consoleErrors?: string[]; failedRequests?: string[]; pageHttpErrors?: string[]; pageErrors?: string[]; browserVersion?: string };
 }
 interface MissingReference { headId: string; scenario: string; key: string; viewport: string }
-interface RunDetail extends RunRow { items: RunItem[]; captureCounts: Record<string, number>; base_url: string; requested_by: string }
+interface RunDetail extends RunRow { items: RunItem[]; captureCounts: Record<string, number>; base_url: string; requested_by: string;
+  repository: string | null; build_url: string | null; status_reported: string | null; status_error: string | null; base_commits: string[] | null }
 
 const STATUS_STYLE: Record<string, string> = {
   queued: 'bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-100',
@@ -50,7 +52,7 @@ export function RunsPage({ navigate, runId }: { navigate: (to: string) => void; 
   return (
     <div className="flex h-full">
       <section className="w-96 shrink-0 overflow-auto border-r border-slate-200 dark:border-slate-800">
-        <header className="flex h-11 items-center justify-between border-b border-slate-200 px-3 font-semibold dark:border-slate-800">Test runs{runs && <span className="text-xs font-normal text-slate-500">{runs.length} shown</span>}</header>
+        <header className="flex h-11 items-center justify-between border-b border-slate-200 px-3 font-semibold dark:border-slate-800">Test runs{runs && <span className="text-xs font-normal text-muted">{runs.length} shown</span>}</header>
         {error && <p className="p-3 text-red-600">{error}</p>}
         <ul>
           {(runs ?? []).map((r) => (
@@ -61,16 +63,17 @@ export function RunsPage({ navigate, runId }: { navigate: (to: string) => void; 
                   <span className="font-medium">{r.project_name} · {r.environment}</span>
                   <Badge status={r.cancel_requested && r.status !== 'cancelled' ? 'cancelled' : r.status} />
                 </div>
-                <div className="text-xs text-slate-500">{new Date(r.created_at).toLocaleString()} · {r.item_finished}/{plural(r.item_total, 'item')}</div>
+                <div className="text-xs text-muted">{new Date(r.created_at).toLocaleString()} · {r.item_finished}/{plural(r.item_total, 'item')}</div>
+                {(r.branch || r.commit_sha) && <div className="mono truncate text-xs text-muted">{[r.branch, r.commit_sha?.slice(0, 8)].filter(Boolean).join(' · ')}</div>}
               </button>
             </li>
           ))}
-          {runs?.length === 0 && <li className="p-3 text-slate-500">No runs yet. Start one from Projects.</li>}
+          {runs?.length === 0 && <li className="p-3 text-muted">No runs yet. Start one from Projects.</li>}
         </ul>
       </section>
       <section className="min-w-0 flex-1 overflow-auto p-4">
         {shownId ? <RunDetailView key={shownId} runId={shownId} navigate={navigate} />
-          : runs && <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-slate-500"><p className="text-sm font-medium text-slate-700 dark:text-slate-200">No runs yet</p><p>Start a run from a project to see per-scenario progress and diagnostics here.</p><button onClick={() => navigate('/projects')} className="mt-1 rounded-md bg-blue-600 px-3 py-1.5 text-white hover:bg-blue-700">Go to projects</button></div>}
+          : runs && <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-muted"><p className="text-sm font-medium text-slate-700 dark:text-slate-200">No runs yet</p><p>Start a run from a project to see per-scenario progress and diagnostics here.</p><button onClick={() => navigate('/projects')} className="mt-1 rounded-md bg-blue-600 px-3 py-1.5 text-white hover:bg-blue-700">Go to projects</button></div>}
       </section>
     </div>
   );
@@ -97,10 +100,10 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
 
   const retire = async (refs: MissingReference[]) => {
     const what = refs.length === 1 ? `${refs[0].scenario} · ${refs[0].key} (${refs[0].viewport})` : `these ${refs.length} pages`;
-    if (!(await confirmDialog({ title: `Retire ${what}?`, message: 'Runs will no longer expect it. The reference image and its history are kept, and you can bring it back in the Reference Library.', confirmLabel: 'Retire' }))) return;
+    if (!(await confirmDialog({ title: `Retire ${what}?`, message: `${run?.baseline_branch ? `Runs of branch “${run.baseline_branch}” will` : 'Runs will'} no longer expect it. The reference image and its history are kept, and you can bring it back in the Reference Library.`, confirmLabel: 'Retire' }))) return;
     setRetireError(null);
     try {
-      await api('/api/references/retirement', { body: { headIds: refs.map((m) => m.headId), retired: true } });
+      await api('/api/references/retirement', { body: { headIds: refs.map((m) => m.headId), retired: true, runId } });
       await loadMissing();
     } catch (e) {
       setRetireError((e as Error).message);
@@ -108,7 +111,7 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
   };
 
   if (error) return <p className="text-red-600">{error}</p>;
-  if (!run) return <p className="text-slate-500">Loading…</p>;
+  if (!run) return <p className="text-muted">Loading…</p>;
   const active = run.status === 'queued' || run.status === 'running';
   const counts = Object.entries(run.captureCounts);
   const errorPages = run.items.filter((i) => i.diagnostics?.pageHttpErrors?.length).length;
@@ -123,9 +126,17 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
       <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-lg font-semibold">{run.project_name} · {run.environment}</h1>
-          <div className="mono text-xs text-slate-500">{run.base_url} · started by {run.requested_by}</div>
+          <div className="mono text-xs text-muted">{run.base_url} · started by {run.requested_by}</div>
+          {(run.branch || run.commit_sha || run.build_url) && (
+            <div className="mono text-xs text-muted">
+              {[run.repository, run.branch, run.commit_sha?.slice(0, 8)].filter(Boolean).join(' · ')}
+              {run.build_url && <> <a href={run.build_url} target="_blank" rel="noreferrer" className="text-link underline">CI build</a></>}
+            </div>
+          )}
+          {run.baseline_branch && !run.base_commits && <div className="text-xs text-amber-700 dark:text-amber-300">The merge base of this branch is unknown, so it is compared with the default branch as it is now. Changes merged by others may show up here.</div>}
+          {run.status_error && <div role="alert" className="text-xs text-amber-700 dark:text-amber-300">The commit status could not be sent: {run.status_error}</div>}
           <div className="mt-1 flex items-center gap-2"><Badge status={run.cancel_requested && run.status !== 'cancelled' ? 'cancelled' : run.status} />
-            <span className="text-xs text-slate-500">{finished} of {plural(total, 'item')} finished</span></div>
+            <span className="text-xs text-muted">{finished} of {plural(total, 'item')} finished</span></div>
           {active && (
             <div className="mt-2 h-1.5 w-72 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
               <div className="h-full rounded-full bg-blue-600 transition-[width] duration-500" style={{ width: `${pct}%` }} />
@@ -166,12 +177,12 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
         </p>
       )}
       <div className="flex flex-wrap gap-2 text-xs">
-        {counts.length === 0 && <span className="text-slate-500">{active ? 'No captures recorded yet.' : 'This run recorded no captures.'}</span>}
+        {counts.length === 0 && <span className="text-muted">{active ? 'No captures recorded yet.' : 'This run recorded no captures.'}</span>}
         {counts.map(([k, n]) => <span key={k} className="rounded border border-slate-300 px-2 py-1 dark:border-slate-700"><Badge status={k} /> {n}</span>)}
       </div>
       <div className="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800">
       <table className="w-full text-left text-sm">
-        <thead className="bg-slate-50 text-xs text-slate-500 dark:bg-slate-900">
+        <thead className="bg-slate-50 text-xs text-muted dark:bg-slate-900">
           <tr><th className="px-3 py-2 font-medium">Scenario</th><th className="px-3 py-2 font-medium">Viewport</th><th className="px-3 py-2 font-medium">Status</th><th className="px-3 py-2 font-medium">Captures</th><th className="px-3 py-2 font-medium">Attempts</th><th className="px-3 py-2 font-medium">Detail</th></tr>
         </thead>
         <tbody>
@@ -189,7 +200,7 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
                 {i.diagnostics?.pageErrors?.map((e, k) => <div key={k} className="mono">page error: {e}</div>)}
                 {i.diagnostics?.consoleErrors?.slice(0, 5).map((e, k) => <div key={k} className="mono">console: {e}</div>)}
                 {i.diagnostics?.failedRequests?.slice(0, 5).map((e, k) => <div key={k} className="mono">request: {e}</div>)}
-                {i.diagnostics?.browserVersion && <div className="text-slate-500">{i.diagnostics.browserVersion}</div>}
+                {i.diagnostics?.browserVersion && <div className="text-muted">{i.diagnostics.browserVersion}</div>}
               </td>
             </tr>
           ))}

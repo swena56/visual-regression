@@ -28,7 +28,7 @@ export function CodeEditor({ value, onChange, onSave, readOnly = false, classNam
         value,
         language: 'javascript',
         readOnly,
-        theme: isDark() ? 'vs-dark' : 'vs',
+        theme: isDark() ? 'vr-dark' : 'vs',
         automaticLayout: true,
         minimap: { enabled: false },
         fontSize: 13,
@@ -42,7 +42,7 @@ export function CodeEditor({ value, onChange, onSave, readOnly = false, classNam
       });
       ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => latest.current.onSave?.());
       editor.current = ed;
-      themeObserver = new MutationObserver(() => monaco.editor.setTheme(isDark() ? 'vs-dark' : 'vs'));
+      themeObserver = new MutationObserver(() => monaco.editor.setTheme(isDark() ? 'vr-dark' : 'vs'));
       themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
     }).catch((e) => console.error('the code editor failed to load', e));
     return () => {

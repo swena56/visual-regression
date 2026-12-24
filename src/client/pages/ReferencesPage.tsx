@@ -6,6 +6,8 @@ import { usePersisted } from '../lib/prefs';
 import { Icon } from '../components/Icon';
 
 interface Head {
+  /** '' is the default branch. */
+  branch: string;
   id: string; viewport: string; browser_key: string; current_revision: number; current_sha256: string | null;
   updated_at: string; retired_at: string | null; retired_by: string | null; key: string; scenario_name: string; project_name: string; project_id: string;
 }
@@ -51,6 +53,7 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
   const [project, setProject] = useState('');
   const [viewport, setViewport] = useState('');
   const [browser, setBrowser] = useState('');
+  const [branch, setBranch] = useState('');
   const [missingOnly, setMissingOnly] = useState(false);
   const [view, setView] = usePersisted<View>('vr.refs.view', 'thumbs');
   const [groupBy, setGroupBy] = usePersisted<GroupBy>('vr.refs.group', 'project');
@@ -62,7 +65,7 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
   const [coverageRows, setCoverageRows] = useState<CoverageRow[] | null>(null);
 
   const load = () => {
-    api<Head[]>('/api/references').then(setHeads).catch((e: Error) => setError(e.message));
+    api<Head[]>('/api/references?allBranches=true').then(setHeads).catch((e: Error) => setError(e.message));
     api<CoverageRow[]>('/api/references/coverage').then(setCoverageRows).catch((e: Error) => setError(e.message));
   };
   useEffect(() => { load(); }, []);
@@ -86,15 +89,17 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
   const viewports = useMemo(() => [...new Set((heads ?? []).map((h) => h.viewport))].sort(), [heads]);
   const browsers = useMemo(() => [...new Set((heads ?? []).map((h) => h.browser_key))].sort(), [heads]);
 
+  const branches = useMemo(() => [...new Set((heads ?? []).map((h) => h.branch))].filter(Boolean).sort(), [heads]);
+
   const shown = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return (heads ?? []).filter((h) =>
-      (!q || `${h.project_name} ${h.scenario_name} ${h.key} ${h.viewport} ${h.browser_key}`.toLowerCase().includes(q))
+    return (heads ?? []).filter((h) => h.branch === branch
+      && (!q || `${h.project_name} ${h.scenario_name} ${h.key} ${h.viewport} ${h.browser_key}`.toLowerCase().includes(q))
       && (!project || h.project_name === project)
       && (!viewport || h.viewport === viewport)
       && (!browser || h.browser_key === browser)
       && (!missingOnly || h.current_revision === 0));
-  }, [heads, search, project, viewport, browser, missingOnly]);
+  }, [heads, search, project, viewport, browser, branch, missingOnly]);
 
   const groups = useMemo(() => {
     if (groupBy === 'none') return [{ key: 'all', items: shown }];
@@ -171,7 +176,7 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
         <header className="space-y-2 border-b border-slate-200 p-3 dark:border-slate-800">
           <div className="flex flex-wrap items-center gap-3">
             <h2 className="text-sm font-semibold">Reference library</h2>
-            <span className="text-xs text-slate-500">{plural(coverage.total, 'captured checkpoint')} · {coverage.withRef} with a reference · {coverage.missing} missing</span>
+            <span className="text-xs text-muted">{plural(coverage.total, 'captured checkpoint')} · {coverage.withRef} with a reference · {coverage.missing} missing</span>
             <div className="ml-auto flex overflow-hidden rounded border border-slate-300 text-xs dark:border-slate-700">
               <button onClick={() => setView('thumbs')} className={`px-2 py-1 ${view === 'thumbs' ? 'bg-blue-600 text-white' : ''}`}>Thumbnails</button>
               <button onClick={() => setView('table')} className={`px-2 py-1 ${view === 'table' ? 'bg-blue-600 text-white' : ''}`}>Table</button>
@@ -179,7 +184,7 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
           </div>
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <div className="relative">
-              <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-slate-400"><Icon name="search" size={13} /></span>
+              <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-muted"><Icon name="search" size={13} /></span>
               <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search scenario, checkpoint, viewport"
                 aria-label="Search references" className="w-64 rounded border border-slate-300 bg-transparent py-1 pl-7 pr-2 dark:border-slate-700" />
             </div>
@@ -192,15 +197,20 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
             <select value={browser} onChange={(e) => setBrowser(e.target.value)} aria-label="Browser filter" className="rounded border border-slate-300 bg-transparent px-1.5 py-1 dark:border-slate-700 dark:bg-slate-900">
               <option value="">All browsers</option>{browsers.map((b) => <option key={b}>{b}</option>)}
             </select>
+            {branches.length > 0 && (
+              <select value={branch} onChange={(e) => { setBranch(e.target.value); setSelectedId(null); }} aria-label="Branch" className="rounded border border-slate-300 bg-transparent px-1.5 py-1 dark:border-slate-700 dark:bg-slate-900">
+                <option value="">Default branch</option>{branches.map((b) => <option key={b}>{b}</option>)}
+              </select>
+            )}
             <label className="flex items-center gap-1 px-1"><input type="checkbox" checked={missingOnly} onChange={(e) => setMissingOnly(e.target.checked)} />Missing only</label>
-            <label className="ml-auto flex items-center gap-1.5 text-slate-500">Group by
+            <label className="ml-auto flex items-center gap-1.5 text-muted">Group by
               <select value={groupBy} onChange={(e) => setGroupBy(e.target.value as GroupBy)} aria-label="Group by" className="rounded border border-slate-300 bg-transparent px-1.5 py-1 dark:border-slate-700 dark:bg-slate-900">
                 {GROUPS.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}
               </select>
             </label>
           </div>
           {coverage.byViewport.length > 0 && (
-            <div className="flex flex-wrap gap-2 text-[12px] text-slate-500">
+            <div className="flex flex-wrap gap-2 text-[12px] text-muted">
               <span>Coverage by viewport:</span>
               {coverage.byViewport.map((c) => (
                 <span key={c.v} className={`rounded px-1.5 py-0.5 ${c.ok === c.total ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200' : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200'}`}>
@@ -215,16 +225,16 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
         {notice && <p className="mx-3 mt-2 text-xs text-emerald-700 dark:text-emerald-300">{notice}</p>}
 
         <div className="min-h-0 flex-1 overflow-auto p-3">
-          {heads === null && <p className="text-sm text-slate-500">Loading references…</p>}
-          {heads?.length === 0 && <p className="text-sm text-slate-500">No references yet. Promote captures from the Review Queue to create baselines.</p>}
-          {heads && heads.length > 0 && shown.length === 0 && <p className="text-sm text-slate-500">No references match these filters.</p>}
+          {heads === null && <p className="text-sm text-muted">Loading references…</p>}
+          {heads?.length === 0 && <p className="text-sm text-muted">No references yet. Promote captures from the Review Queue to create baselines.</p>}
+          {heads && heads.length > 0 && shown.length === 0 && <p className="text-sm text-muted">No references match these filters.</p>}
           {coverage.missing > 0 && (
             <section className="mb-4" aria-label="Missing reference coverage">
               <h3 className="mb-2 border-b border-slate-200 pb-1 text-xs font-semibold dark:border-slate-800">
-                Captured in runs without a reference ({coverage.missing}) <span className="font-normal text-slate-500">· promote from the Review Queue to create one</span>
+                Captured in runs without a reference ({coverage.missing}) <span className="font-normal text-muted">· promote from the Review Queue to create one</span>
               </h3>
               <table className="w-full text-left text-xs">
-                <thead className="text-[12px] uppercase text-slate-500">
+                <thead className="text-[12px] uppercase text-muted">
                   <tr><th className="py-1 font-medium">Checkpoint</th><th className="font-medium">Project</th><th className="font-medium">Viewport</th><th className="font-medium">Browser</th><th className="font-medium">Captures</th><th className="font-medium">Last seen</th></tr>
                 </thead>
                 <tbody>
@@ -235,7 +245,7 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
                       <td className="pr-2">{r.viewport}</td>
                       <td className="pr-2">{r.browser_key}</td>
                       <td className="pr-2">{r.captures}</td>
-                      <td className="text-slate-500">{new Date(r.last_seen).toLocaleString()}</td>
+                      <td className="text-muted">{new Date(r.last_seen).toLocaleString()}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -252,7 +262,7 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
                     className="mb-2 flex w-full items-center gap-2 border-b border-slate-200 pb-1 text-left text-xs font-semibold dark:border-slate-800">
                     <Icon name={isCollapsed ? 'chevronRight' : 'chevronDown'} size={13} />
                     <span className="flex-1">{g.key}</span>
-                    <span className="font-normal text-slate-500">{g.items.length} · {g.items.filter((h) => h.current_revision === 0).length} missing</span>
+                    <span className="font-normal text-muted">{g.items.length} · {g.items.filter((h) => h.current_revision === 0).length} missing</span>
                   </button>
                 )}
                 {!isCollapsed && view === 'thumbs' && (
@@ -264,11 +274,11 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
                           <div className="checker flex aspect-[4/3] items-center justify-center overflow-hidden rounded border border-slate-200 dark:border-slate-700">
                             {h.current_sha256
                               ? <img src={thumbUrl(h.current_sha256, 320) ?? ''} alt="" loading="lazy" decoding="async" className="h-full w-full object-contain" />
-                              : <span className="text-[12px] text-slate-500">no reference</span>}
+                              : <span className="text-[12px] text-muted">no reference</span>}
                           </div>
                           <div className="mono mt-1.5 truncate text-xs font-medium" title={checkpointLabel(h)}>{h.key}</div>
-                          <div className="truncate text-[12px] text-slate-500" title={h.scenario_name}>{h.scenario_name}</div>
-                          <div className="flex items-center justify-between gap-2 text-[12px] text-slate-500">
+                          <div className="truncate text-[12px] text-muted" title={h.scenario_name}>{h.scenario_name}</div>
+                          <div className="flex items-center justify-between gap-2 text-[12px] text-muted">
                             <span className="min-w-0 truncate" title={h.browser_key}>{h.viewport}{browsers.length > 1 ? ` · ${h.browser_key}` : ''}</span>
                             <span className="mono shrink-0">{h.retired_at ? 'retired · ' : ''}r{h.current_revision}</span>
                           </div>
@@ -279,19 +289,19 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
                 )}
                 {!isCollapsed && view === 'table' && (
                   <table className="w-full text-left text-xs">
-                    <thead className="text-[12px] uppercase text-slate-500">
+                    <thead className="text-[12px] uppercase text-muted">
                       <tr><th className="py-1 font-medium">Checkpoint</th><th className="font-medium">Project</th><th className="font-medium">Viewport</th><th className="font-medium">Browser</th><th className="font-medium">Revision</th><th className="font-medium">Updated</th></tr>
                     </thead>
                     <tbody>
                       {g.items.map((h) => (
-                        <tr key={h.id} onClick={() => setSelectedId(h.id)} aria-selected={selectedId === h.id}
+                        <tr key={h.id} onClick={() => setSelectedId(h.id)}
                           className={`cursor-pointer border-t border-slate-200 dark:border-slate-800 ${selectedId === h.id ? 'bg-blue-50 dark:bg-slate-800' : 'hover:bg-slate-50 dark:hover:bg-slate-900'}`}>
-                          <td className="py-1.5 pr-2">{checkpointLabel(h)}</td>
+                          <td className="py-1.5 pr-2"><button aria-pressed={selectedId === h.id} className="text-left">{checkpointLabel(h)}</button></td>
                           <td className="pr-2">{h.project_name}</td>
                           <td className="pr-2">{h.viewport}</td>
                           <td className="pr-2">{h.browser_key}</td>
-                          <td className="mono pr-2">{h.current_revision === 0 ? <span className="text-amber-700 dark:text-amber-300">none</span> : `r${h.current_revision}`}{h.retired_at && <span className="text-slate-500"> retired</span>}</td>
-                          <td className="text-slate-500">{new Date(h.updated_at).toLocaleString()}</td>
+                          <td className="mono pr-2">{h.current_revision === 0 ? <span className="text-amber-700 dark:text-amber-300">none</span> : `r${h.current_revision}`}{h.retired_at && <span className="text-muted"> retired</span>}</td>
+                          <td className="text-muted">{new Date(h.updated_at).toLocaleString()}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -308,22 +318,22 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
           <div className="flex items-start justify-between gap-2 border-b border-slate-200 p-3 dark:border-slate-800">
             <div className="min-w-0">
               <h2 className="truncate text-sm font-semibold">{checkpointLabel(selected)}</h2>
-              <p className="text-xs text-slate-500">{selected.project_name} · {selected.viewport} · {selected.browser_key}</p>
+              <p className="text-xs text-muted">{selected.project_name} · {selected.viewport} · {selected.browser_key}</p>
               <p className="mt-1 text-xs">{selected.current_revision === 0 ? <span className="text-amber-700 dark:text-amber-300">No reference yet</span> : <>Current: <span className="mono font-semibold">r{selected.current_revision}</span></>}</p>
               {selected.current_revision > 0 && (
                 <p className="mt-1 text-xs">
-                  {selected.retired_at && <span className="text-slate-500">Retired by {selected.retired_by} on {new Date(selected.retired_at).toLocaleDateString()}. </span>}
-                  <button onClick={() => setRetired(selected, !selected.retired_at)} className="text-blue-600 dark:text-blue-400">{selected.retired_at ? 'Expect it in runs again' : 'Retire this page'}</button>
+                  {selected.retired_at && <span className="text-muted">Retired by {selected.retired_by} on {new Date(selected.retired_at).toLocaleDateString()}. </span>}
+                  <button onClick={() => setRetired(selected, !selected.retired_at)} className="text-link">{selected.retired_at ? 'Expect it in runs again' : 'Retire this page'}</button>
                 </p>
               )}
             </div>
-            <button onClick={() => setSelectedId(null)} aria-label="Close details" className="text-slate-500"><Icon name="close" size={16} /></button>
+            <button onClick={() => setSelectedId(null)} aria-label="Close details" className="text-muted"><Icon name="close" size={16} /></button>
           </div>
           <div className="min-h-0 flex-1 space-y-4 overflow-auto p-3 text-xs">
             <div className="checker flex max-h-72 items-center justify-center overflow-hidden rounded border border-slate-200 dark:border-slate-700">
               {selected.current_sha256
                 ? <img src={artifactUrl(selected.current_sha256) ?? ''} alt={`current reference for ${checkpointLabel(selected)}`} className="max-h-72 object-contain" />
-                : <span className="p-6 text-slate-500">No reference image</span>}
+                : <span className="p-6 text-muted">No reference image</span>}
             </div>
 
             <section>
@@ -334,24 +344,24 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
                   <div className="grid grid-cols-2 gap-2">
                     {compared.map((r) => (
                       <figure key={r.revision} className="min-w-0">
-                        <figcaption className="mb-1 text-slate-500">r{r.revision} · {new Date(r.created_at).toLocaleDateString()}</figcaption>
+                        <figcaption className="mb-1 text-muted">r{r.revision} · {new Date(r.created_at).toLocaleDateString()}</figcaption>
                         <div className="checker overflow-hidden rounded border border-slate-200 dark:border-slate-700">
                           <img src={artifactUrl(r.sha256) ?? ''} alt={`revision r${r.revision}`} className="w-full object-contain" />
                         </div>
                       </figure>
                     ))}
                   </div>
-                  <button onClick={() => setPick([])} className="text-blue-600 dark:text-blue-400">Clear comparison</button>
+                  <button onClick={() => setPick([])} className="text-link">Clear comparison</button>
                 </div>
               ) : (
-                <p className="text-slate-500">Tick two revisions below to compare them side by side.</p>
+                <p className="text-muted">Tick two revisions below to compare them side by side.</p>
               )}
             </section>
 
             <section>
               <h3 className="mb-1 font-semibold">Revision history</h3>
-              {revisions === null && <p className="text-slate-500">Loading history…</p>}
-              {revisions?.length === 0 && <p className="text-slate-500">No revisions: this checkpoint has no reference yet.</p>}
+              {revisions === null && <p className="text-muted">Loading history…</p>}
+              {revisions?.length === 0 && <p className="text-muted">No revisions: this checkpoint has no reference yet.</p>}
               <ol className="space-y-2">
                 {revisions?.map((r) => {
                   const isCurrent = r.revision === selected.current_revision;
@@ -366,11 +376,11 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
                           {isCurrent && <span className="text-emerald-700 dark:text-emerald-300">current</span>}
                         </div>
                         <div className="text-slate-600 dark:text-slate-300">{r.reviewer} · {new Date(r.created_at).toLocaleString()}</div>
-                        <div className="text-slate-600 dark:text-slate-300">{r.comment || <i className="text-slate-500">no comment</i>}</div>
-                        <div className="mono mt-0.5 text-[11px] text-slate-500">sha {r.sha256.slice(0, 12)} · script {r.script_revision.slice(0, 10)}</div>
+                        <div className="text-slate-600 dark:text-slate-300">{r.comment || <i className="text-muted">no comment</i>}</div>
+                        <div className="mono mt-0.5 text-[11px] text-muted">sha {r.sha256.slice(0, 12)} · script {r.script_revision.slice(0, 10)}</div>
                         <div className="mt-1 flex gap-2">
-                          {r.source_run_id && <button onClick={() => navigate(`/runs?id=${r.source_run_id}`)} className="text-blue-600 dark:text-blue-400">source run</button>}
-                          {!isCurrent && <button onClick={() => rollback(r)} className="text-blue-600 dark:text-blue-400">restore as new revision</button>}
+                          {r.source_run_id && <button onClick={() => navigate(`/runs?id=${r.source_run_id}`)} className="text-link">source run</button>}
+                          {!isCurrent && <button onClick={() => rollback(r)} className="text-link">restore as new revision</button>}
                         </div>
                       </div>
                     </li>

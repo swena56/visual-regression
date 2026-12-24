@@ -1,3 +1,4 @@
+import { useModal } from '../lib/modal';
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../lib/api';
 import { useLiveFrame } from '../lib/liveFrame';
@@ -40,6 +41,7 @@ export function SelectorPicker({ projectId, environments, viewports, defaultView
   startPath: string; initial: string; title: string;
   onPick: (selector: string) => void; onClose: () => void;
 }) {
+  const modalRef = useModal<HTMLDivElement>();
   const [env, setEnv] = useState(live?.environment ?? environments[0] ?? '');
   const [viewport, setViewport] = useState(live?.viewport ?? (defaultViewport && viewports.includes(defaultViewport) ? defaultViewport : viewports[0] ?? ''));
   const [path, setPath] = useState(startPath);
@@ -160,11 +162,11 @@ export function SelectorPicker({ projectId, environments, viewports, defaultView
   const typedView = typedCheck && typedCheck.selector === typed.trim() ? describeCheck(typedCheck) : null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-auto bg-black/50 p-4" role="dialog" aria-label="Pick a selector">
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-auto bg-black/50 p-4" ref={modalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Pick a selector">
       <div className={`mt-8 w-full rounded-lg bg-white p-4 shadow-xl dark:bg-slate-900 ${live ? 'max-w-6xl' : 'max-w-2xl'}`}>
         <div className="mb-3 flex items-center justify-between">
           <h2 className="font-semibold">{title}</h2>
-          <button onClick={onClose} className="text-sm text-slate-500 hover:text-slate-800 dark:hover:text-slate-200">Close</button>
+          <button onClick={onClose} className="text-sm text-muted hover:text-slate-800 dark:hover:text-slate-200">Close</button>
         </div>
 
         {!live ? (
@@ -188,10 +190,10 @@ export function SelectorPicker({ projectId, environments, viewports, defaultView
               <label className="mt-3 flex items-start gap-2 text-sm">
                 <input type="checkbox" className="mt-1" checked={replay} onChange={(e) => setReplay(e.target.checked)} />
                 <span>Replay the {prepSteps.length === 1 ? 'step' : `${prepSteps.length} steps`} before this one first
-                  <span className="block text-xs text-slate-500">So the page is in the state this step sees (signed in, menu open, and so on).</span></span>
+                  <span className="block text-xs text-muted">So the page is in the state this step sees (signed in, menu open, and so on).</span></span>
               </label>
             )}
-            <p className="mt-3 text-xs text-slate-500">The page stays open while the studio is open, so you can pick more selectors and the builder can check selector fields against it.</p>
+            <p className="mt-3 text-xs text-muted">The page stays open while the studio is open, so you can pick more selectors and the builder can check selector fields against it.</p>
             {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
             <div className="mt-4 flex justify-end gap-2">
               <button onClick={onClose} className="rounded border border-slate-300 px-3 py-1.5 text-sm dark:border-slate-700">Cancel</button>
@@ -215,7 +217,7 @@ export function SelectorPicker({ projectId, environments, viewports, defaultView
               </div>
               <div className="relative overflow-auto rounded border border-slate-300 bg-slate-100 dark:border-slate-700 dark:bg-slate-950" style={{ maxHeight: '62vh' }} onWheel={onWheel}>
                 {frame.lost ? (
-                  <p className="p-6 text-sm text-slate-500">The live view stopped. <button className="underline" onClick={stop}>Start a new session</button>.</p>
+                  <p className="p-6 text-sm text-muted">The live view stopped. <button className="underline" onClick={stop}>Start a new session</button>.</p>
                 ) : frame.src ? (
                   <div className="relative">
                     <img ref={imgRef} alt="Live page" src={frame.src} draggable={false} onClick={onFrameClick}
@@ -226,21 +228,21 @@ export function SelectorPicker({ projectId, environments, viewports, defaultView
                     )}
                   </div>
                 ) : (
-                  <div className="flex w-full items-center justify-center text-sm text-slate-500" style={{ aspectRatio: `${live.width} / ${live.height}` }}>Loading live view…</div>
+                  <div className="flex w-full items-center justify-center text-sm text-muted" style={{ aspectRatio: `${live.width} / ${live.height}` }}>Loading live view…</div>
                 )}
               </div>
-              <p className="mt-1 text-xs text-slate-500">
+              <p className="mt-1 text-xs text-muted">
                 {mode === 'inspect' ? 'Click an element to see selectors for it. Nothing is clicked on the page.' : 'Clicks go to the page, to open menus or move to another screen. Switch back to pick.'}
                 {' '}Live page: {live.environment} · {live.viewport}. <button className="underline" onClick={stop}>New session…</button>
               </p>
-              {busy && <p className="mt-1 text-sm text-slate-500">{busy}</p>}
+              {busy && <p className="mt-1 text-sm text-muted">{busy}</p>}
               {replayNote && <p className="mt-1 text-sm text-amber-700 dark:text-amber-300">{replayNote}</p>}
               {error && <p className="mt-1 text-sm text-red-600">{error}</p>}
             </div>
 
             <aside className="space-y-3 text-sm">
               <div>
-                <div className="text-xs font-semibold uppercase text-slate-500">Selector</div>
+                <div className="text-xs font-semibold uppercase text-muted">Selector</div>
                 <div className="mt-1 flex gap-1">
                   <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Type or pick a selector" aria-label="Selector"
                     className="mono min-w-0 flex-1 rounded border border-slate-300 px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900" />
@@ -250,8 +252,8 @@ export function SelectorPicker({ projectId, environments, viewports, defaultView
               </div>
               {info ? (
                 <div>
-                  <div className="text-xs font-semibold uppercase text-slate-500">Picked element</div>
-                  <div className="mb-1 truncate text-xs text-slate-500">&lt;{info.tag}&gt; {info.text && `“${info.text}”`}</div>
+                  <div className="text-xs font-semibold uppercase text-muted">Picked element</div>
+                  <div className="mb-1 truncate text-xs text-muted">&lt;{info.tag}&gt; {info.text && `“${info.text}”`}</div>
                   <ul className="space-y-1">
                     {info.candidates.map((c) => (
                       <li key={c.selector} className="flex items-center gap-2">
@@ -259,15 +261,15 @@ export function SelectorPicker({ projectId, environments, viewports, defaultView
                         <span className={`shrink-0 rounded px-1.5 text-[11px] ${c.unique ? 'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200'}`}>
                           {c.unique ? 'unique' : `${c.count} matches`}
                         </span>
-                        <button onClick={() => use(c.selector)} className="shrink-0 text-xs text-blue-600 underline">use</button>
-                        <button onClick={() => setTyped(c.selector)} title="Copy into the selector box to edit it" className="shrink-0 text-xs text-slate-500 underline">edit</button>
+                        <button onClick={() => use(c.selector)} className="shrink-0 text-xs text-link underline">use</button>
+                        <button onClick={() => setTyped(c.selector)} title="Copy into the selector box to edit it" className="shrink-0 text-xs text-muted underline">edit</button>
                       </li>
                     ))}
                   </ul>
-                  <p className="mt-2 text-xs text-slate-500">Prefer data-testid, aria-label, id or name. Path selectors (html &gt; body &gt; …) break easily when the page changes.</p>
+                  <p className="mt-2 text-xs text-muted">Prefer data-testid, aria-label, id or name. Path selectors (html &gt; body &gt; …) break easily when the page changes.</p>
                 </div>
               ) : (
-                <p className="text-xs text-slate-500">Click an element on the page to list selectors for it, with how many elements each one matches.</p>
+                <p className="text-xs text-muted">Click an element on the page to list selectors for it, with how many elements each one matches.</p>
               )}
             </aside>
           </div>

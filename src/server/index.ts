@@ -1,4 +1,4 @@
-import { config } from './config.js';
+import { config, openAccessProblem } from './config.js';
 import { createPool, migrate } from './db/index.js';
 import { ArtifactStore } from './storage/artifacts.js';
 import { buildApp } from './app.js';
@@ -7,6 +7,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { RecorderManager } from './recorder/session.js';
 import { startScheduler } from './services/schedules.js';
+import { backupDirProblem, startMaintenance } from './services/maintenance.js';
 import { backfillCaptureDimensions } from './services/dimensions.js';
 import { watchCertificates } from './security/tlsReload.js';
 import type { Server as HttpsServer } from 'node:https';
@@ -19,6 +20,12 @@ async function main(): Promise<void> {
   const applied = await migrate(db);
   if (applied.length) log(`applied migrations: ${applied.join(', ')}`);
 
+  const tokens = await db.query('SELECT 1 FROM api_tokens WHERE revoked_at IS NULL LIMIT 1');
+  const open = openAccessProblem(config, !!config.oidc || !!tokens.rowCount);
+  if (open) throw new Error(open);
+  const backups = await backupDirProblem(config);
+  if (backups) throw new Error(`refusing to start: ${backups}`);
+
   const store = new ArtifactStore(config.dataDir);
   await store.init();
   // Older captures may lack width/height; fill them in without delaying startup.
@@ -26,12 +33,13 @@ async function main(): Promise<void> {
     .then((n) => { if (n) log(`recorded image size for ${n} older capture(s)`); })
     .catch((err) => log(`image size backfill failed: ${(err as Error).message}`));
 
-  const recorder = new RecorderManager(Number(process.env.RECORDER_MAX_SESSIONS ?? 2));
+  const recorder = new RecorderManager(config.recorderMaxSessions);
   const https = await loadTls();
   const app = await buildApp({ db, store, config, recorder }, { logger: false, https });
   const worker = new JobWorker({ db, store, config, log });
   if (config.workerEnabled) await worker.start();
   const stopScheduler = config.workerEnabled ? startScheduler(db, { browserKey: config.browserKey, log }) : () => undefined;
+  const stopMaintenance = config.workerEnabled ? startMaintenance({ db, store, config, log }) : async () => undefined;
 
   await app.listen({ host: config.host, port: config.port });
   const scheme = https ? 'https' : 'http';
@@ -52,7 +60,10 @@ async function main(): Promise<void> {
     stopScheduler();
     await recorder.closeAll();
     await worker.stop();
-    await db.end();
+    // A backup can take longer than the stop timeout; an unfinished one is discarded at the next start.
+    await Promise.race([stopMaintenance(), new Promise((r) => setTimeout(r, 2000))]);
+    // Ending the pool waits for connections in use, which an interrupted backup still holds.
+    await Promise.race([db.end(), new Promise((r) => setTimeout(r, 1000))]);
     process.exit(0);
   };
   const onSignal = () => {
@@ -65,11 +76,10 @@ async function main(): Promise<void> {
   process.once('SIGINT', onSignal);
 }
 
-/** Reads the TLS certificate and key when both are configured. One without the other is a configuration error. */
+/** Reads the TLS certificate and key when they are configured. */
 async function loadTls(): Promise<{ key: Buffer; cert: Buffer } | undefined> {
   const { tlsCertFile, tlsKeyFile } = config;
-  if (!tlsCertFile && !tlsKeyFile) return undefined;
-  if (!tlsCertFile || !tlsKeyFile) throw new Error('set both TLS_CERT_FILE and TLS_KEY_FILE to serve HTTPS');
+  if (!tlsCertFile || !tlsKeyFile) return undefined;
   const [cert, key] = await Promise.all([readFile(tlsCertFile), readFile(tlsKeyFile)]);
   return { cert, key };
 }
@@ -86,6 +96,6 @@ function startRedirect(port: number): Server {
 }
 
 main().catch((err) => {
-  console.error(err);
+  console.error((err as Error).message.startsWith('refusing to start') ? (err as Error).message : err);
   process.exit(1);
 });

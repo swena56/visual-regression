@@ -1,33 +1,24 @@
+import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { pngSize } from '../services/dimensions.js';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { readFile, stat } from 'node:fs/promises';
-import type { Browser, Page } from 'puppeteer';
 import type { Config } from '../config.js';
-import type { Db } from '../db/index.js';
+import { withTx, type Db } from '../db/index.js';
+import { carryOver, resolveBaseline, type Baseline, type Checkpoint } from '../services/baselines.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
-import { compareImages, type Rect } from '../compare/compare.js';
-import {
-  paintMasks, type MaskRect, DEVICE_SCALE_FACTOR, applyMasks, applyStabilizingStyles, configurePage, launchBrowser, takeScreenshot, waitForReady,
-  type CaptureOptions, type PageSetup,
-} from '../capture/engine.js';
-import { captureStable, DEFAULT_STABILITY, type StabilityPolicy } from '../capture/stability.js';
-import { ProjectSettings } from '../routes/schemas.js';
-import { decryptSecret } from '../security/secrets.js';
-import { signInWithProfile } from '../capture/login.js';
+import { DEVICE_SCALE_FACTOR } from '../capture/engine.js';
+import { DEFAULT_STABILITY } from '../capture/stability.js';
+import { withDefaults, type ProjectSettingsT } from '../routes/schemas.js';
 import { ensureSdkPackage } from '../scripts/sdkPackage.js';
+import { decryptSecret } from '../security/secrets.js';
+import { pngSize } from '../services/dimensions.js';
+import {
+  errorOf, InfraError, ScriptError, type CheckpointResult, type Diagnostics, type FromHost, type ReferenceAnswer, type ScenarioJob, type ToHost,
+} from './protocol.js';
+import { startHost } from './hostProcess.js';
 
-/**
- * Native dynamic import. Kept in its own function so bundlers and test transforms do not rewrite
- * the specifier: scripts must load as plain ESM, exactly as Node loads them in production.
- */
-const loadScriptModule = new Function('specifier', 'return import(specifier)') as (s: string) => Promise<any>;
-
-/** Infrastructure problem: the browser died or the worker lost its environment. Retryable. */
-export class InfraError extends Error {}
-/** The scenario script failed or timed out. Not retried. */
-export class ScriptError extends Error {}
+export { InfraError, ScriptError, type Diagnostics } from './protocol.js';
 
 export interface RunItemRow {
   id: string;
@@ -35,22 +26,13 @@ export interface RunItemRow {
   scenario_id: string;
   viewport: string;
   browser_key: string;
+  /** The claim this execution works under. Results are refused once another worker holds the item. */
+  worker_id: string;
 }
 
 export interface ExecutionResult {
   captures: number;
   diagnostics: Diagnostics;
-}
-
-export interface Diagnostics {
-  browserVersion?: string;
-  consoleErrors: string[];
-  failedRequests: string[];
-  /** Pages the script opened that the server answered with an error (404, 500, ...). They are still captured. */
-  pageHttpErrors?: string[];
-  pageErrors: string[];
-  logs: string[];
-  stepTimings?: Record<string, number>;
 }
 
 interface Deps {
@@ -60,376 +42,290 @@ interface Deps {
   log: (msg: string) => void;
 }
 
+/** Time a script process gets to start, load the script and open a browser. */
+const START_LIMIT_MS = 90_000;
+/** The script process enforces its own time limit; this much later it is assumed to be stuck and is killed. */
+const STUCK_MARGIN_MS = 3_000;
+
 const sha = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
 
 /**
- * Executes one run item (scenario x viewport) in its own browser process and browser context.
- * Every capture is compared against the current reference head and persisted before the next
- * checkpoint starts, so an aborted run keeps the results it already produced.
+ * Executes one run item (scenario x viewport) in its own process and browser. Every capture is persisted before the
+ * next checkpoint starts, so an aborted run keeps the results it already produced.
  *
- * Abort: the caller aborts `signal`; the browser process is killed with SIGKILL, which unblocks any
- * pending protocol call. The caller treats the resulting error as a cancellation.
+ * Abort: the script process and its browser are killed at once. The caller treats the resulting error as a cancellation.
  */
-export async function executeRunItem(
-  deps: Deps,
-  item: RunItemRow,
-  signal: AbortSignal,
-  onHeartbeat: () => void,
-): Promise<ExecutionResult> {
+export async function executeRunItem(deps: Deps, item: RunItemRow, signal: AbortSignal): Promise<ExecutionResult> {
   const { db, config } = deps;
-
-  const runRes = await db.query<{ project_id: string; base_url: string; environment: string; settings: unknown; script_path: string; scenario_name: string }>(
-    `SELECT r.project_id, r.base_url, r.environment, p.settings, s.script_path, s.name AS scenario_name
+  const row = (await db.query<{ base_url: string; environment: string; settings: unknown; script_path: string; baseline_branch: string; base_commits: string[] | null }>(
+    `SELECT r.baseline_branch, r.base_commits, r.base_url, r.environment, p.settings, s.script_path
        FROM run_items i
        JOIN runs r ON r.id = i.run_id
        JOIN projects p ON p.id = r.project_id
        JOIN scenarios s ON s.id = i.scenario_id
       WHERE i.id = $1`,
     [item.id],
-  );
-  const row = runRes.rows[0];
+  )).rows[0];
   if (!row) throw new ScriptError('run item no longer exists');
-  const settings = ProjectSettings.parse(row.settings ?? {});
+  const settings = withDefaults(row.settings);
   const viewportSize = settings.viewports[item.viewport];
   if (!viewportSize) throw new ScriptError(`viewport "${item.viewport}" is not defined for this project`);
-  const viewport = { name: item.viewport, ...viewportSize };
 
   const scriptFile = path.join(config.scriptsDir, row.script_path);
-  const scriptStat = await stat(scriptFile).catch(() => null);
-  if (!scriptStat) throw new ScriptError(`script file not found: ${row.script_path}`);
   // Content hash identifies the exact script revision that produced a capture.
-  const scriptRevision = sha(await readFile(scriptFile));
-  let mod: { default?: { run?: unknown; viewports?: string[] } };
+  const script = await readFile(scriptFile).catch(() => null);
+  if (!script) throw new ScriptError(`script file not found: ${row.script_path}`);
   await ensureSdkPackage(config.scriptsDir);
-  try {
-    // mtime busts the module cache so edits take effect on the next run without a restart.
-    mod = await loadScriptModule(`${pathToFileURL(scriptFile).href}?v=${scriptStat.mtimeMs}`);
-  } catch (err) {
-    throw new ScriptError(`script failed to load: ${(err as Error).message}`);
-  }
-  if (!mod.default || typeof mod.default.run !== 'function') {
-    throw new ScriptError('script must default-export defineScenario({ ..., run }) ');
-  }
-  const scenario = mod.default as { run: (ctx: unknown) => Promise<void> };
 
-  const diagnostics: Diagnostics = { consoleErrors: [], failedRequests: [], pageErrors: [], logs: [] };
-  // Masks added by the script (actions.mask) apply to every later checkpoint in this item.
-  const persistentMasks: string[] = [];
-  // Network mocks registered by the script. Interception is enabled on first use.
-  const mocks: { urlIncludes: string; status: number; contentType: string; body: string }[] = [];
-  let interceptionOn = false;
-  const timings: Record<string, number> = {};
-  const policy: StabilityPolicy = { ...DEFAULT_STABILITY, ...settings.stability };
-  const comparison = settings.comparison;
-  const setup: PageSetup = {
-    viewport,
-    timezone: settings.timezone,
-    locale: settings.locale,
-    frozenTime: settings.frozenTime,
-    randomSeed: settings.randomSeed,
-  };
-
-  let browser: Browser | undefined;
-  let crashed = false;
-  let captureCount = 0;
-  const onAbort = () => {
-    if (browser) browser.process()?.kill('SIGKILL');
-  };
-  signal.addEventListener('abort', onAbort);
-
-  const heartbeat = setInterval(onHeartbeat, 5_000);
-  try {
-    if (signal.aborted) throw new InfraError('cancelled before start');
-    browser = await launchBrowser(config);
-    const browserRef = browser;
-    browserRef.on('disconnected', () => {
-      if (!signal.aborted) crashed = true;
-    });
-    diagnostics.browserVersion = await browserRef.version();
-    if (signal.aborted) throw new InfraError('cancelled');
-
-    const context = await browserRef.createBrowserContext();
-    const page: Page = await context.newPage();
-    page.on('console', (msg) => { if (msg.type() === 'error') diagnostics.consoleErrors.push(msg.text()); });
-    page.on('pageerror', (err) => diagnostics.pageErrors.push(String(err)));
-    page.on('response', (res) => {
-      const req = res.request();
-      if (res.status() < 400 || !req.isNavigationRequest() || req.frame() !== page.mainFrame()) return;
-      (diagnostics.pageHttpErrors ??= []).push(`${res.status()} ${res.url().replace(/[?#].*$/, '')}`);
-    });
-    page.on('requestfailed', (req) => diagnostics.failedRequests.push(`${req.method()} ${req.url()} ${req.failure()?.errorText ?? ''}`));
-    await configurePage(page, setup);
-
-    const timeoutMs = settings.scriptTimeoutMs;
-    const ctx = {
-      page,
-      env: { ...settings.env, BASE_URL: row.base_url, ENVIRONMENT: row.environment, VIEWPORT: viewport.name },
-      baseUrl: row.base_url,
-      viewport: { name: viewport.name, width: viewport.width, height: viewport.height },
-      log: (m: string) => diagnostics.logs.push(String(m)),
-      actions: {
-        waitForReady: (o?: { waitFor?: string[]; timeoutMs?: number }) => waitForReady(page, o),
-        mask: async (sels: string[]) => {
-          persistentMasks.push(...sels);
-          return applyMasks(page, [...persistentMasks]);
-        },
-        mockResponse: async (m: { urlIncludes: string; status: number; contentType: string; body: string }) => {
-          mocks.push(m);
-          if (interceptionOn) return;
-          interceptionOn = true;
-          await page.setRequestInterception(true);
-          page.on('request', (req) => {
-            const hit = mocks.find((x) => req.url().includes(x.urlIncludes));
-            if (hit) {
-              req.respond({ status: hit.status, contentType: hit.contentType, body: hit.body }).catch(() => undefined);
-            } else {
-              req.continue().catch(() => undefined);
-            }
-          });
-        },
-        login: async (name: string) => {
-          const profile = settings.authProfiles[name];
-          if (!profile) throw new ScriptError(`auth profile "${name}" is not defined for this project`);
-          let password: string;
-          try {
-            password = decryptSecret(profile.passwordCipher);
-          } catch {
-            throw new ScriptError(`cannot decrypt credentials for profile "${name}": check SECRET_KEY`);
-          }
-          await signInWithProfile(page, profile, password, row.base_url);
-          // Never log the password or the typed values.
-          diagnostics.logs.push(`signed in with profile "${name}"`);
-        },
-      },
-      capture: async (key: string, opts: CaptureOptions = {}) => {
-        if (signal.aborted) throw new InfraError('cancelled');
-        const started = Date.now();
-        const result = await captureCheckpoint(deps, {
-          item, settings, row, key, opts, page, policy, comparison, signal, persistentMasks,
-          viewportName: viewport.name, scriptRevision,
-        });
-        timings[key] = Date.now() - started;
-        captureCount++;
-        return result;
-      },
-    };
-
-    const runPromise = scenario.run(ctx);
-    let timer: NodeJS.Timeout | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new ScriptError(`scenario exceeded ${timeoutMs} ms`)), timeoutMs);
-    });
-    const abortPromise = new Promise<never>((_, reject) => {
-      signal.addEventListener('abort', () => reject(new InfraError('cancelled')), { once: true });
-    });
-    // Losing branches of the race must not surface as unhandled rejections later.
-    timeout.catch(() => undefined);
-    abortPromise.catch(() => undefined);
-    try {
-      await Promise.race([runPromise, timeout, abortPromise]);
-    } catch (err) {
-      runPromise.catch(() => undefined);
-      if (err instanceof ScriptError || err instanceof InfraError) throw err;
-      throw new ScriptError((err as Error).message ?? String(err));
-    } finally {
-      clearTimeout(timer);
-    }
-    diagnostics.stepTimings = timings;
-    return { captures: captureCount, diagnostics };
-  } catch (err) {
-    if (crashed && !(err instanceof ScriptError)) {
-      throw new InfraError('browser crashed or disconnected');
-    }
-    if (signal.aborted) throw new InfraError('cancelled');
-    if (err instanceof ScriptError || err instanceof InfraError) throw err;
-    throw new InfraError((err as Error).message ?? String(err));
-  } finally {
-    clearInterval(heartbeat);
-    signal.removeEventListener('abort', onAbort);
-    if (browser) {
-      await browser.close().catch(() => browser?.process()?.kill('SIGKILL'));
-    }
-    diagnostics.stepTimings = timings;
-  }
-}
-
-interface CheckpointArgs {
-  item: RunItemRow;
-  settings: ReturnType<typeof ProjectSettings.parse>;
-  row: { project_id: string };
-  key: string;
-  opts: CaptureOptions;
-  page: Page;
-  policy: StabilityPolicy;
-  comparison: ReturnType<typeof ProjectSettings.parse>['comparison'];
-  signal: AbortSignal;
-  persistentMasks: string[];
-  viewportName: string;
-  scriptRevision: string;
-}
-
-/**
- * Refuses to capture an empty tab or the browser's own error page. Either would be a stable image that, once
- * approved, passes forever without checking anything. A page a script builds with setContent is allowed.
- */
-async function assertPageOpen(page: Page, key: string): Promise<void> {
-  const url = page.url();
-  if (url.startsWith('chrome-error:')) {
-    throw new ScriptError(`cannot capture "${key}": the page did not load. Check the address and that the site is running.`);
-  }
-  if (url !== 'about:blank') return;
-  const empty = await page.evaluate(() => !document.body || (document.body.children.length === 0 && !document.body.innerText.trim()));
-  if (empty) throw new ScriptError(`cannot capture "${key}": no page is open. Add a "Navigate to URL" step before it.`);
-}
-
-/** One named checkpoint: stabilise, classify, compare to the reference head, persist. */
-async function captureCheckpoint(deps: Deps, a: CheckpointArgs): Promise<void> {
-  const { db, store } = deps;
-  const started = Date.now();
-  await assertPageOpen(a.page, a.key);
-
-  // 1. Stable capture definition row (created on first use, then reused by key).
-  const def = await db.query<{ id: string }>(
-    `INSERT INTO capture_definitions (scenario_id, key)
-       SELECT scenario_id, $2 FROM run_items WHERE id = $1
-     ON CONFLICT (scenario_id, key) DO UPDATE SET key = EXCLUDED.key
-     RETURNING id`,
-    [a.item.id, a.key],
-  );
-  const captureDefinitionId = def.rows[0].id;
-
-  // 2. Readiness, masks and freezing, then bounded stable frame acquisition.
-  const masks = [...a.persistentMasks, ...(a.opts.mask ?? [])];
-  let maskRects: MaskRect[] = [];
-  const report = await captureStable(
-    async () => {
-      await waitForReady(a.page, { waitFor: a.opts.waitFor, timeoutMs: a.opts.timeoutMs });
-      await applyStabilizingStyles(a.page);
-      const painted = await paintMasks(a.page, masks);
-      maskRects = a.opts.element ? await toElementRelative(a.page, a.opts.element, painted) : painted;
+  const secrets = decryptVariables(settings);
+  const redact = redactor(Object.values(secrets));
+  const recorder = new CheckpointRecorder(deps, item, settings, sha(script), redact, { branch: row.baseline_branch, baseCommits: row.base_commits });
+  const job: ScenarioJob = {
+    scriptFile,
+    setup: {
+      viewport: { name: item.viewport, ...viewportSize },
+      timezone: settings.timezone,
+      locale: settings.locale,
+      frozenTime: settings.frozenTime,
+      randomSeed: settings.randomSeed,
     },
-    () => takeScreenshot(a.page, a.opts),
-    a.policy,
-  );
-
-  const current = report.frame;
-  const currentPut = await store.put(current);
-  await ensureArtifactRow(db, currentPut.sha256, current.length);
-
-
-  // 3. Compare against the current reference head (if any).
-  const head = await db.query<{ id: string; current_revision: number; current_sha256: string | null }>(
-    `SELECT id, current_revision, current_sha256 FROM reference_heads
-      WHERE capture_definition_id = $1 AND viewport = $2 AND browser_key = $3`,
-    [captureDefinitionId, a.viewportName, a.item.browser_key],
-  );
-  const headRow = head.rows[0];
-  // A retired page that is captured again is in use again, so its next disappearance must be reported.
-  if (headRow) await db.query('UPDATE reference_heads SET retired_at = NULL, retired_by = NULL WHERE id = $1 AND retired_at IS NOT NULL', [headRow.id]);
-
-  let status: string;
-  let referenceSha: string | null = null;
-  let diffSha: string | null = null;
-  let cmp: Awaited<ReturnType<typeof compareImages>> | null = null;
-  const ignore: Rect[] = a.opts.ignoreRegions ?? [];
-
-  if (!report.stable) {
-    status = 'unstable';
-  } else if (!headRow || headRow.current_revision === 0 || !headRow.current_sha256) {
-    status = 'missing_reference';
-  } else {
-    referenceSha = headRow.current_sha256;
-    const referenceBytes = await store.read(referenceSha);
-    cmp = await compareImages(current, referenceBytes, {
-      colorThreshold: a.comparison.colorThreshold,
-      includeAntialiasing: a.comparison.includeAntialiasing,
-      ignoreRegions: ignore,
-      diffColor: a.comparison.diffColor,
-    });
-    const allowed = Math.floor((a.comparison.maxMismatchPct / 100) * cmp.current.width * cmp.current.height);
-    // A size change is always reported, whatever the allowed difference.
-    status = cmp.dimensionsMatch && cmp.mismatchPixels <= allowed ? 'passed' : 'visual_change';
-    if (status !== 'passed') {
-      const diffPut = await store.put(cmp.diffPng);
-      await ensureArtifactRow(db, diffPut.sha256, cmp.diffPng.length);
-      diffSha = diffPut.sha256;
+    baseUrl: row.base_url,
+    env: { ...settings.env, ...secrets, BASE_URL: row.base_url, ENVIRONMENT: row.environment, VIEWPORT: item.viewport },
+    timeoutMs: settings.scriptTimeoutMs,
+    policy: { ...DEFAULT_STABILITY, ...settings.stability },
+    comparison: settings.comparison,
+    authProfiles: Object.fromEntries(Object.entries(settings.authProfiles).map(([name, { passwordCipher: _c, ...p }]) => [name, p])),
+    chromiumPath: config.chromiumPath,
+  };
+  try {
+    const diagnostics = await runInProcess(config, job, signal, {
+      credential: async (name) => {
+        const profile = settings.authProfiles[name as string];
+        if (!profile) throw new ScriptError(`auth profile "${String(name)}" is not defined for this project`);
+        try {
+          return decryptSecret(profile.passwordCipher);
+        } catch {
+          throw new ScriptError(`cannot decrypt credentials for profile "${String(name)}": check SECRET_KEY`);
+        }
+      },
+      reference: (key) => recorder.reference(key),
+      record: (result) => recorder.record(result as CheckpointResult),
+    }, (version) => { recorder.browserVersion = version; });
+    return { captures: recorder.count, diagnostics: redactAll(diagnostics, redact) };
+  } catch (err) {
+    if (err instanceof ScriptError || err instanceof InfraError) {
+      const message = redact(err.message);
+      const diagnostics = err.diagnostics && redactAll(err.diagnostics, redact);
+      throw err instanceof ScriptError ? new ScriptError(message, diagnostics) : new InfraError(message, diagnostics);
     }
+    throw new InfraError((err as Error).message ?? String(err));
+  }
+}
+
+function decryptVariables(settings: ProjectSettingsT): Record<string, string> {
+  return Object.fromEntries(Object.entries(settings.secretEnv).map(([name, cipher]) => {
+    try {
+      return [name, decryptSecret(cipher)];
+    } catch {
+      throw new ScriptError(`cannot decrypt the secret variable "${name}": check SECRET_KEY`);
+    }
+  }));
+}
+
+/** Replaces secret values in text that is stored or shown. Very short values would blank out ordinary text. */
+export function redactor(secrets: string[]): (s: string) => string {
+  const values = secrets.flatMap((v) => [v, encodeURIComponent(v)]).filter((v) => v.length >= 4).sort((a, b) => b.length - a.length);
+  return (s) => values.reduce((text, v) => text.replaceAll(v, '[secret]'), s);
+}
+function redactAll(d: Diagnostics, redact: (s: string) => string): Diagnostics {
+  return JSON.parse(redact(JSON.stringify(d))) as Diagnostics;
+}
+
+type Handlers = { credential: (a: unknown) => Promise<string>; reference: (a: unknown) => Promise<ReferenceAnswer>; record: (a: unknown) => Promise<null> };
+
+async function runInProcess(config: Config, job: ScenarioJob, signal: AbortSignal, handlers: Handlers, onBrowser: (version: string) => void): Promise<Diagnostics> {
+  if (signal.aborted) throw new InfraError('cancelled before start');
+  // Browser profiles land here, so they go away even when the process is killed.
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'vr-run-'));
+  const child = startHost('scriptHost', { tmp, memoryMb: config.scriptMemoryMb });
+  const exited = new Promise<void>((resolve) => { child.once('exit', () => resolve()); child.once('error', () => resolve()); });
+  let browserPid: number | undefined;
+  const kill = () => { killTree(child, browserPid); };
+  let watchdog: NodeJS.Timeout | undefined;
+  let onAbort: (() => void) | undefined;
+  const printed: string[] = [];
+  let lastError = '';
+  child.stdout?.on('data', (b: Buffer) => { if (printed.length < 200) printed.push(...b.toString().split('\n').filter(Boolean)); });
+  child.stderr?.on('data', (b: Buffer) => { lastError = (lastError + b.toString()).slice(-4000); });
+
+  try {
+    return await new Promise<Diagnostics>((resolve, reject) => {
+      const limit = (ms: number, message: string) => {
+        clearTimeout(watchdog);
+        watchdog = setTimeout(() => reject(new ScriptError(message)), ms);
+      };
+      onAbort = () => reject(new InfraError('cancelled'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      limit(START_LIMIT_MS, `the script did not start within ${START_LIMIT_MS / 1000} s; it may be stuck in code outside run()`);
+
+      const answer = (m: ToHost) => { if (child.connected) child.send(m, () => undefined); };
+      child.on('message', (m: FromHost) => {
+        if (m.type === 'browser') { browserPid = m.pid; onBrowser(m.version); }
+        else if (m.type === 'running') limit(job.timeoutMs + STUCK_MARGIN_MS, `scenario exceeded ${job.timeoutMs} ms`);
+        else if (m.type === 'request') {
+          // Nothing may be recorded for a run that is over.
+          if (signal.aborted) return;
+          handlers[m.method](m.args).then(
+            (value) => answer({ type: 'reply', id: m.id, ok: true, value }),
+            (err) => {
+              // The database or disk failed: end the item here, so a script that catches errors cannot hide it.
+              if (!(err instanceof ScriptError)) reject(err instanceof InfraError ? err : new InfraError((err as Error).message));
+              else answer({ type: 'reply', id: m.id, ok: false, kind: 'script', message: err.message });
+            });
+        } else {
+          const diagnostics = { ...m.diagnostics, logs: [...m.diagnostics.logs, ...printed] };
+          if (m.error) reject(errorOf(m.error.kind, m.error.message, diagnostics)); else resolve(diagnostics);
+        }
+      });
+      child.once('error', (err) => reject(new InfraError(`could not start the script process: ${err.message}`)));
+      child.once('exit', (code, sig) => {
+        const memory = /heap out of memory/i.test(lastError);
+        if (memory) reject(new ScriptError(`the script used more than ${config.scriptMemoryMb} MB of memory (SCRIPT_MEMORY_MB)`));
+        // Killed from outside, most likely by the system running out of memory: worth another try.
+        else if (sig === 'SIGKILL') reject(new InfraError('the script process was killed by the system'));
+        else reject(new ScriptError(sig ? `the script process crashed (${sig})` : `the script ended its own process (exit code ${code})`));
+      });
+      answer({ type: 'start', job });
+    });
+  } finally {
+    clearTimeout(watchdog);
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+    // A finished host exits by itself; anything else is killed.
+    const gone = await Promise.race([exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), signal.aborted ? 0 : 500))]);
+    if (!gone) kill();
+    else if (browserPid) killGroup(browserPid);
+    await exited;
+    await rm(tmp, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
+  }
+}
+
+function killTree(child: ChildProcess, browserPid: number | undefined): void {
+  child.kill('SIGKILL');
+  if (browserPid) killGroup(browserPid);
+}
+/** The browser leads its own process group on Linux and macOS, so its helpers go with it. Usually it is gone already. */
+function killGroup(pid: number): void {
+  try { process.kill(process.platform === 'win32' ? pid : -pid, 'SIGKILL'); } catch { /* already gone */ }
+}
+
+/** Looks up references and stores results for one run item. The only code that writes captures. */
+class CheckpointRecorder {
+  count = 0;
+  browserVersion: string | null = null;
+  private pending = new Map<number, { checkpoint: Checkpoint; base: Baseline | null }>();
+  private nextToken = 1;
+
+  constructor(
+    private readonly deps: Deps, private readonly item: RunItemRow, private readonly settings: ProjectSettingsT,
+    private readonly scriptRevision: string, private readonly redact: (s: string) => string,
+    private readonly git: { branch: string; baseCommits: string[] | null },
+  ) {}
+
+  async reference(rawKey: unknown): Promise<ReferenceAnswer> {
+    const { db, store } = this.deps;
+    if (typeof rawKey !== 'string' || !rawKey.trim() || rawKey.length > 200) throw new ScriptError('capture() needs a checkpoint name of 1 to 200 characters');
+    // Created on first use, then reused by key.
+    const captureDefinitionId = (await db.query<{ id: string }>(
+      `INSERT INTO capture_definitions (scenario_id, key) VALUES ($1, $2)
+       ON CONFLICT (scenario_id, key) DO UPDATE SET key = EXCLUDED.key RETURNING id`,
+      [this.item.scenario_id, rawKey])).rows[0].id;
+    const checkpoint = { captureDefinitionId, viewport: this.item.viewport, browserKey: this.item.browser_key };
+    const base = await resolveBaseline(db, checkpoint, this.git.branch, this.git.baseCommits);
+    // A retired page that is captured again is in use again, so its next disappearance must be reported. Only on its own branch.
+    await db.query(
+      `UPDATE reference_heads SET retired_at = NULL, retired_by = NULL
+        WHERE capture_definition_id = $1 AND viewport = $2 AND browser_key = $3 AND branch = $4 AND retired_at IS NOT NULL`,
+      [captureDefinitionId, this.item.viewport, this.item.browser_key, this.git.branch]);
+    const token = this.nextToken++;
+    this.pending.set(token, { checkpoint, base });
+    return { token, image: base?.sha256 ? await store.read(base.sha256) : null, ignoreRegions: [] };
   }
 
-  await db.query(
-    `INSERT INTO captures (
-       run_id, run_item_id, capture_definition_id, viewport, browser_key, status,
-       reference_head_id, reference_revision, reference_sha256, current_sha256, diff_sha256,
-       width, height, reference_width, reference_height, mismatch_pixels, mismatch_pct,
-       masked_mismatch_pixels, regions, comparison, stability, duration_ms, mask_regions)
-     SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23
-     `,
-    [
-      a.item.run_id,
-      a.item.id,
-      captureDefinitionId,
-      a.viewportName,
-      a.item.browser_key,
-      status,
-      headRow?.id ?? null,
-      headRow?.current_revision ?? 0,
-      referenceSha,
-      currentPut.sha256,
-      diffSha,
-      cmp?.current.width ?? pngSize(current)?.width ?? null,
-      cmp?.current.height ?? pngSize(current)?.height ?? null,
-      cmp?.reference.width ?? null,
-      cmp?.reference.height ?? null,
-      cmp?.mismatchPixels ?? null,
-      cmp?.mismatchPct ?? null,
-      cmp ? cmp.mismatchPixels : null,
-      JSON.stringify(cmp?.regions ?? report.changingRegions),
-      JSON.stringify({ ...(cmp?.comparison ?? a.comparison), ignoreRegions: ignore, maskSelectors: masks, mode: 'pixelmatch', alignment: cmp?.alignment ?? null }),
-      JSON.stringify({
-        stable: report.stable,
-        attempts: report.attempts,
-        policy: report.policy,
-        reason: report.reason ?? null,
-        deviceScaleFactor: DEVICE_SCALE_FACTOR,
-        pairs: report.pairs.map((p) => ({ attempt: p.attempt, pair: p.pair, mismatchPct: p.mismatchPct, dimensionsMatch: p.dimensionsMatch })),
-        changingRegions: report.changingRegions,
-        scriptRevision: a.scriptRevision,
-      }),
-      Date.now() - started,
-      // Rectangles are in image coordinates: page coordinates for full-page captures, element-relative for element captures.
-      JSON.stringify(maskRects),
-    ],
-  );
-}
-
-/**
- * Element captures are clipped to the element's box, so masks are re-expressed relative to that box and
- * clipped to it. Document coordinates do not change when the element is scrolled into view, so the offset
- * is stable. Masks outside the element are dropped; they are not in the image.
- */
-async function toElementRelative(page: Page, selector: string, rects: MaskRect[]): Promise<MaskRect[]> {
-  const origin = await page.evaluate((sel) => {
-    const el = document.querySelector(sel);
-    if (!el) return null;
-    const r = el.getBoundingClientRect();
-    return { x: r.left + window.scrollX, y: r.top + window.scrollY, width: r.width, height: r.height };
-  }, selector);
-  if (!origin) return [];
-  const out: MaskRect[] = [];
-  for (const m of rects) {
-    const x0 = Math.max(0, m.x - origin.x), y0 = Math.max(0, m.y - origin.y);
-    const x1 = Math.min(origin.width, m.x + m.width - origin.x), y1 = Math.min(origin.height, m.y + m.height - origin.y);
-    if (x1 <= x0 || y1 <= y0) continue;
-    out.push({ selector: m.selector, x: Math.round(x0), y: Math.round(y0), width: Math.round(x1 - x0), height: Math.round(y1 - y0) });
+  async record(r: CheckpointResult): Promise<null> {
+    const p = this.pending.get(r.token);
+    if (!p) throw new ScriptError('unknown checkpoint');
+    this.pending.delete(r.token);
+    let cmp = r.comparison;
+    let base = p.base;
+    const { comparison } = this.settings;
+    let status: string;
+    if (!r.report.stable) status = 'unstable';
+    else if (!base?.sha256 || !cmp) status = 'missing_reference';
+    else {
+      const allowed = Math.floor((comparison.maxMismatchPct / 100) * cmp.current.width * cmp.current.height);
+      // A size change is always reported, whatever the allowed difference.
+      status = cmp.dimensionsMatch && cmp.mismatchPixels <= allowed ? 'passed' : 'visual_change';
+    }
+    const frame = asBuffer(r.frame);
+    const currentSha = await this.keep(frame);
+    const size = cmp?.current ?? pngSize(frame);
+    if (this.git.branch === '' && this.settings.carryOverApprovals && (status === 'visual_change' || status === 'missing_reference')) {
+      const carried = await withTx(this.deps.db, async (tx) => {
+        // Only while this worker still holds the item, like the capture itself.
+        const mine = await tx.query(`SELECT 1 FROM run_items WHERE id = $1 AND worker_id = $2 AND status = 'running' FOR SHARE`, [this.item.id, this.item.worker_id]);
+        return mine.rowCount ? carryOver(tx, p.checkpoint, base, {
+          sha256: currentSha, runId: this.item.run_id, scriptRevision: this.scriptRevision, browserVersion: this.browserVersion,
+        }) : null;
+      });
+      if (carried) {
+        base = carried;
+        status = 'passed';
+        // The comparison was with the previous reference; this capture is the new one.
+        cmp = null;
+      }
+    }
+    const diffSha = cmp && status === 'visual_change' ? await this.keep(asBuffer(cmp.diffPng)) : null;
+    const exact = base?.source === 'carried-over' ? 0 : null;
+    const written = await this.deps.db.query(
+      `INSERT INTO captures (
+         run_id, run_item_id, capture_definition_id, viewport, browser_key, status,
+         reference_head_id, reference_revision, reference_sha256, current_sha256, diff_sha256,
+         width, height, reference_width, reference_height, mismatch_pixels, mismatch_pct,
+         raw_mismatch_pixels, regions, comparison, stability, duration_ms, mask_regions, browser_version, baseline, change_signature)
+       SELECT i.run_id, i.id, $3, i.viewport, i.browser_key, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24
+         FROM run_items i WHERE i.id = $1 AND i.worker_id = $2 AND i.status = 'running'`,
+      [
+        this.item.id, this.item.worker_id, p.checkpoint.captureDefinitionId, status,
+        base?.headId ?? null, base?.revision ?? 0, cmp || base?.source === 'carried-over' ? base!.sha256 : null, currentSha, diffSha,
+        size?.width ?? null, size?.height ?? null, cmp?.reference.width ?? null, cmp?.reference.height ?? null,
+        cmp?.mismatchPixels ?? exact, cmp?.mismatchPct ?? exact, cmp?.rawMismatchPixels ?? exact,
+        JSON.stringify(cmp?.regions ?? r.report.changingRegions),
+        JSON.stringify({ ...(cmp?.comparison ?? comparison), ignoreRegions: r.ignoreRegions, maskSelectors: r.maskSelectors, mode: 'pixelmatch', alignment: cmp?.alignment ?? null }),
+        JSON.stringify({
+          stable: r.report.stable,
+          attempts: r.report.attempts,
+          policy: r.report.policy,
+          reason: r.report.reason ? this.redact(r.report.reason) : null,
+          deviceScaleFactor: DEVICE_SCALE_FACTOR,
+          pairs: r.report.pairs.map((x) => ({ attempt: x.attempt, pair: x.pair, mismatchPct: x.mismatchPct, dimensionsMatch: x.dimensionsMatch })),
+          changingRegions: r.report.changingRegions,
+          scriptRevision: this.scriptRevision,
+        }),
+        r.durationMs, JSON.stringify(r.maskRects), this.browserVersion, base?.source ?? null, status === 'visual_change' ? cmp?.signature ?? null : null,
+      ],
+    );
+    if (written.rowCount === 0) throw new InfraError('another worker took over this item');
+    this.count++;
+    return null;
   }
-  return out;
+
+  private async keep(png: Buffer): Promise<string> {
+    const put = await this.deps.store.put(png);
+    await this.deps.db.query(
+      `INSERT INTO artifacts (sha256, size_bytes, mime) VALUES ($1, $2, 'image/png') ON CONFLICT (sha256) DO NOTHING`,
+      [put.sha256, png.length]);
+    return put.sha256;
+  }
 }
 
-
-async function ensureArtifactRow(db: Db, sha256: string, size: number): Promise<void> {
-  await db.query(
-    `INSERT INTO artifacts (sha256, size_bytes, mime) VALUES ($1, $2, 'image/png')
-     ON CONFLICT (sha256) DO NOTHING`,
-    [sha256, size],
-  );
-}
+const asBuffer = (b: Uint8Array): Buffer => (Buffer.isBuffer(b) ? b : Buffer.from(b.buffer, b.byteOffset, b.byteLength));

@@ -74,15 +74,15 @@ export function AddPages({ projectId, environments, viewports, profiles, onAdded
           <ul className="mt-1 max-h-44 space-y-1 overflow-auto" aria-live="polite">
             {pages.map((p, i) => (
               <li key={i} className="flex gap-2">
-                <span className="w-5 shrink-0 text-right text-slate-500">{i + 1}</span>
+                <span className="w-5 shrink-0 text-right text-muted">{i + 1}</span>
                 <span className="min-w-0 break-words">
-                  <span className="font-medium">{p.name}</span> <span className="mono text-slate-500">{p.path}</span>
+                  <span className="font-medium">{p.name}</span> <span className="mono text-muted">{p.path}</span>
                   {p.problem ? <span className="block text-red-700 dark:text-red-300">{p.problem}</span>
-                    : covered.has(p.path) && <span className="block text-slate-500">already in “{covered.get(p.path)}”, will be skipped</span>}
+                    : covered.has(p.path) && <span className="block text-muted">already in “{covered.get(p.path)}”, will be skipped</span>}
                 </span>
               </li>
             ))}
-            {pages.length === 0 && <li className="text-slate-500">Nothing yet. Type a path such as /products.</li>}
+            {pages.length === 0 && <li className="text-muted">Nothing yet. Type a path such as /products.</li>}
           </ul>
         </div>
       </div>
@@ -124,7 +124,7 @@ export function AddPages({ projectId, environments, viewports, profiles, onAdded
         <button disabled={busy || !!blocked || fresh === 0} className="rounded bg-blue-600 px-3 py-1.5 text-white disabled:opacity-40">
           {busy ? 'Adding…' : 'Add pages and run'}
         </button>
-        <span className="text-xs text-slate-500">
+        <span className="text-xs text-muted">
           {blocked ?? (fresh > 0 ? `${plural(fresh, 'page')} × ${plural(vps.length, 'size')} = ${plural(fresh * vps.length, 'screenshot')}` : '')}
         </span>
       </div>

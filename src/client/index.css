@@ -8,11 +8,14 @@
   /* A slightly larger small size: most of the interface is set in text-xs. */
   --text-xs: 0.8125rem;
   --text-xs--line-height: 1.125rem;
+  /* Secondary text and links. They change with the theme (below) to keep a contrast of 4.5:1 on every surface used. */
+  --color-muted: var(--color-slate-600);
+  --color-link: var(--color-blue-700);
 }
 
 @layer base {
   html { color-scheme: light; }
-  html.dark { color-scheme: dark; }
+  html.dark { color-scheme: dark; --color-muted: var(--color-slate-400); --color-link: var(--color-blue-400); }
   html, body, #root { height: 100%; }
   body {
     font-family: var(--font-sans);

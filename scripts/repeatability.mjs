@@ -57,17 +57,16 @@ try {
       if (run.status === 'completed' || run.status === 'cancelled') break;
       await new Promise((r) => setTimeout(r, 1500));
     }
-    const captures = (await api('GET', `/api/captures?runId=${started.id}&limit=500`)).items;
-    const counts = {};
-    for (const c of captures) counts[c.status] = (counts[c.status] ?? 0) + 1;
+    // The server decides over the whole run. "passed" may still hide pixels a project tolerates, so those are counted too.
+    const { verdict, captureCounts: counts, reasons, mismatchPixels: changedPixels } = await api('GET', `/api/runs/${started.id}/verdict`);
+    const total = Object.values(counts).reduce((a, b) => a + b, 0);
     const failedItems = (run.items ?? []).filter((i) => i.status !== 'done').length;
-    const changedPixels = captures.reduce((sum, c) => sum + (c.mismatch_pixels ?? 0), 0);
-    const ok = run.status === 'completed' && failedItems === 0 && captures.length > 0 && captures.every((c) => c.status === 'passed');
+    const ok = verdict === 'pass';
     results.push({ ok });
     console.log(
       `run ${String(n).padStart(2)}/${runs} ${started.id} ${ok ? 'identical' : 'CHANGED'}: ` +
-      `${captures.length} captures, ${Object.entries(counts).map(([k, v]) => `${k}=${v}`).join(' ')}, ` +
-      `changed px=${changedPixels}${failedItems ? `, failed items=${failedItems}` : ''}`,
+      `${total} captures, ${Object.entries(counts).map(([k, v]) => `${k}=${v}`).join(' ')}, ` +
+      `changed px=${changedPixels}${failedItems ? `, failed items=${failedItems}` : ''}${ok ? '' : ` (${reasons.join('; ')})`}`,
     );
   }
   const bad = results.filter((r) => !r.ok).length;

@@ -5,6 +5,7 @@ import type { Db } from '../db/index.js';
 import { launchBrowser } from '../capture/engine.js';
 import { RecorderManager, RecorderSession } from '../recorder/session.js';
 import { StepSchema } from '../../shared/steps.js';
+import { decryptSecret } from '../security/secrets.js';
 import { withDefaults } from './schemas.js';
 import { ValidationError } from '../services/references.js';
 
@@ -57,8 +58,15 @@ export function registerRecorderRoutes(app: FastifyInstance, deps: { db: Db; con
     if (!env) throw new ValidationError(`environment "${body.environment}" is not configured`);
     const vp = settings.viewports[body.viewport];
     if (!vp) throw new ValidationError(`viewport "${body.viewport}" is not defined`);
-    if (recorder.count() >= Number(process.env.RECORDER_MAX_SESSIONS ?? 2)) {
+    if (recorder.count() >= config.recorderMaxSessions) {
       throw new ValidationError('too many active recorder sessions; close one first');
+    }
+
+    let secrets: Record<string, string>;
+    try {
+      secrets = Object.fromEntries(Object.entries(settings.secretEnv).map(([k, v]) => [k, decryptSecret(v)]));
+    } catch {
+      throw new ValidationError('the secret variables cannot be decrypted: check SECRET_KEY');
     }
 
     const browser = await launchBrowser(config);
@@ -68,10 +76,12 @@ export function registerRecorderRoutes(app: FastifyInstance, deps: { db: Db; con
         browser,
         page,
         baseUrl: env.baseUrl,
-        env: { ...settings.env, BASE_URL: env.baseUrl, ENVIRONMENT: body.environment, VIEWPORT: body.viewport },
+        env: { ...settings.env, ...secrets, BASE_URL: env.baseUrl, ENVIRONMENT: body.environment, VIEWPORT: body.viewport },
         viewport: { name: body.viewport, ...vp },
         authProfiles: settings.authProfiles,
         stepGroups: settings.stepGroups,
+        scriptTimeoutMs: settings.scriptTimeoutMs,
+        scriptMemoryMb: config.scriptMemoryMb,
       });
       if (body.steps) session.loadSteps(body.steps);
       await session.configure(settings.timezone, settings.locale);

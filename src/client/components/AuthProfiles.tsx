@@ -75,7 +75,7 @@ export function AuthProfiles({ projectId, profiles, onChanged, onError }: {
   return (
     <section>
       <h2 className="mb-2 font-semibold">Sign-in profiles</h2>
-      <p className="mb-2 text-xs text-slate-500">
+      <p className="mb-2 text-xs text-muted">
         Scenarios use these with the <i>Sign in with profile</i> step. Fill a login form, or paste a cURL command copied from a signed-in
         browser to reuse its session cookies. Passwords and cookies are encrypted with SECRET_KEY and never shown again.
       </p>
@@ -90,10 +90,10 @@ export function AuthProfiles({ projectId, profiles, onChanged, onError }: {
                   <tr key={n} className="border-t border-slate-200 first:border-t-0 dark:border-slate-800">
                     <td className="px-3 py-2 font-medium">{n}</td>
                     <td className="px-3 py-2"><span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-600 dark:bg-slate-800 dark:text-slate-300">{session ? 'session cookies' : 'login form'}</span></td>
-                    <td className="mono px-3 py-2 text-slate-500">{session ? p.cookieUrl : p.loginUrl}</td>
-                    <td className="px-3 py-2 text-slate-500">{session ? plural(p.cookieNames?.length ?? 0, 'cookie') : p.username}</td>
+                    <td className="mono px-3 py-2 text-muted">{session ? p.cookieUrl : p.loginUrl}</td>
+                    <td className="px-3 py-2 text-muted">{session ? plural(p.cookieNames?.length ?? 0, 'cookie') : p.username}</td>
                     <td className="space-x-3 px-3 py-2 text-right">
-                      <button onClick={() => edit(n)} className="text-blue-600 hover:underline dark:text-blue-400">Edit</button>
+                      <button onClick={() => edit(n)} className="text-link hover:underline">Edit</button>
                       <button onClick={() => remove(n)} className="text-red-600 hover:underline dark:text-red-400">Delete</button>
                     </td>
                   </tr>
@@ -119,10 +119,10 @@ export function AuthProfiles({ projectId, profiles, onChanged, onError }: {
         {isSession ? (
           <>
             <label>Check URL (path or full URL, used with the success selector)<input className={input} value={form.loginUrl} onChange={set('loginUrl')} placeholder="/" /></label>
-            <label className="col-span-2">cURL command {editingExisting && <span className="text-slate-500">(leave blank to keep the stored cookies)</span>}
+            <label className="col-span-2">cURL command {editingExisting && <span className="text-muted">(leave blank to keep the stored cookies)</span>}
               <textarea required={!editingExisting} rows={4} spellCheck={false} className={`${input} mono`} value={form.curl} onChange={set('curl')}
                 placeholder={"curl 'https://app.example.com/dashboard' -H 'cookie: session=…'"} />
-              <span className="mt-1 block text-slate-500">
+              <span className="mt-1 block text-muted">
                 In the browser's developer tools, open Network, right-click a request to your app, and choose Copy as cURL. Only the cookies are kept,
                 for the host the request went to. Other headers, such as Authorization, are not replayed. Sessions expire: paste a fresh command when runs start failing.
               </span>
@@ -137,7 +137,7 @@ export function AuthProfiles({ projectId, profiles, onChanged, onError }: {
             <label>Submit button selector (blank = Enter)<input className={input} value={form.submitSelector} onChange={set('submitSelector')} /></label>
             <label>Success selector (optional)<input className={input} value={form.successSelector} onChange={set('successSelector')} /></label>
             <label>Username<input required className={input} value={form.username} onChange={set('username')} /></label>
-            <label>Password {editingExisting && <span className="text-slate-500">(leave blank to keep)</span>}
+            <label>Password {editingExisting && <span className="text-muted">(leave blank to keep)</span>}
               <input type="password" autoComplete="new-password" required={!editingExisting} className={input} value={form.password} onChange={set('password')} />
             </label>
           </>

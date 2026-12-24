@@ -52,10 +52,10 @@ export function SignIn({ onSignedIn, sso }: { onSignedIn: () => void; sso?: Sess
             <a href={ssoHref} className="block w-full rounded-md bg-blue-600 px-3 py-2 text-center text-sm font-semibold text-white hover:bg-blue-700">
               Sign in with single sign-on
             </a>
-            <p className="text-center text-xs text-slate-500">or use an API token</p>
+            <p className="text-center text-xs text-muted">or use an API token</p>
           </>
         )}
-        <p className="text-sm text-slate-500">Paste an API token. An administrator creates tokens in the Access page, or with <code>npm run token</code>.</p>
+        <p className="text-sm text-muted">Paste an API token. An administrator creates tokens in the Access page, or with <code>npm run token</code>.</p>
         <input type="password" autoFocus value={token} onChange={(e) => setToken(e.target.value)} placeholder="vrt_…"
           className="mono w-full rounded-md border border-slate-300 bg-transparent px-3 py-2 text-sm dark:border-slate-700" />
         {error && <p className="text-sm text-red-600">{error}</p>}

@@ -23,6 +23,8 @@ let configured: Promise<void> | null = null;
  */
 export function configureMonaco(): Promise<void> {
   configured ??= (async () => {
+    // The stock dark theme draws comments too faintly to read comfortably.
+    monaco.editor.defineTheme('vr-dark', { base: 'vs-dark', inherit: true, rules: [{ token: 'comment', foreground: '7FB069' }], colors: {} });
     const lang = monaco.languages.typescript;
     const js = lang.javascriptDefaults;
     js.setCompilerOptions({

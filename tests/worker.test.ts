@@ -17,10 +17,10 @@ describe('worker when the database drops out during a run', () => {
   it('logs the failed cancel check instead of leaving an unhandled rejection, and finishes the item', async () => {
     process.on('unhandledRejection', onUnhandled);
     let claimed = false;
-    const statements: string[] = [];
+    const outcomes: unknown[] = [];
     const db = {
-      query: async (sql: string) => {
-        statements.push(sql);
+      query: async (sql: string, params: unknown[] = []) => {
+        if (sql.includes('UPDATE run_items SET status = $3')) outcomes.push(params[2]);
         if (sql.includes('SELECT cancel_requested')) throw new Error('connection refused');
         if (sql.includes('SKIP LOCKED') && !claimed) {
           claimed = true;
@@ -40,6 +40,6 @@ describe('worker when the database drops out during a run', () => {
 
     expect(unhandled).toEqual([]);
     expect(logs.some((l) => l.includes('cancel check failed') && l.includes('connection refused'))).toBe(true);
-    expect(statements.some((s) => s.includes("SET status = 'done'"))).toBe(true);
+    expect(outcomes).toEqual(['done']);
   });
 });

@@ -6,7 +6,7 @@ import { usePersisted } from '../lib/prefs';
 // Monaco is about 3 MB: load it only when a code view is opened, so the visual builder opens quickly.
 const LazyCodeEditor = lazy(() => import('./CodeEditor').then((m) => ({ default: m.CodeEditor })));
 const CodeEditor = (props: ComponentProps<typeof LazyCodeEditor>) => (
-  <Suspense fallback={<p className="p-4 text-xs text-slate-500">Loading editor…</p>}><LazyCodeEditor {...props} /></Suspense>
+  <Suspense fallback={<p className="p-4 text-xs text-muted">Loading editor…</p>}><LazyCodeEditor {...props} /></Suspense>
 );
 import { Recorder } from './Recorder';
 import { CHECK_TONE, SelectorPicker, checkSelector, describeCheck, type LiveSession, type SelectorCheck } from './SelectorPicker';
@@ -202,11 +202,11 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged, onError 
     api<Revision[]>(`/api/scenarios/${scenario.id}/revisions`).then(setRevisions).catch(() => undefined);
   }, [scenario.id]);
 
-  useEffect(() => { load().catch((e) => onError(e.message)); }, [load]);
+  useEffect(() => { load().catch((e) => onError(e.message)); }, [load, onError]);
 
   const readOnly = loaded?.mode === 'code' && spec === null;
   const dirty = useMemo(() => !!spec && JSON.stringify(cleanSpec(spec)) !== saved, [spec, saved]);
-  const steps = spec?.steps ?? [];
+  const steps = useMemo(() => spec?.steps ?? [], [spec]);
   const selSet = useMemo(() => new Set(selIds), [selIds]);
   /** Indices of the selected steps, in list order. */
   const selectedIdx = useMemo(() => steps.flatMap((s, i) => (selSet.has(idOf(s)) ? [i] : [])), [steps, selSet]);
@@ -670,7 +670,7 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged, onError 
         <header className="flex items-center justify-between border-b border-slate-200 px-4 py-2 dark:border-slate-800">
           <div>
             <div className="font-semibold">{scenario.name}</div>
-            <div className="mono text-xs text-slate-500">
+            <div className="mono text-xs text-muted">
               {scenario.script_path} · {loaded?.mode === 'visual' ? 'visual builder' : 'custom code'}
               {(dirty || codeDirty) && ' · unsaved changes'}
               {notice && ` · ${notice}`}
@@ -698,7 +698,7 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged, onError 
                 <button onClick={keepCodeAsStep} title="The body of run() becomes one Custom JavaScript step you can add builder steps around" className="rounded border border-slate-300 px-3 py-1.5 dark:border-slate-700">Keep the code as one builder step</button>
                 <button onClick={() => replaceSpec(DEFAULT_SPEC(scenario.name))} className="rounded border border-slate-300 px-3 py-1.5 dark:border-slate-700">Start over in the builder</button>
               </div>
-              <p className="max-w-xl text-xs text-slate-500">Keeping the code puts the body of <code>run()</code> into one Custom JavaScript step, so you can add builder steps before or after it. Starting over begins with no steps. Either way, nothing changes until you save, and the current code stays in revision history.</p>
+              <p className="max-w-xl text-xs text-muted">Keeping the code puts the body of <code>run()</code> into one Custom JavaScript step, so you can add builder steps before or after it. Starting over begins with no steps. Either way, nothing changes until you save, and the current code stays in revision history.</p>
             </div>
           </div>
         )}
@@ -713,7 +713,7 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged, onError 
             <div className="flex items-center gap-2 border-b border-slate-200 px-4 py-1.5 text-xs dark:border-slate-800">
               <button disabled={histSize.undo === 0} onClick={undo} title="Undo (Ctrl+Z)" className={btn}>↶ Undo</button>
               <button disabled={histSize.redo === 0} onClick={redo} title="Redo (Ctrl+Y or Ctrl+Shift+Z)" className={btn}>↷ Redo</button>
-              <span className="ml-2 hidden text-slate-500 lg:inline">Need a step you can't type? Record it on the live page.</span>
+              <span className="ml-2 hidden text-muted lg:inline">Need a step you can't type? Record it on the live page.</span>
               {live ? (
                 <span className="ml-auto flex items-center gap-1 rounded border border-green-300 bg-green-50 px-2 py-1 text-green-800 dark:border-green-800 dark:bg-green-950 dark:text-green-300"
                   title="Selectors in the step settings are checked against this page">
@@ -776,14 +776,14 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged, onError 
                           className={`mb-0.5 flex w-full items-center gap-2 rounded px-2 py-1 text-left ${k === highlight ? 'bg-blue-100 dark:bg-slate-700' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`}>
                           <span className={`h-2 w-2 shrink-0 rounded-full ${GROUP_COLOR[c.group] ?? 'bg-slate-400'}`} />
                           <span className="flex-1">{c.label}</span>
-                          <span className="text-[11px] text-slate-400">{c.group}</span>
+                          <span className="text-[11px] text-muted">{c.group}</span>
                         </button>
                       ))}
-                      {matches.length === 0 && <p className="px-2 text-slate-500">No step matches “{query}”.</p>}
+                      {matches.length === 0 && <p className="px-2 text-muted">No step matches “{query}”.</p>}
                     </>
                   ) : groups.map((g) => (
                     <div key={g} className="mb-2">
-                      <div className="mb-1 flex items-center gap-1.5 font-semibold uppercase text-slate-500">
+                      <div className="mb-1 flex items-center gap-1.5 font-semibold uppercase text-muted">
                         <span className={`h-2 w-2 rounded-full ${GROUP_COLOR[g] ?? 'bg-slate-400'}`} />{g}
                       </div>
                       {STEP_CATALOG.filter((c) => c.group === g).map((c) => (
@@ -848,29 +848,29 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged, onError 
                         onDrop={() => { if (dragFrom.current !== null) moveTo(dragFrom.current, i); dragFrom.current = null; }}
                         onClick={(e) => clickRow(e, i)}
                         className={`mb-1 flex cursor-pointer select-none items-center gap-2 rounded border px-2 py-1.5 ${border} ${focusId === id && isSel ? 'ring-1 ring-blue-300 dark:ring-blue-800' : ''}`}>
-                        <span className="w-6 text-right text-xs text-slate-400">{i + 1}</span>
+                        <span className="w-6 text-right text-xs text-muted">{i + 1}</span>
                         <span title={group} className={`h-2 w-2 shrink-0 rounded-full ${GROUP_COLOR[group] ?? 'bg-slate-400'} ${st.disabled ? 'opacity-40' : ''}`} />
                         <span className="min-w-0 flex-1">
-                          <span className={`block truncate ${st.disabled ? 'text-slate-400 line-through' : ''}`}>{summary(st)}</span>
-                          {st.note && <span className="block truncate text-xs italic text-slate-500">{st.note}</span>}
+                          <span className={`block truncate ${st.disabled ? 'text-muted line-through' : ''}`}>{summary(st)}</span>
+                          {st.note && <span className="block truncate text-xs italic text-muted">{st.note}</span>}
                         </span>
                         {bad > 0 && <span title={Object.entries(stepProblems!).map(([f, m]) => `${f || 'step'}: ${m.join(', ')}`).join('\n')}
                           className="rounded bg-red-100 px-1.5 text-[11px] text-red-700 dark:bg-red-950 dark:text-red-300">{bad === 1 ? '1 problem' : `${bad} problems`}</span>}
                         {st.disabled && <span title="Kept in the scenario but skipped when it runs" className="rounded bg-slate-200 px-1.5 text-[11px] text-slate-600 dark:bg-slate-700 dark:text-slate-300">disabled</span>}
                         {'optional' in st && st.optional && <span title="If this step fails, the run logs it and continues" className="rounded bg-slate-100 px-1.5 text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">optional</span>}
                         <span className="flex gap-1 text-xs" onClick={(e) => e.stopPropagation()}>
-                          <button title="Move up (Alt+↑)" onClick={() => { moveBy(-1, [i]); selectOnly(id); }} className="px-1">↑</button>
-                          <button title="Move down (Alt+↓)" onClick={() => { moveBy(1, [i]); selectOnly(id); }} className="px-1">↓</button>
-                          <button title="Duplicate (Ctrl+D)" onClick={() => duplicateSteps([i])} className="px-1">⧉</button>
-                          <button title="Delete (Del)" onClick={() => removeSteps([i])} className="px-1 text-red-600">×</button>
+                          <button title="Move up (Alt+↑)" onClick={() => { moveBy(-1, [i]); selectOnly(id); }} className="size-6">↑</button>
+                          <button title="Move down (Alt+↓)" onClick={() => { moveBy(1, [i]); selectOnly(id); }} className="size-6">↓</button>
+                          <button title="Duplicate (Ctrl+D)" onClick={() => duplicateSteps([i])} className="size-6">⧉</button>
+                          <button title="Delete (Del)" onClick={() => removeSteps([i])} className="size-6 text-red-600">×</button>
                         </span>
                       </li>
                     );
                   })}
-                  {spec && steps.length === 0 && <li className="p-6 text-center text-slate-500">Add steps from the left, or press / to search. Drag to reorder.</li>}
+                  {spec && steps.length === 0 && <li className="p-6 text-center text-muted">Add steps from the left, or press / to search. Drag to reorder.</li>}
                 </ol>
                 <div className="flex items-center gap-3 border-t border-slate-200 px-3 py-2 text-xs dark:border-slate-800">
-                  <span className="truncate text-slate-500" title={SHORTCUTS}>Placeholders: {'{{baseUrl}}'}, {'{{env.NAME}}'} · Ctrl+S saves · <span className="underline decoration-dotted">shortcuts</span></span>
+                  <span className="truncate text-muted" title={SHORTCUTS}>Placeholders: {'{{baseUrl}}'}, {'{{env.NAME}}'} · Ctrl+S saves · <span className="underline decoration-dotted">shortcuts</span></span>
                   {problemCount > 0 && (
                     <span className="ml-auto shrink-0 text-red-700 dark:text-red-300">
                       {problemCount === 1 ? '1 problem' : `${problemCount} problems`} to fix before saving
@@ -893,7 +893,7 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged, onError 
                       <button onClick={() => saveGroup(selectedIdx)} className={btn}>Save as group…</button>
                       <button onClick={() => removeSteps()} className={`${btn} text-red-600`}>Delete</button>
                     </div>
-                    <p className="text-slate-500">Click a single step to edit its settings. Esc clears the selection.</p>
+                    <p className="text-muted">Click a single step to edit its settings. Esc clears the selection.</p>
                   </div>
                 ) : current ? (
                   <div ref={formRef}>
@@ -905,12 +905,12 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged, onError 
                       onDebugTo={() => { setDebugRunTo(focusIdx); setDebugging(true); }} />
                   </div>
                 ) : (
-                  <p className="text-slate-500">Select a step to edit its settings.</p>
+                  <p className="text-muted">Select a step to edit its settings.</p>
                 )}
               </aside>
             </div>
             <div className={`${codeOpen ? 'h-56' : ''} flex shrink-0 flex-col border-t border-slate-200 dark:border-slate-800`}>
-              <button onClick={() => setCodeOpen(!codeOpen)} className="flex items-center gap-1 px-3 py-1 text-left text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200">
+              <button onClick={() => setCodeOpen(!codeOpen)} className="flex items-center gap-1 px-3 py-1 text-left text-xs text-muted hover:text-slate-800 dark:hover:text-slate-200">
                 <span className="inline-block w-3">{codeOpen ? '▾' : '▸'}</span>Generated code (read-only; this is the file that runs)
               </button>
               {codeOpen && <div className="min-h-0 flex-1"><CodeEditor value={compiled} readOnly /></div>}
@@ -942,19 +942,19 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged, onError 
                 <li key={r.revision} className="border-b border-slate-100 px-3 py-2 dark:border-slate-900">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold">r{r.revision} · {r.mode === 'visual' ? 'visual' : 'code'}</span>
-                    <span className="text-slate-500">{new Date(r.created_at).toLocaleString()}</span>
+                    <span className="text-muted">{new Date(r.created_at).toLocaleString()}</span>
                   </div>
-                  <div className="text-slate-500">{r.actor} {r.comment && `· ${r.comment}`}</div>
+                  <div className="text-muted">{r.actor} {r.comment && `· ${r.comment}`}</div>
                   <div className="mt-1 space-x-3">
-                    <button onClick={() => view(r.revision)} className="text-blue-600">View</button>
-                    <button onClick={() => restore(r.revision)} className="text-blue-600">Restore</button>
+                    <button onClick={() => view(r.revision)} className="text-link">View</button>
+                    <button onClick={() => restore(r.revision)} className="text-link">Restore</button>
                   </div>
                 </li>
               ))}
-              {revisions.length === 0 && <li className="p-3 text-slate-500">No saved revisions yet.</li>}
+              {revisions.length === 0 && <li className="p-3 text-muted">No saved revisions yet.</li>}
             </ul>
             <div className="min-h-0">
-              {viewing ? <CodeEditor value={viewing.content} readOnly /> : <p className="p-4 text-slate-500">Select a revision to view its script. Restoring creates a new revision.</p>}
+              {viewing ? <CodeEditor value={viewing.content} readOnly /> : <p className="p-4 text-muted">Select a revision to view its script. Restoring creates a new revision.</p>}
             </div>
           </div>
         )}
@@ -1033,12 +1033,12 @@ function CheckpointReferences({ stepKey, savedKey, heads }: { stepKey: string; s
             <a key={h.id} href={`/api/artifacts/${h.current_sha256}`} target="_blank" rel="noreferrer" title="Open the full image" className="block">
               <img src={thumbUrl(h.current_sha256, 192)!} alt={`${stepKey} ${h.viewport} reference`} loading="lazy"
                 className="max-h-28 w-auto rounded border border-slate-200 dark:border-slate-700" />
-              <span className="block text-[11px] text-slate-500">{h.viewport} · r{h.current_revision}</span>
+              <span className="block text-[11px] text-muted">{h.viewport} · r{h.current_revision}</span>
             </a>
           ))}
         </div>
       ) : (
-        <p className="text-slate-500">No reference yet for <code>{stepKey}</code>. The first run's capture goes to review.</p>
+        <p className="text-muted">No reference yet for <code>{stepKey}</code>. The first run's capture goes to review.</p>
       )}
     </div>
   );
@@ -1069,7 +1069,7 @@ function StepForm({ step, index, profiles, problems, onChange, live, checks, onC
     <div className="space-y-3">
       <div className="flex items-center gap-2">
         <span className="font-semibold">{catalogFor(step.type).label}</span>
-        <button type="button" onClick={onDebugTo} className="ml-auto text-blue-600 underline"
+        <button type="button" onClick={onDebugTo} className="ml-auto text-link underline"
           title={index === 0 ? 'Open the debugger on this step' : `Open the page, run steps 1–${index} automatically, and stop at this step`}>
           {index === 0 ? 'Debug this step…' : 'Debug up to here…'}
         </button>
@@ -1086,7 +1086,7 @@ function StepForm({ step, index, profiles, problems, onChange, live, checks, onC
               {f.selector && (
                 <button type="button" onClick={(e) => { e.preventDefault(); onPick(f.key, f.kind === 'list'); }}
                   title={f.kind === 'list' ? 'Pick an element on the live page and add its selector' : 'Pick an element on the live page'}
-                  className="ml-auto text-blue-600 underline">{f.kind === 'list' ? '◎ Pick and add' : '◎ Pick'}</button>
+                  className="ml-auto text-link underline">{f.kind === 'list' ? '◎ Pick and add' : '◎ Pick'}</button>
               )}
             </span>
             {f.kind === 'text' && <input className={input} placeholder={f.placeholder} value={(v as string) ?? ''}
@@ -1122,7 +1122,7 @@ function StepForm({ step, index, profiles, problems, onChange, live, checks, onC
             )}
             <FieldErrors messages={errs} />
             {f.selector && live && <SelectorChecks values={Array.isArray(v) ? (v as string[]) : typeof v === 'string' ? [v] : []} checks={checks} />}
-            {f.hint && <span className="mt-0.5 block text-[12px] text-slate-500">{f.hint}</span>}
+            {f.hint && <span className="mt-0.5 block text-[12px] text-muted">{f.hint}</span>}
           </label>
         );
       })}
@@ -1132,12 +1132,12 @@ function StepForm({ step, index, profiles, problems, onChange, live, checks, onC
           <div className="flex items-center text-slate-600 dark:text-slate-300">
             <span>Steps in “{step.group}” ({groups[step.group].length})</span>
             <button type="button" onClick={onUnlink} title="Replace this link with copies of the steps, which you can then edit here"
-              className="ml-auto text-blue-600 underline">Unlink (insert copies)</button>
+              className="ml-auto text-link underline">Unlink (insert copies)</button>
           </div>
           <ol className="list-decimal space-y-0.5 pl-5 text-slate-600 dark:text-slate-300">
             {groups[step.group].map((g, k) => <li key={k} className={`truncate ${g.disabled ? 'line-through opacity-60' : ''}`}>{summary(g)}</li>)}
           </ol>
-          <p className="text-slate-500">To change the group, edit copies of its steps and save them as a group with the same name.</p>
+          <p className="text-muted">To change the group, edit copies of its steps and save them as a group with the same name.</p>
         </div>
       )}
       <label className="block">
@@ -1146,7 +1146,7 @@ function StepForm({ step, index, profiles, problems, onChange, live, checks, onC
           placeholder="Why this step is here" maxLength={200} value={step.note ?? ''}
           onChange={(e) => onChange('note', e.target.value === '' ? undefined : e.target.value)} />
         <FieldErrors messages={noteErrs} />
-        <span className="mt-0.5 block text-[12px] text-slate-500">Shown in the step list and written as a comment in the generated code.</span>
+        <span className="mt-0.5 block text-[12px] text-muted">Shown in the step list and written as a comment in the generated code.</span>
       </label>
       <div className="space-y-3 border-t border-slate-200 pt-3 dark:border-slate-800">
         {supportsOptional(step.type) && (
@@ -1154,7 +1154,7 @@ function StepForm({ step, index, profiles, problems, onChange, live, checks, onC
             <input type="checkbox" className="mt-0.5" checked={!!get('optional')} onChange={(e) => onChange('optional', e.target.checked || undefined)} />
             <span>
               <span className="font-medium">Optional step</span>
-              <span className="block text-slate-500">If it fails (for example a cookie banner that is not always shown), the run logs it and continues instead of failing.</span>
+              <span className="block text-muted">If it fails (for example a cookie banner that is not always shown), the run logs it and continues instead of failing.</span>
             </span>
           </label>
         )}
@@ -1162,7 +1162,7 @@ function StepForm({ step, index, profiles, problems, onChange, live, checks, onC
           <input type="checkbox" className="mt-0.5" checked={!!step.disabled} onChange={(e) => onChange('disabled', e.target.checked || undefined)} />
           <span>
             <span className="font-medium">Disabled</span>
-            <span className="block text-slate-500">Kept in the scenario but skipped when it runs (Ctrl+/ in the step list).</span>
+            <span className="block text-muted">Kept in the scenario but skipped when it runs (Ctrl+/ in the step list).</span>
           </span>
         </label>
       </div>

@@ -1,3 +1,4 @@
+import { metrics } from '../services/metrics.js';
 import { readdir, readFile, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { aiAvailable, generateUiPrompt, UI_PROMPT_MODEL } from '../services/uiPrompt.js';
@@ -7,7 +8,7 @@ import type { Config } from '../config.js';
 import type { Db } from '../db/index.js';
 import { withTx } from '../db/index.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
-import { AuthProfileSchema, parseNewSettings, withDefaults, type AuthProfile } from './schemas.js';
+import { AuthProfileSchema, MANAGED_SETTINGS, parseNewSettings, publicSettings, updateSettings, withDefaults, type AuthProfile } from './schemas.js';
 import { parseCurl, CurlParseError } from '../capture/curl.js';
 import { encryptSecret } from '../security/secrets.js';
 import { compileSteps } from '../scripts/builder.js';
@@ -61,59 +62,102 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
   registerAuthRoutes(app, { db, cookieSecure: config.cookieSecure, oidc: config.oidc });
   registerPhase3Routes(app, { db, store, config });
 
+  // Alive: the process answers. Health: it can also reach the database.
+  app.get('/api/live', async () => ({ ok: true }));
+  app.get('/api/metrics', async (_req, reply) => reply.type('text/plain; version=0.0.4; charset=utf-8').send(await metrics(db, config.dataDir)));
   app.get('/api/health', async () => {
     await db.query('SELECT 1');
     return { ok: true, time: new Date().toISOString() };
   });
 
   // ---------- Projects ----------
-  app.get('/api/projects', async () => {
+  // Archived projects are left out; ?archived=true lists only those.
+  app.get('/api/projects', async (req) => {
+    const { archived } = z.object({ archived: z.enum(['true', 'false']).default('false') }).parse(req.query);
     const res = await db.query(
-      `SELECT p.id, p.name, p.settings, p.created_at,
-              (SELECT count(*)::int FROM scenarios s WHERE s.project_id = p.id) AS scenario_count
-         FROM projects p ORDER BY p.name`,
+      `SELECT p.id, p.name, p.settings, p.created_at, p.archived_at,
+              (SELECT count(*)::int FROM scenarios s WHERE s.project_id = p.id AND s.archived_at IS NULL) AS scenario_count
+         FROM projects p WHERE (p.archived_at IS NOT NULL) = $1 ORDER BY p.name`,
+      [archived === 'true'],
     );
-    return res.rows.map((r) => ({ ...r, settings: publicSettings(withDefaults(r.settings)) }));
+    return res.rows.map((r) => ({ ...r, settings: publicSettings(withDefaults(r.settings), req.role) }));
   });
 
   app.post('/api/projects', async (req, reply) => {
     const body = z.object({ name: z.string().trim().min(1).max(80), settings: z.unknown().optional() }).parse(req.body);
-    const settings = parseNewSettings(body.settings);
+    const settings = parseNewSettings({ timezone: config.defaultTimezone, locale: config.defaultLocale, ...(body.settings as object | undefined), secretEnv: {}, authProfiles: {} });
     const res = await db.query(
       'INSERT INTO projects (name, settings) VALUES ($1, $2) RETURNING id, name, settings, created_at',
       [body.name, JSON.stringify(settings)],
     );
     await withTx(db, (tx) => audit(tx, reviewer(req), 'project.create', res.rows[0].id, { name: body.name }));
     reply.code(201);
-    return res.rows[0];
+    return { ...res.rows[0], settings: publicSettings(settings, req.role) };
   });
 
   app.get('/api/projects/:id', async (req) => {
     const { id } = req.params as { id: string };
     uuid.parse(id);
-    const p = await db.query('SELECT id, name, settings, created_at FROM projects WHERE id = $1', [id]);
+    const p = await db.query('SELECT id, name, settings, created_at, archived_at FROM projects WHERE id = $1', [id]);
     if (!p.rows[0]) return notFound();
     const scenarios = await db.query(
-      `SELECT id, name, script_path, tags, viewports, updated_at FROM scenarios WHERE project_id = $1 ORDER BY name`,
+      `SELECT id, name, script_path, tags, viewports, updated_at, archived_at FROM scenarios WHERE project_id = $1 ORDER BY name`,
       [id],
     );
-    return { ...p.rows[0], settings: publicSettings(withDefaults(p.rows[0].settings)), scenarios: scenarios.rows };
+    return { ...p.rows[0], settings: publicSettings(withDefaults(p.rows[0].settings), req.role),
+      scenarios: scenarios.rows.filter((s) => !s.archived_at), archivedScenarios: scenarios.rows.filter((s) => s.archived_at),
+    };
   });
+
+  // Archiving stops something from running and takes it out of lists. Its runs, references and scripts are kept.
+  for (const [kind, table] of [['project', 'projects'], ['scenario', 'scenarios']] as const) {
+    app.put(`/api/${table}/:id/archived`, async (req) => {
+      const id = uuid.parse((req.params as { id: string }).id);
+      const { archived } = z.object({ archived: z.boolean() }).parse(req.body);
+      return withTx(db, async (tx) => {
+        const row = (await tx.query<{ archived_at: Date | null }>(`SELECT archived_at FROM ${table} WHERE id = $1 FOR UPDATE`, [id])).rows[0];
+        if (!row) return notFound();
+        if ((row.archived_at !== null) !== archived) {
+          await tx.query(`UPDATE ${table} SET archived_at = CASE WHEN $2 THEN now() END, updated_at = now() WHERE id = $1`, [id, archived]);
+          await audit(tx, reviewer(req), `${kind}.${archived ? 'archive' : 'restore'}`, id, {});
+        }
+        return { ok: true, archived };
+      });
+    });
+  }
 
   app.put('/api/projects/:id/settings', async (req) => {
     const { id } = req.params as { id: string };
-    const current = await db.query('SELECT settings FROM projects WHERE id = $1', [id]);
-    if (!current.rows[0]) return notFound();
-    // Credentials and step groups are managed through their own routes; keep the stored ones.
     const body = parseNewSettings(req.body);
-    const stored = withDefaults(current.rows[0].settings);
-    const settings = { ...body, authProfiles: stored.authProfiles, stepGroups: stored.stepGroups };
-    const res = await db.query(
-      'UPDATE projects SET settings = $2, updated_at = now() WHERE id = $1 RETURNING id, settings',
-      [id, JSON.stringify(settings)],
-    );
-    await withTx(db, (tx) => audit(tx, reviewer(req), 'project.settings', id, {}));
-    return { id, settings: publicSettings(withDefaults(res.rows[0].settings)) };
+    const saved = await updateSettings(db, uuid.parse(id), (stored) => ({
+      ...body, ...Object.fromEntries(MANAGED_SETTINGS.map((k) => [k, stored[k]])),
+    }), (tx) => audit(tx, reviewer(req), 'project.settings', id, {}));
+    if (!saved) return notFound();
+    return { id, settings: publicSettings(saved, req.role) };
+  });
+
+  // ---------- Secret variables (write-only) ----------
+  const variableName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,99}$/, 'use letters, digits and underscores, not starting with a digit');
+  app.put('/api/projects/:id/secrets/:name', async (req) => {
+    const { id, name } = req.params as { id: string; name: string };
+    const key = variableName.parse(name);
+    const { value } = z.object({ value: z.string().min(1).max(10_000) }).parse(req.body);
+    const cipher = encryptSecret(value);
+    const saved = await updateSettings(db, uuid.parse(id), (s) => {
+      // A plain variable of the same name would still hold the value in the clear.
+      const { [key]: _plain, ...env } = s.env;
+      return { ...s, env, secretEnv: { ...s.secretEnv, [key]: cipher } };
+    }, (tx) => audit(tx, reviewer(req), 'secret.save', `${id}:${key}`, {}));
+    return saved ? { ok: true, name: key } : notFound();
+  });
+
+  app.delete('/api/projects/:id/secrets/:name', async (req) => {
+    const { id, name } = req.params as { id: string; name: string };
+    const saved = await updateSettings(db, uuid.parse(id), (s) => {
+      const { [name]: removed, ...secretEnv } = s.secretEnv;
+      return removed === undefined ? notFound() : { ...s, secretEnv };
+    }, (tx) => audit(tx, reviewer(req), 'secret.delete', `${id}:${name}`, {}));
+    return saved ? { ok: true } : notFound();
   });
 
   // ---------- Auth profiles (reusable sign-in; password encrypted at rest) ----------
@@ -125,58 +169,52 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       /** cookies kind: a pasted cURL command. Parsed here; only its cookies are kept, encrypted. */
       curl: z.string().min(1).max(200_000).optional(),
     }).parse(req.body);
-    const project = await db.query('SELECT settings FROM projects WHERE id = $1', [id]);
-    if (!project.rows[0]) return notFound();
-    const settings = withDefaults(project.rows[0].settings);
-    const existing = settings.authProfiles[name];
-    const sameKind = existing && existing.kind === body.kind ? existing : undefined;
-    const { password, curl, ...fields } = body;
-    let profile: AuthProfile;
+    let profile!: AuthProfile;
     let secretChanged = false;
-    if (body.kind === 'cookies') {
-      if (!curl && !sameKind) throw new ValidationError('paste a cURL command for a new session profile');
-      let cookieUrl = sameKind?.cookieUrl;
-      let cookieNames = sameKind?.cookieNames;
-      let passwordCipher = sameKind?.passwordCipher;
-      if (curl) {
-        let parsed;
-        try { parsed = parseCurl(curl); } catch (e) {
-          if (e instanceof CurlParseError) throw new ValidationError(`cURL command: ${e.message}`);
-          throw e;
+    const saved = await updateSettings(db, id, (settings) => {
+      const existing = settings.authProfiles[name];
+      const sameKind = existing && existing.kind === body.kind ? existing : undefined;
+      const { password, curl, ...fields } = body;
+      if (body.kind === 'cookies') {
+        if (!curl && !sameKind) throw new ValidationError('paste a cURL command for a new session profile');
+        let cookieUrl = sameKind?.cookieUrl;
+        let cookieNames = sameKind?.cookieNames;
+        let passwordCipher = sameKind?.passwordCipher;
+        if (curl) {
+          let parsed;
+          try { parsed = parseCurl(curl); } catch (e) {
+            if (e instanceof CurlParseError) throw new ValidationError(`cURL command: ${e.message}`);
+            throw e;
+          }
+          cookieUrl = parsed.url;
+          cookieNames = parsed.cookies.map((c) => c.name);
+          passwordCipher = encryptSecret(JSON.stringify(parsed.cookies));
+          secretChanged = true;
         }
-        cookieUrl = parsed.url;
-        cookieNames = parsed.cookies.map((c) => c.name);
-        passwordCipher = encryptSecret(JSON.stringify(parsed.cookies));
-        secretChanged = true;
+        profile = { ...fields, usernameSelector: '', passwordSelector: '', username: '', cookieUrl, cookieNames, passwordCipher: passwordCipher! };
+      } else {
+        if (!fields.usernameSelector || !fields.passwordSelector || !fields.username) {
+          throw new ValidationError('a form profile needs the username and password field selectors and a username');
+        }
+        if (!password && !sameKind) throw new ValidationError('a password is required for a new profile');
+        const passwordCipher = password ? encryptSecret(password) : sameKind!.passwordCipher;
+        secretChanged = !!password;
+        profile = { ...fields, passwordCipher };
       }
-      profile = { ...fields, usernameSelector: '', passwordSelector: '', username: '', cookieUrl, cookieNames, passwordCipher: passwordCipher! };
-    } else {
-      if (!fields.usernameSelector || !fields.passwordSelector || !fields.username) {
-        throw new ValidationError('a form profile needs the username and password field selectors and a username');
-      }
-      if (!password && !sameKind) throw new ValidationError('a password is required for a new profile');
-      const passwordCipher = password ? encryptSecret(password) : sameKind!.passwordCipher;
-      secretChanged = !!password;
-      profile = { ...fields, passwordCipher };
-    }
-    const next = { ...settings, authProfiles: { ...settings.authProfiles, [name]: profile } };
-    await db.query('UPDATE projects SET settings = $2, updated_at = now() WHERE id = $1', [id, JSON.stringify(next)]);
-    await withTx(db, (tx) => audit(tx, reviewer(req), 'auth_profile.save', `${id}:${name}`, { kind: profile.kind, secretChanged, passwordChanged: secretChanged }));
+      return { ...settings, authProfiles: { ...settings.authProfiles, [name]: profile } };
+    }, (tx) => audit(tx, reviewer(req), 'auth_profile.save', `${id}:${name}`, { kind: profile.kind, secretChanged, passwordChanged: secretChanged }));
+    if (!saved) return notFound();
     if (profile.kind === 'cookies') return { ok: true, name, passwordSet: true, cookieUrl: profile.cookieUrl, cookieNames: profile.cookieNames };
     return { ok: true, name, passwordSet: true };
   });
 
   app.delete('/api/projects/:id/auth-profiles/:name', async (req) => {
     const { id, name } = req.params as { id: string; name: string };
-    uuid.parse(id);
-    const project = await db.query('SELECT settings FROM projects WHERE id = $1', [id]);
-    if (!project.rows[0]) return notFound();
-    const settings = withDefaults(project.rows[0].settings);
-    const { [name]: _removed, ...rest } = settings.authProfiles;
-    await db.query('UPDATE projects SET settings = $2, updated_at = now() WHERE id = $1',
-      [id, JSON.stringify({ ...settings, authProfiles: rest })]);
-    await withTx(db, (tx) => audit(tx, reviewer(req), 'auth_profile.delete', `${id}:${name}`, {}));
-    return { ok: true };
+    const saved = await updateSettings(db, uuid.parse(id), (settings) => {
+      const { [name]: _removed, ...authProfiles } = settings.authProfiles;
+      return { ...settings, authProfiles };
+    }, (tx) => audit(tx, reviewer(req), 'auth_profile.delete', `${id}:${name}`, {}));
+    return saved ? { ok: true } : notFound();
   });
 
   // ---------- Scripts and scenarios ----------
@@ -253,6 +291,13 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       tags: z.array(z.string()).optional(),
       viewports: z.array(z.string()).optional(),
       priority: z.number().int().min(-10).max(10).default(0),
+      git: z.object({
+        repository: z.string().max(200).regex(/^[A-Za-z0-9][A-Za-z0-9_-]*\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/, 'use owner/name').optional(),
+        commit: z.string().regex(/^([0-9a-f]{40}|[0-9a-f]{64})$/, 'use the full commit SHA').optional(),
+        branch: z.string().trim().min(1).max(250).optional(),
+        baseCommits: z.array(z.string().regex(/^([0-9a-f]{40}|[0-9a-f]{64})$/)).max(500).optional(),
+        buildUrl: z.string().max(2000).regex(/^https?:\/\//, 'use an http:// or https:// address').optional(),
+      }).optional(),
     }).parse(req.body);
 
     const proj = await db.query('SELECT settings FROM projects WHERE id = $1', [id]);
@@ -260,17 +305,17 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     const settings = withDefaults(proj.rows[0].settings);
     const run = await withTx(db, (tx) => createRun(tx, {
       projectId: id, settings, environment: body.environment, scenarioIds: body.scenarioIds, tags: body.tags,
-      viewports: body.viewports, priority: body.priority, requestedBy: reviewer(req), browserKey: config.browserKey,
+      viewports: body.viewports, priority: body.priority, requestedBy: reviewer(req), browserKey: config.browserKey, git: body.git,
     }));
     reply.code(201);
-    return { id: run.id, items: run.items };
+    return { id: run.id, items: run.items, reportsStatus: !!(config.githubToken && config.workerEnabled && body.git?.repository && body.git.commit) };
   });
 
   app.get('/api/runs', async (req) => {
     const q = z.object({ projectId: uuid.optional(), limit: z.coerce.number().int().min(1).max(200).default(50) }).parse(req.query);
     const res = await db.query(
       `SELECT r.id, r.project_id, p.name AS project_name, r.environment, r.base_url, r.status, r.cancel_requested,
-              r.requested_by, r.created_at, r.started_at, r.finished_at,
+              r.requested_by, r.created_at, r.started_at, r.finished_at, r.branch, r.commit_sha, r.baseline_branch,
               (SELECT count(*)::int FROM run_items i WHERE i.run_id = r.id) AS item_total,
               (SELECT count(*)::int FROM run_items i WHERE i.run_id = r.id AND i.status IN ('done','script_failure','infra_failure','cancelled')) AS item_finished
          FROM runs r JOIN projects p ON p.id = r.project_id
@@ -357,6 +402,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     const add = (sql: string, v: unknown) => { params.push(v); where.push(sql.replace('?', `$${params.length}`)); };
     if (q.projectId) add('p.id = ?', q.projectId);
     if (q.runId) add('c.run_id = ?', q.runId);
+    // A run shows everything it captured; lists across runs leave out what has been archived.
+    else where.push('s.archived_at IS NULL AND p.archived_at IS NULL');
     if (q.scenarioId) add('s.id = ?', q.scenarioId);
     if (q.status) add('c.status = ?', q.status);
     if (q.reviewStatus) add('c.review_status = ?', q.reviewStatus);
@@ -374,14 +421,17 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       `SELECT c.id, c.run_id, c.status, c.review_status, c.review_comment, c.viewport, c.browser_key,
               c.reference_revision, c.current_sha256, c.reference_sha256, c.diff_sha256,
               c.width, c.height, c.reference_width, c.reference_height,
-              c.mismatch_pixels, c.mismatch_pct, c.masked_mismatch_pixels, c.regions, c.mask_regions, c.duration_ms, c.created_at, c.comparison->'alignment' AS alignment,
+              c.mismatch_pixels, c.mismatch_pct, c.raw_mismatch_pixels, c.regions, c.mask_regions, c.duration_ms, c.created_at, c.comparison->'alignment' AS alignment,
               cd.key, s.id AS scenario_id, s.name AS scenario_name, s.tags, p.id AS project_id, p.name AS project_name,
               i.error AS item_error, c.stability->>'reason' AS unstable_reason,
-              (SELECT h.current_revision FROM reference_heads h
-                WHERE h.capture_definition_id = c.capture_definition_id AND h.viewport = c.viewport AND h.browser_key = c.browser_key) AS head_revision,
-              (SELECT h.current_sha256 FROM reference_heads h
-                WHERE h.capture_definition_id = c.capture_definition_id AND h.viewport = c.viewport AND h.browser_key = c.browser_key) AS head_sha256
+              c.baseline, c.change_signature, r.branch, r.baseline_branch,
+              -- A branch without its own reference is still measured against what it was compared with.
+              COALESCE(h.current_revision, CASE WHEN r.baseline_branch <> '' THEN c.reference_revision END) AS head_revision,
+              COALESCE(h.current_sha256, CASE WHEN r.baseline_branch <> '' THEN c.reference_sha256 END) AS head_sha256
          FROM captures c
+         JOIN runs r ON r.id = c.run_id
+         LEFT JOIN reference_heads h ON h.capture_definition_id = c.capture_definition_id AND h.viewport = c.viewport
+              AND h.browser_key = c.browser_key AND h.branch = r.baseline_branch AND (h.branch = '' OR h.current_revision > 0)
          JOIN run_items i ON i.id = c.run_item_id
          JOIN capture_definitions cd ON cd.id = c.capture_definition_id
          JOIN scenarios s ON s.id = cd.scenario_id JOIN projects p ON p.id = s.project_id
@@ -398,7 +448,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     uuid.parse(id);
     const res = await db.query(
       `SELECT c.*, cd.key, s.id AS scenario_id, s.name AS scenario_name, p.name AS project_name,
-              i.diagnostics, i.error AS item_error, r.environment, r.base_url
+              i.diagnostics, i.error AS item_error, r.environment, r.base_url,
+              (SELECT v.browser_version FROM reference_revisions v WHERE v.head_id = c.reference_head_id AND v.revision = c.reference_revision) AS reference_browser_version
          FROM captures c
          JOIN run_items i ON i.id = c.run_item_id
          JOIN runs r ON r.id = c.run_id
@@ -521,16 +572,17 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
   });
 
   app.get('/api/references', async (req) => {
-    const q = z.object({ projectId: uuid.optional(), scenarioId: uuid.optional() }).parse(req.query);
+    const q = z.object({ projectId: uuid.optional(), scenarioId: uuid.optional(), allBranches: z.enum(['true', 'false']).default('false') }).parse(req.query);
     const res = await db.query(
-      `SELECT h.id, h.viewport, h.browser_key, h.current_revision, h.current_sha256, h.updated_at, h.retired_at, h.retired_by,
+      `SELECT h.id, h.branch, h.viewport, h.browser_key, h.current_revision, h.current_sha256, h.updated_at, h.retired_at, h.retired_by,
               cd.key, s.id AS scenario_id, s.name AS scenario_name, p.id AS project_id, p.name AS project_name
          FROM reference_heads h
          JOIN capture_definitions cd ON cd.id = h.capture_definition_id
          JOIN scenarios s ON s.id = cd.scenario_id JOIN projects p ON p.id = s.project_id
-        WHERE ($1::uuid IS NULL OR p.id = $1) AND ($2::uuid IS NULL OR s.id = $2)
-        ORDER BY s.name, cd.key, h.viewport`,
-      [q.projectId ?? null, q.scenarioId ?? null],
+        WHERE ($1::uuid IS NULL OR p.id = $1) AND ($2::uuid IS NULL OR s.id = $2) AND s.archived_at IS NULL AND p.archived_at IS NULL
+          AND (h.branch = '' OR $3)
+        ORDER BY s.name, cd.key, h.viewport, h.branch`,
+      [q.projectId ?? null, q.scenarioId ?? null, q.allBranches === 'true'],
     );
     return res.rows;
   });
@@ -546,7 +598,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
          JOIN capture_definitions cd ON cd.id = c.capture_definition_id
          JOIN scenarios s ON s.id = cd.scenario_id JOIN projects p ON p.id = s.project_id
          LEFT JOIN reference_heads h ON h.capture_definition_id = c.capture_definition_id
-              AND h.viewport = c.viewport AND h.browser_key = c.browser_key
+              AND h.viewport = c.viewport AND h.browser_key = c.browser_key AND h.branch = ''
+        WHERE EXISTS (SELECT 1 FROM runs r WHERE r.id = c.run_id AND r.baseline_branch = '') AND s.archived_at IS NULL AND p.archived_at IS NULL
         GROUP BY p.name, s.name, cd.key, c.viewport, c.browser_key
         ORDER BY p.name, s.name, cd.key, c.viewport`,
     );
@@ -570,6 +623,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     const body = z.object({
       headIds: z.array(uuid).min(1).max(1000),
       retired: z.boolean(),
+      /** The run whose result this is about. When it ran for a branch, only that branch is affected. */
+      runId: uuid.optional(),
       comment: z.string().max(2000).default(''),
     }).parse(req.body);
     return setRetired(db, { ...body, reviewer: req.actor });
@@ -612,17 +667,6 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     return (await db.query('SELECT * FROM audit_events ORDER BY id DESC LIMIT $1', [q.limit])).rows;
   });
 
-}
-
-/** Settings as returned to clients: credentials are reported as a flag, never as ciphertext. */
-function publicSettings(settings: ReturnType<typeof withDefaults>) {
-  const authProfiles = Object.fromEntries(
-    Object.entries(settings.authProfiles).map(([name, p]) => {
-      const { passwordCipher: _c, ...rest } = p;
-      return [name, { ...rest, passwordSet: true }];
-    }),
-  );
-  return { ...settings, authProfiles };
 }
 
 function notFound(): never {

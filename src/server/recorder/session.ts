@@ -25,6 +25,8 @@ export interface SessionOptions {
   viewport: Viewport;
   authProfiles?: Record<string, AuthProfile>;
   stepGroups?: Record<string, Step[]>;
+  scriptTimeoutMs?: number;
+  scriptMemoryMb?: number;
 }
 
 const FRAME_MS = 350;
@@ -329,6 +331,7 @@ export class RecorderSession {
     const v = this.o.viewport;
     return {
       baseUrl: this.baseUrl, env: this.env, authProfiles: this.o.authProfiles, stepGroups: this.o.stepGroups,
+      scriptTimeoutMs: this.o.scriptTimeoutMs, scriptMemoryMb: this.o.scriptMemoryMb,
       viewport: { name: v.name, width: v.width, height: v.height },
       addMock: (m) => { this.mocks.push(m); },
       beforeGroupStep: (group, position, step) => this.groupHook?.(group, position, step) ?? Promise.resolve(),

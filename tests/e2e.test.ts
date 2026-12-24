@@ -5,12 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { startTestDatabase, type TestDatabase } from './helpers/pg.js';
+import { freePort, startTestDatabase, type TestDatabase } from './helpers/pg.js';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const DEMO_PORT = 4141;
+const DEMO_PORT = await freePort();
 const DEMO_URL = `http://127.0.0.1:${DEMO_PORT}`;
-const API_PORT = 4142;
+const API_PORT = await freePort();
 const API = `http://127.0.0.1:${API_PORT}`;
 
 let t: TestDatabase;

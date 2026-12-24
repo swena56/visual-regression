@@ -11,7 +11,7 @@ export type Tx = pg.PoolClient;
 
 export function createPool(connectionString: string): Db {
   const pool = new pg.Pool({ connectionString, max: 10 });
-  pool.on('error', (err) => console.error('[db] idle client error', err));
+  pool.on('error', (err) => console.error(`[db] idle connection lost: ${err.message}`));
   return pool;
 }
 
