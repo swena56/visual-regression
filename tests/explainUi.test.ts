@@ -5,6 +5,8 @@ import puppeteer, { type Browser, type Page } from 'puppeteer';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { compileSteps } from '../src/server/scripts/builder.js';
 import { promoteCaptures } from '../src/server/services/references.js';
+import { withDefaults } from '../src/server/routes/schemas.js';
+import { createRun } from '../src/server/services/runs.js';
 import { ScenarioStepsSchema } from '../src/shared/steps.js';
 import { ensureClientBuilt, startLive, type Live } from './helpers/live.js';
 
@@ -23,6 +25,7 @@ beforeAll(async () => {
   axe = await readFile(path.resolve('node_modules/axe-core/axe.min.js'), 'utf8');
   live = await startLive({
     site: (req, res) => {
+      if (req.url?.startsWith('/api/')) { res.statusCode = 503; res.end('down'); return; }
       res.setHeader('content-type', 'text/html');
       if (req.url === '/clock') { res.end(`<h1>Status</h1><p>Now <span class="clock" style="display:inline-block;width:12em;overflow:hidden">0</span></p><script>setInterval(() => { document.querySelector('.clock').textContent = performance.now(); }, 5)</script>`); return; }
       const row = '<p style="height:300px;margin:0">filler</p>';
@@ -31,6 +34,9 @@ beforeAll(async () => {
     scripts: {
       shop: steps('shop', PAGES),
       clock: steps('clock', [{ type: 'navigate', url: '/clock' }, { type: 'capture', key: 'status' }]),
+      slow: steps('slow', [{ type: 'navigate', url: '/' }, { type: 'wait', ms: 1500 }, { type: 'wait', ms: 2500, note: 'nearly there' }, { type: 'capture', key: 'end' }]),
+      cart: steps('cart', [{ type: 'navigate', url: '/' }, { type: 'customJs', code: `await page.evaluate(() => fetch('/api/stock?n=1')); throw new Error('the cart is empty');` }]),
+      search: steps('search', [{ type: 'navigate', url: '/' }, { type: 'customJs', code: `await page.evaluate(() => fetch('/api/stock?n=2')); throw new Error('nothing found');` }]),
       broken: steps('broken', [{ type: 'navigate', url: '/' }, { type: 'customJs', code: `throw new Error('no such product');` }]),
     },
   });
@@ -266,6 +272,116 @@ describe('explanations in the browser', () => {
       }
       await p.browserContext().close();
     }
+  });
+
+  it('shows everything about a failure on one page: cause, pictures, messages, and what is different from the last time', async () => {
+    const item = (await live.db.query('SELECT id FROM run_items WHERE run_id = $1', [failed])).rows[0].id;
+    for (const width of [1440, 390]) {
+      const p = width === 1440 ? page : await open(width);
+      await go(`diagnostics?item=${item}`, p);
+      for (const text of ['no such product', 'In step 2', 'When it failed', 'has not worked before', 'Chrome/', 'running the script', 'HTML of the page']) await shows(text, p);
+      await p.waitForFunction(() => [...document.images].filter((i) => i.src.includes('/thumb')).every((i) => i.complete && i.naturalWidth > 0));
+      await scan(`${width} px diagnostics of a failure`, p);
+      await picture(`diagnostics-${width}`, p);
+      if (p !== page) await p.browserContext().close();
+    }
+  });
+
+  it('shows the frames of a page that did not settle, with advice', async () => {
+    const item = (await live.db.query('SELECT id FROM run_items WHERE run_id = $1', [unstable])).rows[0].id;
+    await go(`diagnostics?item=${item}`);
+    for (const text of ['Pages that did not settle', 'Earlier frame', 'Later frame', 'What differs', 'changes its text']) await shows(text);
+    await scan('diagnostics of an unstable page');
+    await picture('diagnostics-unstable');
+  });
+
+  it('follows a run while it goes on, also after the page was reloaded, without repeating or losing a line', async () => {
+    const run = live.run('slow');
+    let id = '';
+    for (let i = 0; i < 100 && !id; i++) { id = (await live.db.query(`SELECT run_id FROM run_items WHERE status = 'running'`)).rows[0]?.run_id ?? ''; await new Promise((r) => setTimeout(r, 50)); }
+    const monitor = await open(1440);
+    await monitor.goto(`${base}/#/monitor`, { waitUntil: 'domcontentloaded' });
+    await shows('1 of 1 slot in use', monitor);
+    await shows('slow', monitor);
+    await scan('monitor', monitor);
+    await picture('monitor', monitor);
+    await page.goto(`${base}/#/runs?id=${id}`, { waitUntil: 'domcontentloaded' });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await shows('live');
+    await shows('nearly there');
+    await scan('a run that goes on');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await run;
+    await shows('completed');
+    const shown = await page.$$eval('[aria-label="Log lines"] li', (l) => l.map((x) => x.children[3]?.textContent ?? ''));
+    expect(shown).toEqual((await live.db.query('SELECT text FROM run_events WHERE run_id = $1 ORDER BY seq', [id])).rows.map((r) => r.text));
+    expect(shown.filter((x) => x.includes('nearly there'))).toHaveLength(1);
+    await monitor.browserContext().close();
+  });
+
+  it('puts failures with the same cause together, in the run and over the runs of a project', async () => {
+    const { id } = await createRun(live.db, {
+      projectId: live.projectId, settings: withDefaults((await live.db.query('SELECT settings FROM projects WHERE id = $1', [live.projectId])).rows[0].settings), environment: 'test',
+      scenarioIds: ['cart', 'search', 'broken'].map((n) => live.scenarios[n]), priority: 0, requestedBy: 'test', browserKey: 'live',
+    });
+    for (let i = 0; i < 600 && (await live.db.query('SELECT status FROM runs WHERE id = $1', [id])).rows[0].status !== 'completed'; i++) await new Promise((r) => setTimeout(r, 100));
+    const { causes } = (await live.app.inject({ url: `/api/runs/${id}` })).json();
+    expect(causes.map((c: { kind: string; items: string[] }) => [c.kind, c.items.length])).toEqual([['request', 2], ['error', 1]]);
+    for (const width of [1440, 390]) {
+      const p = width === 1440 ? page : await open(width);
+      await go(`runs?id=${id}`, p);
+      for (const text of ['Failures by cause', '2 scenario runs', 'The same request failed', '/api/stock', '1 other failure with a cause of its own']) await shows(text, p);
+      await scan(`${width} px failures by cause`, p);
+      await picture(`causes-${width}`, p);
+      if (p !== page) await p.browserContext().close();
+    }
+    await go(`projects?id=${live.projectId}&tab=insights`);
+    for (const text of ['Why scenarios failed', '/api/stock', 'cart, search', 'no such product']) await shows(text);
+    await scan('insights with causes');
+    await picture('insights-causes');
+    await go(`runs?id=${failed}`);
+    await shows('no such product');
+    expect(await page.evaluate(() => document.body.innerText)).not.toContain('Failures by cause');
+  });
+
+  it('says on the Monitor page why a worker does not start', async () => {
+    await live.pause();
+    await live.db.query(`INSERT INTO workers (id, host, pid, slots, sandbox, stopped_at, problem) VALUES ('w-refused', 'w', 1, 0, 'none', now(), 'refusing to run scripts: no sandbox here')`);
+    await go('monitor');
+    await shows('The worker on w does not start: refusing to run scripts: no sandbox here');
+    await scan('monitor with a worker that refuses');
+    await live.db.query(`DELETE FROM workers WHERE id = 'w-refused'`);
+    await live.resume();
+  });
+
+  it('does not overwrite the decision of somebody else, and shows it', async () => {
+    const { captures: [c], id } = await live.run('slow');
+    await go(`review?runId=${id}&capture=${c.id}`);
+    await live.db.query(`UPDATE captures SET review_status = 'rejected', reviewed_by = 'somebody-else' WHERE id = $1`, [c.id]);
+    await page.keyboard.press('a');
+    await shows('somebody else decided meanwhile: somebody-else set it to "rejected"');
+    expect((await live.db.query('SELECT review_status FROM captures WHERE id = $1', [c.id])).rows[0].review_status).toBe('rejected');
+  });
+
+  it('saves the conditions, the network list and the diagnostics settings of a project', async () => {
+    await go(`projects?id=${live.projectId}&tab=settings`);
+    await page.locator('textarea[name="readyHidden"]').fill('.spinner\n#overlay');
+    await page.locator('input[name="limitNetwork"]').click();
+    await page.locator('textarea[name="allowedHosts"]').fill('*.example.com');
+    await page.locator('input[name="testDataPath"]').fill('/reset');
+    await page.locator('textarea[name="testDataHeaders"]').fill('X-Key: ${KEY}');
+    await page.locator('input[name="maxParallel"]').fill('2');
+    await scan('the settings');
+    await press('Save settings');
+    await shows('Saved');
+    const { settings } = (await live.db.query('SELECT settings FROM projects WHERE id = $1', [live.projectId])).rows[0];
+    expect(settings).toMatchObject({
+      readiness: { waitForHidden: ['.spinner', '#overlay'] }, network: { mode: 'allowlist', allowedHosts: ['*.example.com'] },
+      testData: { path: '/reset', method: 'POST', headers: { 'X-Key': '${KEY}' } }, maxParallel: 2, diagnostics: { stepScreenshots: 'on-failure', keepDays: 14 },
+    });
+    await page.locator('textarea[name="allowedHosts"]').fill('not a host');
+    await press('Save settings');
+    await shows('use a host name');
   });
 
   it('had no accessibility problems, sideways scrolling or page errors along the way', () => {

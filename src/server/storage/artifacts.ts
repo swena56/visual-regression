@@ -72,7 +72,8 @@ export class ArtifactStore {
   async put(bytes: Buffer): Promise<StoredArtifact> {
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     const target = this.pathFor(sha256);
-    if (await this.exists(sha256)) {
+    // A damaged file is written again: the same content is at hand right now, and may never be again.
+    if (await this.read(sha256).then(() => true, () => false)) {
       return { sha256, sizeBytes: bytes.length, deduplicated: true };
     }
     await mkdir(path.dirname(target), { recursive: true });
@@ -146,7 +147,7 @@ export class ArtifactStore {
 
   /** Reads an object and verifies its hash. Throws on corruption. */
   async read(sha256: string): Promise<Buffer> {
-    const bytes = await readFile(this.pathFor(sha256));
+    const bytes = await readFile(this.pathFor(sha256)).catch((err: NodeJS.ErrnoException) => { throw err.code === 'ENOENT' ? new ArtifactCorruptError(sha256) : err; });
     if (createHash('sha256').update(bytes).digest('hex') !== sha256) {
       throw new ArtifactCorruptError(sha256);
     }

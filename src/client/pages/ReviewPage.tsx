@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as R
 import { confirmDialog, promptDialog } from '../components/Dialogs';
 import { ResizeHandle } from '../components/ResizeHandle';
 import { UiPromptDialog } from '../components/UiPromptDialog';
-import { api, artifactUrl } from '../lib/api';
+import { api, ApiError, artifactUrl } from '../lib/api';
 import { plural } from '../lib/format';
 import { modalOpen } from '../lib/modal';
 import { useIsPhone, useIsWide, usePersisted, useTitle, type Navigate } from '../lib/prefs';
@@ -331,13 +331,17 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeR
     const ids = targetIds;
     if (!ids.length) return;
     try {
-      await api('/api/captures/review', { body: { captureIds: ids, decision, comment } });
+      await api('/api/captures/review', { body: { captureIds: ids, decision, comment, expected: Object.fromEntries(rows.filter((r) => ids.includes(r.id)).map((r) => [r.id, r.review_status])) } });
       setError(null);
       setNotice(`${decision === 'approved' ? 'Approved' : 'Rejected'} ${plural(ids.length, 'capture')}`);
       advance(new Set(ids));
       setSelected(new Set());
       void load();
-    } catch (e) { setError((e as Error).message); }
+    } catch (e) {
+      const changed = e instanceof ApiError && e.status === 409 ? (e.details as { reason: string }[]) : null;
+      setError(changed ? `Nothing was stored, because somebody else decided meanwhile: ${changed.map((c) => c.reason).join('; ')}. The list now shows their decision; decide again to replace it.` : (e as Error).message);
+      if (changed) void load();
+    }
   };
   const reject = async () => {
     if (!targetIds.length) return;
@@ -545,6 +549,7 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeR
                   {!isCurrentReference(active) && active.head_revision !== null && active.head_revision > active.reference_revision && (
                     <Notice tone="warn">Historical result: this was compared with r{active.reference_revision}, but the current reference is r{active.head_revision}, so it may no longer apply.</Notice>
                   )}
+                  {!!detail?.environment_changes?.length && !detail.environment_changes.every((x) => x.startsWith('browser:')) && <Notice tone="warn">Made in another environment than the reference: {detail.environment_changes.join('; ')}. Part of the difference may come from that.</Notice>}
                   {detail?.browser_version && detail.reference_browser_version && detail.browser_version !== detail.reference_browser_version && (
                     <Notice tone="warn">The browser changed since the reference was made ({detail.reference_browser_version}, now {detail.browser_version}). Small differences in text or edges may come from that.</Notice>
                   )}

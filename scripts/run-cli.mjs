@@ -2,7 +2,7 @@
 // Runs a command-line tool from src/server/cli: with tsx from the TypeScript source during development,
 // or from the compiled dist/server/cli/*.js where dev dependencies are not installed (the Docker image).
 //
-//   node scripts/run-cli.mjs <backup|restore|retention|token> [args...]
+//   node scripts/run-cli.mjs <backup|restore|retention|token|verify> [args...]
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const [tool, ...args] = process.argv.slice(2);
-const TOOLS = ['backup', 'restore', 'retention', 'token'];
+const TOOLS = ['backup', 'restore', 'retention', 'token', 'verify'];
 if (!TOOLS.includes(tool)) {
   console.error(`usage: run-cli.mjs <${TOOLS.join('|')}> [args...]`);
   process.exit(2);

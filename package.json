@@ -17,6 +17,8 @@
     "demo:site": "tsx demo-site/serve.ts",
     "token": "node scripts/run-cli.mjs token",
     "cert": "node scripts/cert.mjs",
+    "worker": "node dist/server/worker.js",
+    "verify": "node scripts/run-cli.mjs verify",
     "retention": "node scripts/run-cli.mjs retention",
     "backup": "node scripts/run-cli.mjs backup",
     "restore": "node scripts/run-cli.mjs restore"

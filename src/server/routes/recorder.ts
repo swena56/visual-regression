@@ -2,7 +2,9 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Config } from '../config.js';
 import type { Db } from '../db/index.js';
-import { launchBrowser } from '../capture/engine.js';
+import { networkPolicyArgs } from '../capture/engine.js';
+import { launchRecorderBrowser } from '../recorder/browser.js';
+import { allowedHosts } from '../services/executionPolicy.js';
 import { RecorderManager, RecorderSession } from '../recorder/session.js';
 import { StepSchema } from '../../shared/steps.js';
 import { decryptSecret } from '../security/secrets.js';
@@ -74,7 +76,10 @@ export function registerRecorderRoutes(app: FastifyInstance, deps: { db: Db; con
       throw new ValidationError('the secret variables cannot be decrypted: check SECRET_KEY');
     }
 
-    const browser = await launchBrowser(config);
+    const hosts = allowedHosts(settings, env.baseUrl);
+    const browser = await launchRecorderBrowser(config, hosts ? networkPolicyArgs(hosts) : []).catch((err: Error) => {
+      throw err.message.startsWith('refusing') ? new ValidationError(err.message) : err;
+    });
     try {
       const page = await browser.newPage();
       const session = new RecorderSession({
@@ -87,6 +92,7 @@ export function registerRecorderRoutes(app: FastifyInstance, deps: { db: Db; con
         stepGroups: settings.stepGroups,
         scriptTimeoutMs: settings.scriptTimeoutMs,
         scriptMemoryMb: config.scriptMemoryMb,
+        scriptSandbox: config.scriptSandbox,
       });
       if (body.steps) session.loadSteps(body.steps);
       await session.configure(settings.timezone, settings.locale);

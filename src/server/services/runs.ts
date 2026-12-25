@@ -1,6 +1,9 @@
+import { FAILED_STATUSES } from '../../shared/execution.js';
 import type { Db, Tx } from '../db/index.js';
 import type { ProjectSettingsT } from '../routes/schemas.js';
-import { audit, ValidationError } from './references.js';
+import { appendEvents } from './events.js';
+import { testDataRequest } from './executionPolicy.js';
+import { audit, ConflictError, ValidationError } from './references.js';
 
 /** Any query-capable handle: the pool or a transaction client. */
 export type Queryable = { query: (...args: any[]) => any };
@@ -16,10 +19,13 @@ export interface RunRequest {
   requestedBy: string;
   browserKey: string;
   git?: GitContext;
+  /** Chosen by the caller. The same key again returns the run it started before instead of a second one. */
+  idempotencyKey?: string;
 }
 
 /** Where the tested version came from. With a repository and a commit, the result is reported on that commit. */
 export interface GitContext { repository?: string; commit?: string; branch?: string; buildUrl?: string;
+  pullRequest?: { number: number; url?: string };
   /** The merge base with the default branch, then the commits before it, newest first. */
   baseCommits?: string[];
 }
@@ -28,7 +34,23 @@ export interface GitContext { repository?: string; commit?: string; branch?: str
  * Creates a queued run with one item per scenario x viewport. Shared by the API and the scheduler.
  * Call inside a transaction so the run and its items appear together.
  */
-export async function createRun(q: Queryable, r: RunRequest): Promise<{ id: string; items: number }> {
+export async function createRun(q: Queryable, r: RunRequest): Promise<{ id: string; items: number; existing?: boolean }> {
+  const list = (v?: string[]) => (v?.length ? [...new Set(v)].sort() : null);
+  const selection = JSON.stringify([list(r.scenarioIds), list(r.tags), list(r.viewports)]);
+  if (r.idempotencyKey) {
+    // Held until the transaction ends, so of two identical requests at once the second one waits and then finds the run.
+    await q.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`${r.projectId}:${r.idempotencyKey}`]);
+    const before = (await q.query(
+      `SELECT id, environment, selection, commit_sha, (SELECT count(*)::int FROM run_items WHERE run_id = runs.id AND retry = 0) AS items
+         FROM runs WHERE project_id = $1 AND idempotency_key = $2`, [r.projectId, r.idempotencyKey])).rows[0] as
+      { id: string; environment: string; selection: string | null; commit_sha: string | null; items: number } | undefined;
+    if (before) {
+      if (before.environment !== r.environment || before.selection !== selection || before.commit_sha !== (r.git?.commit ?? null)) {
+        throw new ConflictError('this Idempotency-Key was used for a different run', { runId: before.id });
+      }
+      return { id: before.id, items: before.items, existing: true };
+    }
+  }
   const env = r.settings.environments[r.environment];
   if (!env) throw new ValidationError(`environment "${r.environment}" is not configured for this project`);
 
@@ -53,16 +75,16 @@ export async function createRun(q: Queryable, r: RunRequest): Promise<{ id: stri
   }
   if (items.length === 0) throw new ValidationError('no scenario/viewport combinations match this run');
 
-  const list = (v?: string[]) => (v?.length ? [...new Set(v)].sort() : null);
-  const selection = JSON.stringify([list(r.scenarioIds), list(r.tags), list(r.viewports)]);
+  // Fails here with the reason, rather than in every scenario.
+  testDataRequest(r.settings, env.baseUrl, {});
   const sideBranch = r.git?.branch && r.git.branch !== r.settings.defaultBranch ? r.git.branch : '';
   const run = await q.query(
     `INSERT INTO runs (project_id, environment, base_url, status, requested_by, priority, requested_viewports, repository, commit_sha, branch, build_url,
-                       baseline_branch, base_commits, selection)
-     VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`,
+                       baseline_branch, base_commits, selection, idempotency_key, pull_request)
+     VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id`,
     [r.projectId, r.environment, env.baseUrl, r.requestedBy, r.priority, r.viewports ?? null,
       r.git?.repository ?? null, r.git?.commit ?? null, r.git?.branch ?? null, r.git?.buildUrl ?? null,
-      sideBranch, r.git?.baseCommits ?? null, selection],
+      sideBranch, r.git?.baseCommits ?? null, selection, r.idempotencyKey ?? null, r.git?.pullRequest ? JSON.stringify(r.git.pullRequest) : null],
   );
   const runId = run.rows[0].id as string;
   for (const it of items) {
@@ -72,6 +94,7 @@ export async function createRun(q: Queryable, r: RunRequest): Promise<{ id: stri
       [runId, it.scenarioId, it.viewport, r.browserKey, r.priority],
     );
   }
+  await appendEvents(q, runId, {}, [{ kind: 'state', text: 'queued' }]);
   await audit(q as Tx | Db, r.requestedBy, 'run.create', runId, { environment: r.environment, items: items.length });
   // On the default branch every commit keeps its own result.
   if (sideBranch && r.git?.commit && r.settings.replaceOutdatedRuns) {
@@ -98,6 +121,7 @@ export async function cancelRun(tx: Tx, runId: string, actor: string, replacedBy
   await tx.query(
     `UPDATE runs r SET status = 'cancelled', finished_at = now()
       WHERE r.id = $1 AND NOT EXISTS (SELECT 1 FROM run_items i WHERE i.run_id = r.id AND i.status = 'running')`, [runId]);
+  await appendEvents(tx, runId, {}, [{ kind: 'state', text: replacedBy ? 'cancelled: a run for a newer commit replaces it' : `cancelling, asked by ${actor}` }]);
   await audit(tx, actor, 'run.cancel', runId, replacedBy ? { replacedBy } : {});
 }
 
@@ -117,8 +141,8 @@ export async function retryRun(tx: Tx, runId: string, actor: string): Promise<{ 
   const again = (await tx.query<{ id: string; retry: number }>(
     `SELECT i.id, i.retry FROM run_items i JOIN scenarios s ON s.id = i.scenario_id
       WHERE i.run_id = $1 AND NOT i.superseded AND s.archived_at IS NULL
-        AND (i.status IN ('script_failure', 'infra_failure')
-             OR EXISTS (SELECT 1 FROM captures c WHERE c.run_item_id = i.id AND c.status = 'unstable' AND c.aside IS NULL)) FOR UPDATE OF i`, [runId])).rows;
+        AND (i.status = ANY($2)
+             OR EXISTS (SELECT 1 FROM captures c WHERE c.run_item_id = i.id AND c.status = 'unstable' AND c.aside IS NULL)) FOR UPDATE OF i`, [runId, FAILED_STATUSES])).rows;
   if (!again.length) throw new ValidationError('nothing in this run failed or was unstable');
   const ids = again.filter((i) => i.retry < MAX_RETRIES).map((i) => i.id);
   if (!ids.length) throw new ValidationError(`this was repeated ${MAX_RETRIES} times already; look at why it fails`);
@@ -130,6 +154,7 @@ export async function retryRun(tx: Tx, runId: string, actor: string): Promise<{ 
   // Whoever was told about the first result is told about the new one.
   await tx.query(
     `UPDATE runs SET status = 'queued', finished_at = NULL, notify_checked = false, status_due = true, status_attempts = 0, status_next_at = NULL WHERE id = $1`, [runId]);
+  await appendEvents(tx, runId, {}, [{ kind: 'retry', text: `${ids.length} scenario run(s) that failed or never settled start again, asked by ${actor}` }]);
   await audit(tx, actor, 'run.retry', runId, { items: ids.length });
   return { items: ids.length };
 }

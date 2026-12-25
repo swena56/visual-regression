@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
+import type { FailureCause } from '../../shared/causes';
+import { isFailed, isTerminal } from '../../shared/execution';
 import type { TraceEvent } from '../../shared/explanation';
 import { confirmDialog } from '../components/Dialogs';
+import { RunLog } from '../components/RunLog';
 import { Timeline } from '../components/Timeline';
 import { api, artifactUrl, thumbUrl } from '../lib/api';
 import { outcomeText, plural, type RunOutcome } from '../lib/format';
+import { useLiveRun, type LiveItem } from '../lib/liveRun';
 import { useIsPhone, useIsWide, useTitle } from '../lib/prefs';
 import { Button, Cell, cx, EmptyState, Loading, Notice, PageHeader, Row, StatusBadge, Table, statusLabel } from '../ui';
-
-const FINISHED = new Set(['done', 'script_failure', 'infra_failure', 'cancelled']);
 
 interface RunRow extends RunOutcome {
   id: string; project_name: string; environment: string; status: string; cancel_requested: boolean;
@@ -15,13 +17,13 @@ interface RunRow extends RunOutcome {
   branch: string | null; commit_sha: string | null; baseline_branch: string; replaced_by: string | null;
 }
 interface RunItem {
-  id: string; scenario_name: string; viewport: string; status: string; attempts: number; error: string | null; retry: number; superseded: boolean;
+  id: string; scenario_name: string; viewport: string; status: string; phase: string | null; current_step: string | null; attempts: number; error: string | null; retry: number; superseded: boolean;
   capture_count: number; failure_sha256: string | null; diagnostics: { events?: TraceEvent[]; failedAt?: { step?: string; line?: number; source?: string }; consoleErrors?: string[]; failedRequests?: string[]; pageHttpErrors?: string[]; pageErrors?: string[]; browserVersion?: string };
 }
 interface AsideCapture { captureId: string; scenario: string; key: string; viewport: string; status: string; reason: string; until: string }
 interface MissingReference { headId: string; scenario: string; key: string; viewport: string }
-interface RunDetail extends RunRow { items: RunItem[]; captureCounts: Record<string, number>; base_url: string; requested_by: string;
-  repository: string | null; build_url: string | null; status_reported: string | null; status_error: string | null; base_commits: string[] | null }
+interface RunDetail extends RunRow { items: RunItem[]; causes: FailureCause[]; captureCounts: Record<string, number>; base_url: string; requested_by: string;
+  repository: string | null; build_url: string | null; pull_request: { number: number; url?: string } | null; status_reported: string | null; status_error: string | null; base_commits: string[] | null }
 
 /** The runs next to the open one. On a phone, one or the other. */
 export function RunsPage({ navigate, runId }: { navigate: (to: string) => void; runId: string | null }) {
@@ -92,6 +94,8 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
   }, [runId, run?.status]);
 
   useTitle(1, run && `${run.project_name}, ${run.environment}`);
+  const live = useLiveRun(runId, !run || run.status === 'queued' || run.status === 'running');
+  const now = new Map((live.run?.items ?? []).map((i) => [i.id, i]));
 
   // Approved pages this run should have captured. Asked for once the run is over; the server decides.
   const [missing, setMissing] = useState<MissingReference[]>([]);
@@ -122,17 +126,17 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
   const newShots = run.captureCounts.missing_reference ?? 0;
   const counted = run.items.filter((i) => !i.superseded);
   const earlier = run.items.filter((i) => i.superseded);
-  const finished = counted.filter((i) => FINISHED.has(i.status)).length;
+  const finished = counted.filter((i) => isTerminal(i.status)).length;
   const total = counted.length;
   const pct = total ? Math.round((finished / total) * 100) : 0;
   // What went wrong comes first.
-  const rank = (i: RunItem) => (i.status.endsWith('_failure') ? 0 : i.diagnostics?.pageHttpErrors?.length || (i.status === 'done' && i.capture_count === 0) ? 1 : 2);
+  const rank = (i: RunItem) => (isFailed(i.status) ? 0 : i.diagnostics?.pageHttpErrors?.length || (i.status === 'done' && i.capture_count === 0) ? 1 : 2);
   const items = [...counted].sort((a, b) => rank(a) - rank(b));
   const cancel = async () => {
     if (!(await confirmDialog({ title: 'Cancel this run?', message: 'Running browsers are terminated. Captures already taken are kept.', confirmLabel: 'Cancel run', cancelLabel: 'Keep running', danger: true }))) return;
     api(`/api/runs/${run.id}/cancel`, { body: {} }).then(() => setError(null)).catch((e: Error) => setError(e.message));
   };
-  const canRetry = run.status === 'completed' && (counted.some((i) => i.status.endsWith('_failure')) || (run.captureCounts.unstable ?? 0) > aside.filter((a) => a.status === 'unstable').length);
+  const canRetry = run.status === 'completed' && (counted.some((i) => isFailed(i.status)) || (run.captureCounts.unstable ?? 0) > aside.filter((a) => a.status === 'unstable').length);
   const retry = async () => {
     setRetrying(true);
     try {
@@ -149,8 +153,9 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
       <p role="status" className="sr-only">{run.status === 'completed' ? `Run finished: ${statusLabel(run.outcome)}` : `Run ${statusLabel(run.status)}`}</p>
       <PageHeader title={run.project_name}
         meta={<><span className="break-all">{run.environment} ({run.base_url})</span> · started by {run.requested_by} · {new Date(run.created_at).toLocaleString()}
-          {(run.branch || run.commit_sha || run.build_url) && (
-            <span className="block">{[run.repository, run.branch, run.commit_sha?.slice(0, 8)].filter(Boolean).join(' · ')}{run.build_url && <> <a href={run.build_url} target="_blank" rel="noreferrer" className="text-link hover:underline">CI build</a></>}</span>
+          {(run.branch || run.commit_sha || run.build_url || run.pull_request) && (
+            <span className="block">{[run.repository, run.branch, run.commit_sha?.slice(0, 8)].filter(Boolean).join(' · ')}{run.build_url && <> <a href={run.build_url} target="_blank" rel="noreferrer" className="text-link hover:underline">CI build</a></>}
+              {run.pull_request && <> · {run.pull_request.url ? <a href={run.pull_request.url} target="_blank" rel="noreferrer" className="text-link hover:underline">pull request {run.pull_request.number}</a> : `pull request ${run.pull_request.number}`}</>}</span>
           )}</>}
         actions={(
           <>
@@ -211,10 +216,13 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
         </section>
       )}
 
+      <Causes causes={run.causes} items={counted} />
+
       {/* Next to the list of runs a small tablet has no room for every column; the number of captures matters least. */}
       <Table head={['Scenario', 'Viewport', 'Status', 'Captures', 'Details']} className="md:max-lg:[&_:is(td,th):nth-child(4)]:hidden">
-        {items.map((i) => <ItemRow key={i.id} i={i} />)}
+        {items.map((i) => <ItemRow key={i.id} i={i} now={now.get(i.id)} />)}
       </Table>
+      <RunLog lines={live.lines} connection={active ? live.connection : null} names={new Map(run.items.map((i) => [i.id, `${i.scenario_name} ${i.viewport}`]))} />
       {earlier.length > 0 && (
         <details>
           <summary className="font-medium">Before the retry: {plural(earlier.length, 'scenario run')}</summary>
@@ -226,7 +234,36 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
   );
 }
 
-function ItemRow({ i }: { i: RunItem }) {
+const CAUSE: Record<FailureCause['kind'], string> = { http: 'The server answered with an error page', request: 'The same request failed', exception: 'The same error in the page', error: 'The same message' };
+
+/** Failures sorted by what they have in common. Shown when that says more than the table below. */
+function Causes({ causes, items }: { causes: FailureCause[]; items: RunItem[] }) {
+  const together = causes.filter((c) => c.items.length > 1);
+  const alone = causes.length - together.length;
+  const byId = new Map(items.map((i) => [i.id, i]));
+  if (!together.length) return null;
+  return (
+    <section aria-label="Failures by cause" className="space-y-1">
+      <h2 className="text-lg font-semibold">Failures by cause</h2>
+      <ul>
+        {together.map((c) => (
+          <li key={c.key} className="border-b border-line py-2 last:border-b-0">
+            <div><b className="font-semibold">{plural(c.items.length, 'scenario run')}</b> <span className="text-muted">· {CAUSE[c.kind]}</span></div>
+            <div className="mono break-words text-bad">{c.text}</div>
+            <div className="flex flex-wrap gap-x-4 text-sm">
+              {c.items.slice(0, 12).map((id) => <a key={id} href={`#/diagnostics?item=${id}`} className="py-1 text-link hover:underline">{byId.get(id)?.scenario_name} · {byId.get(id)?.viewport}</a>)}
+              {c.items.length > 12 && <span className="py-1 text-muted">and {c.items.length - 12} more</span>}
+            </div>
+          </li>
+        ))}
+      </ul>
+      {alone > 0 && <p className="text-sm text-muted">{plural(alone, 'other failure')} with a cause of {alone === 1 ? 'its' : 'their'} own.</p>}
+    </section>
+  );
+}
+
+function ItemRow({ i, now }: { i: RunItem; /** Newer than `i` while the run is followed. */ now?: LiveItem }) {
+  const at = i.status === 'running' ? { state: (now?.status === 'running' ? now.phase : null) ?? i.phase ?? 'preparing', step: (now ? now.step : i.current_step) } : null;
   const d = i.diagnostics ?? {};
   const log = [
     ...(d.pageErrors ?? []).map((e) => `page error: ${e}`), ...(d.consoleErrors ?? []).map((e) => `console: ${e}`), ...(d.failedRequests ?? []).map((e) => `request: ${e}`),
@@ -235,11 +272,12 @@ function ItemRow({ i }: { i: RunItem }) {
     <Row>
       <Cell className="font-medium md:min-w-28">{i.scenario_name}</Cell>
       <Cell label="Viewport" className="text-muted">{i.viewport}</Cell>
-      <Cell><StatusBadge status={i.status} />{i.retry > 0 && !i.superseded && <span className="block text-sm text-muted">{i.status === 'done' ? `finished on retry ${i.retry}` : `retry ${i.retry}`}</span>}</Cell>
+      <Cell><StatusBadge status={at?.state ?? i.status} />{i.retry > 0 && !i.superseded && <span className="block text-sm text-muted">{i.status === 'done' ? `finished on retry ${i.retry}` : `retry ${i.retry}`}</span>}</Cell>
       <Cell label="Captures">{i.capture_count}</Cell>
       <Cell className="text-sm md:min-w-28 lg:w-1/2">
-        {i.error && <div className="break-words text-bad">{i.error}</div>}
-        {i.status === 'script_failure' && d.failedAt && (
+        {at?.step && <div className="break-words text-muted">In step {at.step}</div>}
+        {i.error && <div className={cx('break-words', isTerminal(i.status) ? 'text-bad' : 'text-warn')}>{i.error}</div>}
+        {isFailed(i.status) && d.failedAt && (
           <div className="break-words text-muted">
             {d.failedAt.step && <>In step {d.failedAt.step}. </>}
             {d.failedAt.line && <>Line {d.failedAt.line}{d.failedAt.source && <>: <code className="mono">{d.failedAt.source}</code></>}</>}
@@ -253,6 +291,7 @@ function ItemRow({ i }: { i: RunItem }) {
         {i.status === 'done' && i.capture_count === 0 && <div className="text-warn">Finished without capturing anything. Add a checkpoint step to the scenario.</div>}
         {d.pageHttpErrors?.map((e, k) => <div key={k} className="break-words text-warn">The server answered with an error page: {e}. Check the address before approving this screenshot.</div>)}
         {i.attempts > 1 && <div className="text-muted">{i.attempts} attempts</div>}
+        {isTerminal(i.status) && <a href={`#/diagnostics?item=${i.id}`} className="block w-fit py-1 text-link hover:underline">Diagnostics<span className="sr-only"> of {i.scenario_name}, {i.viewport}</span></a>}
         {!!d.events?.length && <details><summary className="text-muted">Timeline</summary><Timeline events={d.events} className="mt-1" /></details>}
         {log.length > 0 && (
           <details>

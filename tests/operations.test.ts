@@ -185,7 +185,7 @@ describe('automatic tasks', () => {
     const failing = { ...backup, run: async () => { throw new Error('disk full'); } };
     expect(await runIfDue(t.db, failing, log)).toBe(true);
     expect(await runIfDue(t.db, backup, log)).toBe(false);
-    expect((await maintenanceStatus({ db: t.db, config })).map((m) => [m.task, m.enabled, m.error])).toEqual([['backup', true, 'disk full'], ['retention', true, null]]);
+    expect((await maintenanceStatus({ db: t.db, config })).map((m) => [m.task, m.enabled, m.error])).toEqual([['backup', true, 'disk full'], ['retention', true, null], ['diagnostics', true, null], ['integrity', true, null]]);
     await t.db.query(`UPDATE maintenance SET started_at = now() - interval '2 hours'`);
     expect(await runIfDue(t.db, retention, log)).toBe(false);
     expect(await runIfDue(t.db, backup, log)).toBe(true);

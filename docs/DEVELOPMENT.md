@@ -81,7 +81,7 @@ flowchart LR
   API --> Rec["Recorder sessions<br/>src/server/recorder"]
 ```
 
-The API and the worker share one process by default. `WORKER_ENABLED=false` makes a server API-only.
+Without Docker, the API and the worker share one process by default; the Compose file runs them apart. `WORKER_ENABLED=false` makes a server API-only, and `npm run worker` starts a worker without the API. States, leases, the sandbox and the reasons behind them are in [EXECUTION.md](EXECUTION.md).
 
 | Layer | Choice | Reason |
 |---|---|---|
@@ -384,7 +384,7 @@ Deleting and renaming use migration 015, `services/projects.ts`, `services/check
 - [ ] Structured logs with request and run IDs.
 - [ ] Scheduled restore test.
 - [ ] Runbooks: upgrade, rollback, full disk, lost key.
-- [ ] Separate API and worker services. Workers currently read scripts from a local folder.
+- [x] Separate API and worker services, on one machine. Workers on other machines need shared scripts and images.
 - [ ] *Deferred:* S3-compatible storage, and a load test (suggested target: 10,000 captures a day).
 
 **Done when** someone else can restore the service from the runbook alone and the agreed load target holds for a day.

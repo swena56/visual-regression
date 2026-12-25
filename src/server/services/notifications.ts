@@ -85,7 +85,7 @@ export async function queueNotifications(db: Db, config: NotifyConfig): Promise<
     for (const t of tasks) {
       messages.push({
         event: 'maintenance.failed',
-        payload: { text: `The automatic ${t.task === 'backup' ? 'backup' : 'clean-up'} failed: ${t.error}`, ...link('/admin'), error: t.error },
+        payload: { text: t.task === 'integrity' ? `The check of the reference images found a problem: ${t.error}` : `The automatic ${t.task === 'backup' ? 'backup' : 'clean-up'} failed: ${t.error}`, ...link('/admin'), error: t.error },
       });
     }
 

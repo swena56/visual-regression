@@ -12,7 +12,8 @@ const STATUS: Record<string, [Tone, string?]> = {
   queued: ['neutral'], running: ['info'], done: ['ok'], cancelled: ['neutral'],
   failed: ['bad'], incomplete: ['warn'], needs_review: ['warn'], reviewed: ['neutral'],
   passed: ['ok'], visual_change: ['warn', 'changed'], missing_reference: ['info'], unstable: ['warn'],
-  script_failure: ['bad'], infra_failure: ['bad'],
+  script_failure: ['bad'], infra_failure: ['bad'], timed_out: ['bad'],
+  preparing: ['info'], executing: ['info'], stabilizing: ['info'], comparing: ['info'], finalizing: ['info'], completed: ['ok'],
   pending: ['neutral'], approved: ['ok'], promoted: ['ok'], rejected: ['bad'],
 };
 export const statusLabel = (status: string) => STATUS[status]?.[1] ?? status.replace(/_/g, ' ');

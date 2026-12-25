@@ -13,6 +13,11 @@ export interface Settings {
   comparison: { colorThreshold: number; maxMismatchPct: number; includeAntialiasing: boolean };
   stability: { frames: number; settleMs: number; maxAttempts: number; maxFramePairDiffPct: number };
   scriptTimeoutMs: number;
+  seedCrypto: boolean; maxParallel?: number;
+  readiness: { waitFor: string[]; waitForHidden: string[]; waitForExpression?: string; networkIdleMs: number; timeoutMs: number };
+  testData?: { path: string; method: 'POST' | 'PUT' | 'DELETE' | 'GET'; headers: Record<string, string> };
+  network: { mode: 'open' | 'allowlist'; allowedHosts: string[] };
+  diagnostics: { stepScreenshots: 'on-failure' | 'always' | 'off'; keepDays: number; redact: string[] };
   env: Record<string, string>;
   secretEnv?: Record<string, string>;
   authProfiles: Record<string, AuthProfileView>;

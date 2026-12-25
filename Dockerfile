@@ -29,7 +29,7 @@ RUN sed -i -e "s|http://deb.debian.org/debian-security|http://snapshot.debian.or
            -e "s|http://deb.debian.org/debian\$|http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}|" /etc/apt/sources.list.d/debian.sources \
  && printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot \
  && apt-get update \
- && apt-get install -y --no-install-recommends chromium fonts-liberation fonts-noto-color-emoji ca-certificates \
+ && apt-get install -y --no-install-recommends chromium bubblewrap fonts-liberation fonts-noto-color-emoji ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY package.json package-lock.json* ./
@@ -37,7 +37,7 @@ RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY --from=build /app/dist ./dist
 COPY sdk ./sdk
 COPY examples ./examples
-# Command-line tools: npm run backup|restore|retention|token run the compiled dist/server/cli/*.js here.
+# Command-line tools: npm run backup|restore|retention|token|verify run the compiled dist/server/cli/*.js here.
 COPY scripts/run-cli.mjs scripts/vr-ci.mjs ./scripts/
 # Only /data is written at run time. The app itself stays owned by root, so the server and scripts cannot change it.
 RUN mkdir -p /data/scripts && chown -R node:node /data

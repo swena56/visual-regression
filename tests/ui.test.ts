@@ -498,7 +498,7 @@ describe('web UI', () => {
     const scenario = (await api<any>('GET', `/api/projects/${project.id}`)).scenarios[0];
     const captureId = (await api<any>('GET', `/api/captures?runId=${firstRunId}`)).items[0].id;
     const routes = ['dashboard', 'projects', `projects?id=${project.id}`, `projects?id=${project.id}&tab=insights`, `projects?id=${project.id}&tab=access`, `projects?id=${project.id}&tab=settings`,
-      `projects?id=${project.id}&scenario=${scenario.id}`, 'runs', `runs?id=${firstRunId}`, `review?runId=${firstRunId}`, `review?runId=${firstRunId}&capture=${captureId}`, 'references', 'admin'];
+      `projects?id=${project.id}&scenario=${scenario.id}`, 'runs', `runs?id=${firstRunId}`, `review?runId=${firstRunId}`, `review?runId=${firstRunId}&capture=${captureId}`, 'references', 'monitor', 'admin'];
     const problems: string[] = [];
     const visit = async (width: number) => {
       const p = await openAt(width);

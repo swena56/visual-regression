@@ -77,9 +77,9 @@ describe('deleting a scenario', () => {
     await one(`INSERT INTO run_items (run_id, scenario_id, viewport, browser_key, status) VALUES ($1, $2, 'desktop', 'test-browser', 'done') RETURNING id`, [shared.runId, other]);
     const url = `/api/scenarios/${p.scenario}`;
     expect((await call('DELETE', url, { name: 'Shopp' })).statusCode).toBe(400);
-    await t.db.query(`UPDATE run_items SET status = 'queued' WHERE id = $1`, [shared.itemId]);
+    const waiting = (await one(`INSERT INTO run_items (run_id, scenario_id, viewport, browser_key, status, retry) VALUES ($1, $2, 'desktop', 'test-browser', 'queued', 1) RETURNING id`, [shared.runId, p.scenario])).id;
     expect((await call('DELETE', url, { name: 'Shop' })).json().message).toContain('waiting or running');
-    await t.db.query(`UPDATE run_items SET status = 'done' WHERE id = $1`, [shared.itemId]);
+    await t.db.query(`UPDATE run_items SET status = 'done' WHERE id = $1`, [waiting]);
     expect((await call('DELETE', url, { name: 'Shop' })).json()).toEqual({ ok: true, name: 'Shop', keptScripts: [] });
     expect(await exists(p.file)).toBe(false);
     expect((await call('GET', `/api/projects/${p.project}`)).json().scenarios.map((s: any) => s.name)).toEqual(['Other']);

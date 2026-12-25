@@ -13,6 +13,9 @@
 //
 // --retry-failed <n> repeats scenario runs that failed or were unstable, up to n times. Visual changes are never repeated.
 //
+// A connection that drops for a moment does not end the job: requests are repeated for up to two minutes. Starting a run
+// carries a key, so repeating it never starts a second one.
+//
 // Exit codes:
 //   0  every capture passed
 //   1  at least one capture needs attention: visual change, missing baseline, unstable, or a failed script
@@ -20,6 +23,7 @@
 //      a usage, network, authorization or server error
 
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 const args = parseArgs(process.argv.slice(2));
@@ -52,14 +56,16 @@ function gitContext(env) {
     const fork = pr?.head?.repo && pr.head.repo.full_name !== env.GITHUB_REPOSITORY ? `${pr.head.repo.full_name}:` : '';
     ci = {
       repository: env.GITHUB_REPOSITORY, commit: pr?.head?.sha ?? env.GITHUB_SHA, branch: fork + (env.GITHUB_HEAD_REF || env.GITHUB_REF_NAME),
+      pullRequest: pr?.number && { number: pr.number, url: pr.html_url },
       buildUrl: env.GITHUB_RUN_ID && `${env.GITHUB_SERVER_URL ?? 'https://github.com'}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`,
     };
   } else if (env.GITLAB_CI === 'true') {
-    ci = { commit: env.CI_COMMIT_SHA, branch: env.CI_MERGE_REQUEST_SOURCE_BRANCH_NAME || env.CI_COMMIT_REF_NAME, buildUrl: env.CI_JOB_URL };
+    ci = { commit: env.CI_COMMIT_SHA, branch: env.CI_MERGE_REQUEST_SOURCE_BRANCH_NAME || env.CI_COMMIT_REF_NAME, buildUrl: env.CI_JOB_URL,
+      pullRequest: env.CI_MERGE_REQUEST_IID && { number: Number(env.CI_MERGE_REQUEST_IID), url: `${env.CI_MERGE_REQUEST_PROJECT_URL}/-/merge_requests/${env.CI_MERGE_REQUEST_IID}` } };
   }
   const git = Object.fromEntries(Object.entries({
     repository: flag('repository') ?? ci.repository, commit: flag('commit') ?? ci.commit,
-    branch: flag('branch') ?? ci.branch, buildUrl: flag('build-url') ?? ci.buildUrl,
+    branch: flag('branch') ?? ci.branch, buildUrl: flag('build-url') ?? ci.buildUrl, pullRequest: ci.pullRequest,
   }).filter(([, v]) => v));
   return Object.keys(git).length ? git : undefined;
 }
@@ -87,17 +93,39 @@ function fail(msg, code = 2) {
   process.exit(code);
 }
 
-async function api(method, path, body) {
+/** How long a server that cannot be reached is waited for, such as during its restart. */
+const PATIENCE_MS = Number(process.env.VR_RETRY_SECONDS ?? 120) * 1000;
+
+/** `again`: the request can be repeated without doing anything twice. */
+async function api(method, path, body, { again = method === 'GET', headers = {} } = {}) {
+  const until = Date.now() + PATIENCE_MS;
+  for (let pause = 1000; ; pause = Math.min(pause * 2, 15_000)) {
+    try {
+      return await once(method, path, body, headers);
+    } catch (err) {
+      if (!again || !err.passing || Date.now() + pause > until) throw err;
+      console.log(`${err.message}; trying again in ${pause / 1000} s`);
+      await new Promise((r) => setTimeout(r, pause));
+    }
+  }
+}
+
+async function once(method, path, body, headers) {
+  const passing = (message) => Object.assign(new Error(`${method} ${path}: ${message}`), { passing: true });
   const res = await fetch(url + path, {
+    signal: AbortSignal.timeout(60_000),
     method,
     headers: {
+      ...headers,
       Accept: 'application/json',
       ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const text = await res.text();
+  }).catch((err) => { throw passing(err.cause?.message || err.message); });
+  const text = await res.text().catch((err) => { throw passing(err.message); });
+  // What a proxy says while the server behind it is away.
+  if ([502, 503, 504].includes(res.status)) throw passing(`HTTP ${res.status}`);
   const data = text ? JSON.parse(text) : null;
   if (!res.ok) {
     const detail = data?.message ?? data?.error ?? `HTTP ${res.status}`;
@@ -123,7 +151,7 @@ try {
   if (typeof args.tags === 'string') body.tags = args.tags.split(',').map((t) => t.trim()).filter(Boolean);
   const git = gitContext(process.env);
   if (git) body.git = { ...git, baseCommits: baseCommits(git, project.settings.defaultBranch ?? 'main') };
-  const started = await api('POST', `/api/projects/${project.id}/runs`, body);
+  const started = await api('POST', `/api/projects/${project.id}/runs`, body, { again: true, headers: { 'Idempotency-Key': randomUUID() } });
   console.log(`started run ${started.id} (${started.items} item(s)) on ${args.env}${git?.commit ? ` for ${git.commit.slice(0, 12)}` : ''}`);
   if (args['no-wait']) {
     // Without a commit status nobody would ever learn the result.

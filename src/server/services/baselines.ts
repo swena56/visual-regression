@@ -44,7 +44,7 @@ export async function resolveBaseline(db: Db, c: Checkpoint, branch: string, bas
  */
 export async function carryOver(
   tx: Tx, c: Checkpoint, compared: Baseline | null,
-  capture: { sha256: string; runId: string; scriptRevision: string; browserVersion: string | null },
+  capture: { sha256: string; runId: string; scriptRevision: string; browserVersion: string | null; environment?: unknown },
 ): Promise<Baseline | null> {
   const approved = (await tx.query<{ reviewer: string; branch: string; source_capture_id: string | null }>(
     `SELECT v.reviewer, h.branch, v.source_capture_id FROM reference_revisions v JOIN reference_heads h ON h.id = v.head_id
@@ -59,10 +59,10 @@ export async function carryOver(
   const revision = head.current_revision + 1;
   await tx.query(
     `INSERT INTO reference_revisions (head_id, revision, kind, sha256, previous_revision, previous_sha256, source_run_id, source_capture_id,
-                                      reviewer, comment, browser_key, viewport, script_revision, browser_version)
-     VALUES ($1, $2, 'merge', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+                                      reviewer, comment, browser_key, viewport, script_revision, browser_version, environment)
+     VALUES ($1, $2, 'merge', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
     [head.id, revision, capture.sha256, head.current_revision, head.current_sha256, capture.runId, approved.source_capture_id, approved.reviewer,
-      `approved on branch "${approved.branch}"`, c.browserKey, c.viewport, capture.scriptRevision, capture.browserVersion]);
+      `approved on branch "${approved.branch}"`, c.browserKey, c.viewport, capture.scriptRevision, capture.browserVersion, capture.environment ? JSON.stringify(capture.environment) : null]);
   await tx.query('UPDATE reference_heads SET current_revision = $2, current_sha256 = $3, updated_at = now() WHERE id = $1', [head.id, revision, capture.sha256]);
   await tx.query(`INSERT INTO audit_events (actor, action, target, details) VALUES ('server', 'reference.merge', $1, $2)`,
     [head.id, JSON.stringify({ branch: approved.branch, reviewer: approved.reviewer, newRevision: revision, runId: capture.runId })]);

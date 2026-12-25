@@ -6,33 +6,61 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Browser, Page } from 'puppeteer';
-import type { TraceEvent } from '../../shared/explanation.js';
+import sharp from 'sharp';
+import type { NetworkEntry, TraceEvent } from '../../shared/explanation.js';
+import type { Phase } from '../../shared/execution.js';
+import type { CaptureEnvironment } from '../capture/environment.js';
 import { compareImages } from '../compare/compare.js';
 import {
-  applyMasks, applyStabilizingStyles, configurePage, launchBrowser, paintMasks, takeScreenshot, waitForReady,
-  type CaptureOptions, type MaskRect,
+  applyMasks, applyStabilizingStyles, configurePage, DEVICE_SCALE_FACTOR, launchBrowser, layoutShifts, networkPolicyArgs, paintMasks, proxyArgs, takeScreenshot, waitForReady, watchLayout,
+  type CaptureOptions, type MaskRect, type Readiness, type ReadinessReport,
 } from '../capture/engine.js';
 import { signInWithProfile } from '../capture/login.js';
 import { takeSnapshot } from '../capture/snapshot.js';
 import { captureStable } from '../capture/stability.js';
 import { markLines, markSteps } from '../scripts/builder.js';
-import { errorOf, InfraError, kindOf, ScriptError, type Diagnostics, type FromHost, type Rpc, type ScenarioJob, type ToHost } from './protocol.js';
+import { installedFonts } from '../capture/fonts.js';
+import { readDom } from '../capture/dom.js';
+import { hostAllowed } from '../services/executionPolicy.js';
+import { startForwarding } from './netForward.js';
+import { PROXY_PORT } from './netProxy.js';
+import { errorOf, InfraError, kindOf, ScriptError, TimeoutError, type Diagnostics, type FromHost, type Rpc, type ScenarioJob, type ToHost, IDLE_EXIT } from './protocol.js';
 
-const diagnostics: Diagnostics = { consoleErrors: [], failedRequests: [], pageErrors: [], logs: [] };
+const network: NetworkEntry[] = [];
+const consoleLog: NonNullable<Diagnostics['console']> = [];
+const diagnostics: Diagnostics = { consoleErrors: [], failedRequests: [], pageErrors: [], logs: [], console: consoleLog, network };
 const timings: Record<string, number> = {};
 const MAX_NOTES = 500;
-const note = (list: string[], text: string) => { if (list.length < MAX_NOTES) list.push(text.slice(0, 4000)); };
+const note = (list: string[], text: string) => { if (list.length < MAX_NOTES) list.push(clean(text).slice(0, 4000)); };
 
 const events: TraceEvent[] = diagnostics.events = [];
 let scriptStarted = Date.now();
 /** Adds to the timeline. A noisy page may not push out what matters most, so some room is kept for the script itself. */
 function trace(kind: TraceEvent['kind'], text: string): void {
   const own = kind === 'step' || kind === 'navigate' || kind === 'checkpoint';
-  if (events.length < (own ? 600 : 400)) events.push({ at: Date.now() - scriptStarted, kind, text: text.slice(0, 1000) });
+  if (events.length >= (own ? 600 : 400)) return;
+  const entry = { at: since(), kind, text: clean(text).slice(0, 1000) };
+  events.push(entry);
+  void send({ type: 'event', kind, text: entry.text });
 }
+const since = () => Date.now() - scriptStarted;
+
+/** The project's own patterns for what must not be recorded. They run here, so a slow pattern costs this scenario only. */
+let patterns: RegExp[] = [];
+const clean = (text: string) => patterns.reduce((t, p) => t.replace(p, '[redacted]'), text);
+/** The same for everything in an object. */
+const cleanAll = <T>(value: T): T => {
+  if (!patterns.length || value === null || value === undefined) return value;
+  if (typeof value === 'string') return clean(value) as T;
+  if (Array.isArray(value)) return value.map(cleanAll) as T;
+  if (typeof value === 'object' && !Buffer.isBuffer(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, cleanAll(v)])) as T;
+  return value;
+};
+const enter = (phase: Phase) => void send({ type: 'phase', phase });
 let currentStep: string | undefined;
 const STEP_MARKER = '__vrStep';
-(globalThis as Record<string, unknown>)[STEP_MARKER] = (step: string) => { currentStep = step; trace('step', step); };
+const beginStep = async (step: string) => { currentStep = step; trace('step', step); await stepShot(step); };
+(globalThis as Record<string, unknown>)[STEP_MARKER] = beginStep;
 
 let browser: Browser | undefined;
 let openPage: Page | undefined;
@@ -66,17 +94,44 @@ async function lastLook(): Promise<Buffer | undefined> {
   return Promise.race([shot.catch(() => undefined), new Promise<undefined>((r) => setTimeout(() => r(undefined), 3000))]);
 }
 
+let shotsWanted = false;
+/** Fields that show what they hold. Covered in the image, not in the page, so taking it changes nothing the script can see. */
+const PRIVATE_FIELDS = ['input[type=password]', 'input[autocomplete^=cc-]', 'input[autocomplete=one-time-code]'];
+/** The page before a step. Best effort and short: it may never decide how a scenario ends. */
+async function stepShot(name: string): Promise<void> {
+  const page = openPage;
+  if (!shotsWanted || !page || page.isClosed() || page.url() === 'about:blank') return;
+  const at = since();
+  const work = (async () => {
+    const hide = await page.evaluate((sels) => sels.flatMap((s) => { try { return Array.from(document.querySelectorAll(s)); } catch { return []; } })
+      .map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0).map((r) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom })), [...scriptMasks, ...PRIVATE_FIELDS]);
+    const shot = Buffer.from(await page.screenshot({ type: 'jpeg', quality: 60, captureBeyondViewport: false, optimizeForSpeed: true }));
+    const boxes = hide.length ? await cover(shot, hide) : shot;
+    await send({ type: 'shot', name: clean(name), at, image: boxes });
+  })();
+  await Promise.race([work.catch(() => undefined), new Promise((r) => setTimeout(r, 1500))]);
+}
+async function cover(image: Buffer, areas: { left: number; top: number; right: number; bottom: number }[]): Promise<Buffer> {
+  const { width = 0, height = 0 } = await sharp(image).metadata();
+  const input = areas.map((a) => ({ left: Math.max(0, Math.floor(a.left)), top: Math.max(0, Math.floor(a.top)), right: Math.min(width, Math.ceil(a.right)), bottom: Math.min(height, Math.ceil(a.bottom)) }))
+    .filter((a) => a.right > a.left && a.bottom > a.top)
+    .map((a) => ({ left: a.left, top: a.top, input: { create: { width: a.right - a.left, height: a.bottom - a.top, channels: 3 as const, background: '#ff00ff' } } }));
+  return sharp(image).composite(input).jpeg({ quality: 60 }).toBuffer();
+}
+
 /** Closes the browser, reports the outcome once, and ends the process. */
 async function finish(err?: unknown): Promise<void> {
   if (finished) return;
   finished = true;
   diagnostics.stepTimings = timings;
   let screenshot: Buffer | undefined;
+  let dom: string | null = null;
   if (err instanceof ScriptError) {
     if (currentStep) diagnostics.failedAt = { ...diagnostics.failedAt, step: currentStep };
     trace('error', err.message);
-    await send({ type: 'failing', message: err.message });
+    await send({ type: 'failing', kind: kindOf(err), message: clean(err.message) });
     screenshot = await lastLook();
+    if (openPage && screenshot) dom = await readDom(openPage, scriptMasks);
   }
   const b = browser;
   if (b) {
@@ -84,8 +139,8 @@ async function finish(err?: unknown): Promise<void> {
     if (!closed) b.process()?.kill('SIGKILL');
   }
   await send({
-    type: 'done', diagnostics, ...(screenshot ? { screenshot } : {}),
-    ...(err === undefined ? {} : { error: { kind: kindOf(err), message: err instanceof Error ? err.message : String(err) } }),
+    type: 'done', diagnostics: cleanAll(diagnostics), ...(screenshot ? { screenshot } : {}), ...(dom ? { dom: clean(dom) } : {}),
+    ...(err === undefined ? {} : { error: { kind: kindOf(err), message: clean(err instanceof Error ? err.message : String(err)) } }),
   });
   process.exit(0);
 }
@@ -96,8 +151,25 @@ process.on('uncaughtException', onStray);
 process.on('unhandledRejection', onStray);
 // The server is gone: nobody is left to report to.
 process.on('disconnect', () => { browser?.process()?.kill('SIGKILL'); process.exit(1); });
+/** Opens the browser. Before the scenario is known when the process was started in advance, otherwise for it. */
+let opening: Promise<Browser> | undefined;
+const socket = process.env.VR_NET_SOCKET;
+function openBrowser(chromiumPath: string | undefined, args: string[]): Promise<Browser> {
+  return opening ??= (async () => {
+    if (socket) await startForwarding(socket);
+    const b = browser = await launchBrowser({ chromiumPath }, { pipe: true, args: socket ? proxyArgs(PROXY_PORT) : args });
+    await send({ type: 'browser', pid: b.process()?.pid, version: await b.version() });
+    return b;
+  })();
+}
+/** Whether a scenario came. */
+let started = false;
 process.on('message', (m: ToHost) => {
-  if (m.type === 'start') { void run(m.job).then(() => finish(), finish); return; }
+  if (m.type === 'prepare') {
+    openBrowser(m.chromiumPath, []).then((b) => b.on('disconnected', () => { if (!started) process.exit(IDLE_EXIT); }), () => { if (!started) process.exit(IDLE_EXIT); });
+    return;
+  }
+  if (m.type === 'start') { started = true; void run(m.job).then(() => finish(), finish); return; }
   const w = waiting.get(m.id);
   waiting.delete(m.id);
   if (m.ok) w?.resolve(m.value); else w?.reject(errorOf(m.kind, m.message));
@@ -148,6 +220,8 @@ function locate(err: unknown, file: string, lines = scriptLines): void {
 }
 
 async function run(job: ScenarioJob): Promise<void> {
+  patterns = job.redact.map((p) => new RegExp(p, 'g'));
+  shotsWanted = job.stepScreenshots;
   let mod: { default?: { run?: unknown } };
   try {
     mod = await loadScript(job.scriptFile);
@@ -157,7 +231,12 @@ async function run(job: ScenarioJob): Promise<void> {
   const scenario = mod.default as { run?: (ctx: unknown) => Promise<void> } | undefined;
   if (typeof scenario?.run !== 'function') throw new ScriptError('script must default-export defineScenario({ ..., run }) ');
 
-  browser = await launchBrowser({ chromiumPath: job.chromiumPath }, { pipe: true });
+  try {
+    browser = await openBrowser(job.chromiumPath, job.allowedHosts ? networkPolicyArgs(job.allowedHosts) : []);
+  } catch (err) {
+    throw new InfraError(`the browser could not be started: ${(err as Error).message}`);
+  }
+  if (!browser.connected) throw new InfraError('browser crashed or disconnected');
   const crashed = new Promise<never>((_, reject) => {
     browser!.on('disconnected', () => { if (!finished) reject(new InfraError('browser crashed or disconnected')); });
   });
@@ -167,12 +246,26 @@ async function run(job: ScenarioJob): Promise<void> {
 
   const context = await browser.createBrowserContext();
   const page = openPage = await context.newPage();
+  if (job.allowedHosts) diagnostics.networkLimit = job.network === 'proxied' ? 'everything' : 'browser';
+  const reasonOf = (text: string, url: string) => (job.allowedHosts && URL.canParse(url) && !hostAllowed(new URL(url).hostname, job.allowedHosts) ? `${text} (blocked by the project's network policy)` : text);
+  const requests = new Map<object, NetworkEntry>();
+  page.on('request', (req) => {
+    if (network.length >= 500 || req.url().startsWith('data:')) return;
+    const entry: NetworkEntry = { at: since(), method: req.method(), url: clean(req.url()).slice(0, 1000), type: req.resourceType(), status: null, ms: null };
+    requests.set(req, entry);
+    network.push(entry);
+  });
+  page.on('requestfinished', (req) => { const e = requests.get(req); if (e) { e.ms = since() - e.at; e.status = req.response()?.status() ?? null; } });
   page.on('console', (msg) => {
+    if (consoleLog.length < MAX_NOTES) {
+      const at = msg.location();
+      consoleLog.push({ at: since(), type: msg.type(), text: clean(msg.text()).slice(0, 4000), ...(at.url ? { source: `${clean(at.url).slice(0, 300)}${at.lineNumber !== undefined ? `:${at.lineNumber + 1}` : ''}` } : {}) });
+    }
     if (msg.type() !== 'error') return;
     note(diagnostics.consoleErrors, msg.text());
     trace('console', msg.text());
   });
-  page.on('pageerror', (err) => { note(diagnostics.pageErrors, String(err)); trace('error', String(err)); });
+  page.on('pageerror', (err) => { note(diagnostics.pageErrors, (err as Error)?.stack ?? String(err)); trace('error', String(err)); });
   page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) trace('navigate', frame.url()); });
   page.on('response', (res) => {
     const req = res.request();
@@ -185,7 +278,10 @@ async function run(job: ScenarioJob): Promise<void> {
     note(diagnostics.pageHttpErrors ??= [], `${res.status()} ${res.url().replace(/[?#].*$/, '')}`);
   });
   page.on('requestfailed', (req) => {
-    const text = `${req.method()} ${req.url()} ${req.failure()?.errorText ?? ''}`;
+    const why = reasonOf(req.failure()?.errorText ?? '', req.url());
+    const e = requests.get(req);
+    if (e) { e.ms = since() - e.at; e.error = why; }
+    const text = `${req.method()} ${req.url()} ${why}`;
     note(diagnostics.failedRequests, text);
     trace('request', text);
   });
@@ -194,12 +290,14 @@ async function run(job: ScenarioJob): Promise<void> {
   } catch (err) {
     throw new ScriptError((err as Error).message);
   }
+  diagnostics.environment = await environmentOf(page, job, diagnostics.browserVersion);
+  if (job.testData) await resetTestData(job.testData);
 
   await send({ type: 'running' });
   scriptStarted = Date.now();
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new ScriptError(`scenario exceeded ${job.timeoutMs} ms`)), job.timeoutMs);
+    timer = setTimeout(() => reject(new TimeoutError(`scenario exceeded ${job.timeoutMs} ms`)), job.timeoutMs);
   });
   const script = Promise.resolve().then(async () => {
     const context = scriptContext(page, job);
@@ -224,6 +322,36 @@ async function run(job: ScenarioJob): Promise<void> {
   }
 }
 
+/** What the browser really uses, asked for rather than assumed: a size that did not take effect would change every image. */
+async function environmentOf(page: Page, job: ScenarioJob, version: string): Promise<CaptureEnvironment> {
+  const { viewport, timezone, locale, frozenTime, randomSeed } = job.setup;
+  const real = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight, pixelRatio: window.devicePixelRatio }));
+  if (real.width !== viewport.width || real.height !== viewport.height || real.pixelRatio !== DEVICE_SCALE_FACTOR) {
+    throw new InfraError(`the browser opened at ${real.width}×${real.height} with pixel ratio ${real.pixelRatio} instead of ${viewport.width}×${viewport.height} with ${DEVICE_SCALE_FACTOR}`);
+  }
+  return { browser: version, platform: `${process.platform}-${process.arch}`, fonts: await installedFonts(), ...real, timezone, locale, frozenTime: frozenTime ?? null, randomSeed: randomSeed ?? null };
+}
+
+async function resetTestData({ url, method, headers }: NonNullable<ScenarioJob['testData']>): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch(url, { method, headers, signal: AbortSignal.timeout(30_000) });
+  } catch (err) {
+    throw new ScriptError(`the test data could not be reset: ${((err as Error).cause as Error | undefined)?.message ?? (err as Error).message}`);
+  }
+  await res.body?.cancel();
+  if (!res.ok) throw new ScriptError(`the test data could not be reset: ${method} ${url.replace(/[?#].*$/, '')} answered ${res.status}`);
+}
+
+/** The project's conditions, then those of this call. */
+const readinessOf = (job: ScenarioJob, o: Readiness = {}): Readiness => ({
+  waitFor: [...(job.readiness.waitFor ?? []), ...(o.waitFor ?? [])],
+  waitForHidden: [...(job.readiness.waitForHidden ?? []), ...(o.waitForHidden ?? [])],
+  waitForExpression: [job.readiness.waitForExpression, o.waitForExpression].filter(Boolean).map((e) => `(${e})`).join(' && ') || undefined,
+  networkIdleMs: o.networkIdleMs ?? job.readiness.networkIdleMs,
+  timeoutMs: o.timeoutMs ?? job.readiness.timeoutMs,
+});
+
 /** The object a scenario's run() receives. See sdk/index.d.ts. */
 function scriptContext(page: Page, job: ScenarioJob) {
   // Network mocks registered by the script. Interception is enabled on first use.
@@ -236,7 +364,8 @@ function scriptContext(page: Page, job: ScenarioJob) {
     viewport: { ...job.setup.viewport },
     log: (m: unknown) => { note(diagnostics.logs, String(m)); trace('log', String(m)); },
     actions: {
-      waitForReady: (o?: { waitFor?: string[]; timeoutMs?: number }) => waitForReady(page, o),
+      waitForReady: async (o?: Readiness) => { await waitForReady(page, readinessOf(job, o)); },
+      step: (name: string) => beginStep(String(name).slice(0, 200)),
       mask: async (sels: string[]) => {
         scriptMasks.push(...sels);
         return applyMasks(page, [...scriptMasks]);
@@ -262,7 +391,9 @@ function scriptContext(page: Page, job: ScenarioJob) {
     },
     capture: async (key: string, opts: CaptureOptions = {}) => {
       const started = Date.now();
-      await checkpoint(page, job, key, opts, [...scriptMasks, ...(opts.mask ?? [])], started);
+      try {
+        await checkpoint(page, job, key, opts, [...scriptMasks, ...(opts.mask ?? [])], started);
+      } finally { enter('executing'); }
       timings[key] = Date.now() - started;
       trace('checkpoint', `${key} captured in ${timings[key]} ms`);
     },
@@ -273,12 +404,16 @@ function scriptContext(page: Page, job: ScenarioJob) {
 async function checkpoint(page: Page, job: ScenarioJob, key: string, opts: CaptureOptions, masks: string[], started: number): Promise<void> {
   await assertPageOpen(page, key);
   let maskRects: MaskRect[] = [];
+  let readiness: ReadinessReport = { fontsFailed: [], ms: 0 };
+  enter('stabilizing');
   const { frame, ...report } = await captureStable(
-    async () => {
-      await waitForReady(page, { waitFor: opts.waitFor, timeoutMs: opts.timeoutMs });
+    async (attempt) => {
+      if (attempt > 1) trace('log', `"${key}" did not settle; attempt ${attempt} of ${job.policy.maxAttempts}`);
+      readiness = await waitForReady(page, readinessOf(job, opts));
       await applyStabilizingStyles(page);
       const painted = await paintMasks(page, masks);
       maskRects = opts.element ? await toElementRelative(page, opts.element, painted) : painted;
+      await watchLayout(page);
     },
     () => takeScreenshot(page, opts),
     job.policy,
@@ -288,11 +423,14 @@ async function checkpoint(page: Page, job: ScenarioJob, key: string, opts: Captu
   const look = () => takeSnapshot(page, { element: opts.element, fullPage: opts.fullPage, masks });
   const snapshot = await look();
   let later: typeof snapshot = null;
+  const shifts = report.stable ? [] : await layoutShifts(page);
+  const dom = report.stable ? null : await readDom(page, masks);
   if (!report.stable && snapshot) {
     // Long enough for a clock that shows seconds.
     await new Promise((r) => setTimeout(r, 1100));
     later = await look();
   }
+  enter('comparing');
   const reference = await call('reference', key);
   const ignoreRegions = [...(opts.ignoreRegions ?? []), ...reference.ignoreRegions];
   const comparison = report.stable && reference.image
@@ -304,7 +442,8 @@ async function checkpoint(page: Page, job: ScenarioJob, key: string, opts: Captu
     })
     : null;
   // Rectangles are in image coordinates: page coordinates for full-page captures, element-relative for element captures.
-  await call('record', { token: reference.token, frame, report, comparison, ignoreRegions, maskSelectors: masks, maskRects, durationMs: Date.now() - started, snapshot, later });
+  await call('record', { token: reference.token, frame, report, comparison, ignoreRegions, maskSelectors: masks, maskRects, durationMs: Date.now() - started, snapshot: cleanAll(snapshot), later: cleanAll(later),
+    environment: diagnostics.environment!, readiness, shifts: cleanAll(shifts), dom: dom && clean(dom) });
 }
 
 /**

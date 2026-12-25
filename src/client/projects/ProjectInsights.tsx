@@ -81,6 +81,23 @@ export function ProjectInsights({ projectId, navigate }: { projectId: string; na
             )}
           </section>
           <section>
+            <h2 className="text-lg font-semibold">Why scenarios failed</h2>
+            <p className="text-sm text-muted">Failures of one run that share a failed request or page error count as one cause.</p>
+            {data.failures.length === 0 ? <p className="mt-2">No scenario failed in this period.</p> : (
+              <Table head={['Cause', 'Failures', 'Runs', 'Scenarios', 'Last seen']}>
+                {data.failures.map((f) => (
+                  <Row key={f.key}>
+                    <Cell className="mono break-words lg:w-1/2">{f.text}</Cell>
+                    <Cell label="Failures" className="tabular">{f.count}</Cell>
+                    <Cell label="Runs" className="tabular">{f.runs}</Cell>
+                    <Cell label="Scenarios">{f.scenarios.slice(0, 3).join(', ')}{f.scenarios.length > 3 && ` and ${f.scenarios.length - 3} more`}</Cell>
+                    <Cell label="Last seen"><a href={`#/runs?id=${f.lastRunId}`} className="inline-block py-1 text-link hover:underline">{new Date(f.lastAt).toLocaleString()}</a></Cell>
+                  </Row>
+                ))}
+              </Table>
+            )}
+          </section>
+          <section>
             <h2 className="text-lg font-semibold">Components that change most</h2>
             {data.components.length === 0 ? <p className="mt-2 text-muted">No change in this period could be traced to a component.</p> : (
               <Table head={['Component', 'Changes', 'Checkpoints', 'High severity', 'Promoted', 'Rejected', 'Pending']}>

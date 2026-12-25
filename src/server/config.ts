@@ -84,9 +84,18 @@ export function loadConfig(env: Env) {
     shutdownGraceMs: int('SHUTDOWN_GRACE_MS', 5_000, 0, 600_000),
     /** Memory limit for the process that runs one scenario's script. The browser is separate. */
     scriptMemoryMb: int('SCRIPT_MEMORY_MB', 1024, 128, 32_768),
+    /** Limit for a scenario's processes together: the script and its whole browser. 0 for none. Linux only, like the next one. */
+    runMemoryMb: int('RUN_MEMORY_MB', 4096, 0, 1_048_576),
+    /** Limit for the processor time of a scenario's processes together, in seconds. 0 for none. */
+    runCpuSeconds: int('RUN_CPU_SECONDS', 0, 0, 86_400),
+    /** How long one browser is kept open for the next scenario, so that it starts sooner. 0 for never. */
+    warmBrowserMinutes: int('WARM_BROWSER_MINUTES', 10, 0, 1440),
+    /** Keep scripts away from the server's files and processes with bubblewrap: when it works here, always, or never. */
+    scriptSandbox: oneOf('SCRIPT_SANDBOX', ['auto', 'required', 'off']),
     /** Interactive recorder browsers open at the same time. */
     recorderMaxSessions: int('RECORDER_MAX_SESSIONS', 2, 1, 50),
-    maxItemAttempts: 2,
+    /** Attempts of one scenario run, counting only those that ended through no fault of the script. */
+    maxItemAttempts: int('MAX_ITEM_ATTEMPTS', 2, 1, 10),
     /** Given to new projects that do not choose their own. */
     defaultTimezone: timezone,
     defaultLocale: env.DEFAULT_LOCALE || 'en-US',

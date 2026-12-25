@@ -8,6 +8,8 @@ import { modalOpen } from './lib/modal';
 import { useHashRoute, useIsPhone, useIsWide, usePersisted, useTheme, useTitle, type Theme } from './lib/prefs';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { RunsPage } from './pages/RunsPage';
+import { MonitorPage } from './pages/MonitorPage';
+import { DiagnosticsPage } from './pages/DiagnosticsPage';
 import { ReviewPage } from './pages/ReviewPage';
 import { ReferencesPage } from './pages/ReferencesPage';
 import { Icon, type IconName } from './components/Icon';
@@ -21,6 +23,7 @@ const NAV: { id: string; label: string; hint: string; icon: IconName }[] = [
   { id: 'runs', label: 'Runs', hint: 'Queue and execution status', icon: 'runs' },
   { id: 'review', label: 'Review', hint: 'Compare and promote captures', icon: 'review' },
   { id: 'references', label: 'References', hint: 'Baselines and history', icon: 'references' },
+  { id: 'monitor', label: 'Monitor', hint: 'Workers, queue, what is running', icon: 'monitor' },
   { id: 'admin', label: 'Access', hint: 'Tokens, notifications, maintenance', icon: 'access' },
 ];
 
@@ -74,7 +77,9 @@ export function App() {
     await api('/api/session', { method: 'DELETE' }).catch(() => undefined);
     refreshSession();
   };
-  const active = NAV.find((n) => n.id === path)?.id ?? 'dashboard';
+  /** The diagnostics of a scenario belong to its run, and have no entry of their own. */
+  const diagnosing = path === 'diagnostics' ? params.get('item') : null;
+  const active = diagnosing ? 'runs' : NAV.find((n) => n.id === path)?.id ?? 'dashboard';
   useTitle(0, session?.authRequired && !session.actor ? 'Sign in' : NAV.find((n) => n.id === active)?.label);
   // Stable, because pages load their data again when it changes.
   const onError = useCallback((m: string) => setNotice(m), []);
@@ -94,7 +99,7 @@ export function App() {
 
   // An open capture needs the whole screen of a phone; its own bar has the way back.
   const immersive = phone && active === 'review' && params.has('capture');
-  const phoneTabs = visibleNav.filter((n) => !['references', 'admin'].includes(n.id));
+  const phoneTabs = visibleNav.filter((n) => !['references', 'monitor', 'admin'].includes(n.id));
   const phoneMore = visibleNav.filter((n) => !phoneTabs.includes(n));
 
   return (
@@ -131,11 +136,13 @@ export function App() {
         {signedOut && <Notice tone="warn" role="alert" className="m-2" onDismiss={() => setSignedOut(false)} action={<Button size="sm" onClick={() => { setSignedOut(false); setNotice(null); refreshSession(); }}>Sign in</Button>}>Your sign-in has ended.</Notice>}
         {notice && !signedOut && <Notice tone="bad" onDismiss={() => setNotice(null)} className="m-2">{notice}</Notice>}
         <div className="min-h-0 flex-1">
-          <ErrorBoundary key={active}>
+          <ErrorBoundary key={diagnosing ?? active}>
           {active === 'dashboard' && <DashboardPage navigate={navigate} onError={onError} />}
           {active === 'projects' && <ProjectsPage navigate={navigate} initialProjectId={params.get('id')} initialScenarioId={params.get('scenario')} tab={params.get('tab')} />}
           {active === 'admin' && isAdmin && <AdminPage open={!session.authRequired} onSignedIn={refreshSession} onError={onError} />}
-          {active === 'runs' && <RunsPage navigate={navigate} runId={params.get('id')} />}
+          {active === 'monitor' && <MonitorPage navigate={navigate} />}
+          {diagnosing && <DiagnosticsPage itemId={diagnosing} navigate={navigate} />}
+          {active === 'runs' && !diagnosing && <RunsPage navigate={navigate} runId={params.get('id')} />}
           {active === 'review' && <ReviewPage initialRunId={params.get('runId')} captureId={params.get('capture')} selectNew={params.get('new') === '1'} beforeRetry={params.get('before') === 'retry'} navigate={navigate} />}
           {active === 'references' && <ReferencesPage navigate={navigate} />}
           </ErrorBoundary>

@@ -219,7 +219,7 @@ export function markSteps(content: string, marker: string): string | null {
 export function markLines(content: string, marker: string, prefix = ''): string {
   return content.split('\n').map((l) => {
     const m = /^ {4}\/\/ step (\d+(?:\.\d+)?): (.*)$/.exec(l);
-    return m && !m[2].endsWith('(disabled, skipped)') ? `    ${marker}(${j(`${prefix}${m[1]}: ${m[2].replace(/ \(linked: .*\)$/, '')}`)}); ${l.trim()}` : l;
+    return m && !m[2].endsWith('(disabled, skipped)') ? `    await ${marker}(${j(`${prefix}${m[1]}: ${m[2].replace(/ \(linked: .*\)$/, '')}`)}); ${l.trim()}` : l;
   }).join('\n');
 }
 

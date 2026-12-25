@@ -6,6 +6,8 @@ import type { ArtifactStore } from '../storage/artifacts.js';
 import { backupTo } from './backup.js';
 import { reportCommitStatuses } from './commitStatus.js';
 import { notify } from './notifications.js';
+import { expireDiagnostics } from './diagnostics.js';
+import { brokenReferences } from './references.js';
 import { applyRetention } from './retention.js';
 
 interface Deps { db: Db; store: ArtifactStore; config: Config; log: (msg: string) => void }
@@ -19,7 +21,7 @@ const AUTOMATIC = /^auto-\d{8}T\d{6}Z$/;
 const UNFINISHED = /^auto-\d{8}T\d{6}Z\.partial$/;
 
 export interface MaintenanceTask {
-  task: 'backup' | 'retention';
+  task: 'backup' | 'retention' | 'diagnostics' | 'integrity';
   intervalHours: number;
   run: () => Promise<string>;
 }
@@ -60,6 +62,19 @@ export function maintenanceTasks(deps: Deps): MaintenanceTask[] {
       },
     });
   }
+  // Not a matter of choice like retention: these files are made to be temporary.
+  tasks.push({
+    task: 'diagnostics', intervalHours: 1,
+    run: async () => { const r = await expireDiagnostics(deps); return `removed ${r.expired} expired diagnostic file(s), ${(r.bytes / 1e6).toFixed(1)} MB`; },
+  });
+  tasks.push({
+    task: 'integrity', intervalHours: 24,
+    run: async () => {
+      const { checked, broken } = await brokenReferences(db, (sha) => store.read(sha));
+      if (broken.length) throw new Error(`${broken.length} of ${checked} reference image(s) are missing or damaged: ${broken.slice(0, 5).map((b) => `${b.project} / ${b.scenario} / ${b.key} [${b.viewport}] r${b.revision}`).join(', ')}`);
+      return `checked ${checked} reference image(s), all intact`;
+    },
+  });
   return tasks;
 }
 
@@ -118,6 +133,8 @@ export async function maintenanceStatus({ db, config }: Pick<Deps, 'db' | 'confi
   return [
     { ...of('backup', !!config.backupDir, config.backupIntervalHours), keep: config.backupKeep },
     of('retention', config.retentionIntervalHours > 0, config.retentionIntervalHours),
+    of('diagnostics', true, 1),
+    of('integrity', true, 24),
   ];
 }
 

@@ -3,6 +3,10 @@ import { withTx, type Db, type Tx } from '../db/index.js';
 import { StepSchema } from '../../shared/steps.js';
 import { ValidationError } from '../services/references.js';
 
+const pattern = z.string().min(1).max(300).refine((p) => { try { new RegExp(p); return true; } catch { return false; } }, 'is not a valid regular expression');
+/** A host name, optionally with a leading "*.", or an address. Nothing else: these become switches of the browser. */
+export const HostPattern = z.string().trim().toLowerCase().max(253).regex(/^(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$|^\[[0-9a-f:.]+\]$/, 'use a host name such as cdn.example.com or *.example.com');
+
 export const ViewportSchema = z.object({
   width: z.number().int().min(160).max(7680),
   height: z.number().int().min(160).max(4320),
@@ -65,6 +69,33 @@ export const ProjectSettings = z.object({
   locale: z.string().min(2).default('en-US'),
   frozenTime: z.string().datetime().optional(),
   randomSeed: z.number().int().optional(),
+  /** Also derive crypto.randomUUID() and getRandomValues() from the seed. Off: some applications rely on real ones to talk to their server. */
+  seedCrypto: z.boolean().default(false),
+  /** When the application is ready for a screenshot. Applies to every checkpoint, on top of what a script asks for. */
+  readiness: z.object({
+    waitFor: z.array(z.string().min(1).max(500)).max(20).default([]),
+    waitForHidden: z.array(z.string().min(1).max(500)).max(20).default([]),
+    waitForExpression: z.string().trim().min(1).max(1000).optional(),
+    networkIdleMs: z.number().int().min(0).max(10_000).default(0),
+    timeoutMs: z.number().int().min(500).max(120_000).default(15_000),
+  }).prefault({}),
+  /** A request sent before every scenario, to put the application's data into a known state. Header values may use ${NAME} of a variable. */
+  testData: z.object({
+    path: z.string().trim().min(1).max(2000),
+    method: z.enum(['POST', 'PUT', 'DELETE', 'GET']).default('POST'),
+    headers: z.record(z.string().regex(/^[A-Za-z0-9-]+$/), z.string().max(2000)).default({}),
+  }).optional(),
+  /** Which hosts the browser may reach. The environment's own host always is. */
+  network: z.object({ mode: z.enum(['open', 'allowlist']).default('open'), allowedHosts: z.array(HostPattern).max(100).default([]) }).prefault({}),
+  /** Scenario runs of this project at the same time, over all workers. Unset: as many as the workers take. */
+  maxParallel: z.number().int().min(1).max(100).optional(),
+  /** What is recorded about a scenario that fails or does not settle, and for how long. */
+  diagnostics: z.object({
+    stepScreenshots: z.enum(['on-failure', 'always', 'off']).default('on-failure'),
+    keepDays: z.number().int().min(1).max(365).default(14),
+    /** Regular expressions for text to take out of everything recorded, on top of known secrets and anything that looks like a credential. */
+    redact: z.array(pattern).max(20).default([]),
+  }).prefault({}),
   scriptTimeoutMs: z.number().int().min(1000).max(900_000).default(120_000),
   env: z.record(z.string(), z.string()).default({}),
   /** Secret variables, encrypted. Scripts see them next to `env`; the API only ever returns their names. */

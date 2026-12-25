@@ -1,8 +1,9 @@
 // Runs real scenario scripts through the real worker, database and browser, and checks that a bad script or a lost
 // worker can neither harm the server nor produce a green result.
 import { createServer, type Server } from 'node:http';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
+import { readdirSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -19,6 +20,7 @@ import { promoteCaptures } from '../src/server/services/references.js';
 import { createRun } from '../src/server/services/runs.js';
 import { runVerdict } from '../src/server/services/verdict.js';
 import { ArtifactStore } from '../src/server/storage/artifacts.js';
+import { OWNER_FILE, ownerTag } from '../src/server/jobs/processTree.js';
 import { startTestDatabase, type TestDatabase } from './helpers/pg.js';
 
 process.env.SECRET_KEY ??= 'isolation-test-secret-key';
@@ -70,9 +72,10 @@ beforeAll(async () => {
       `INSERT INTO scenarios (project_id, name, script_path, viewports) VALUES ($1, $2, $3, '{small}') RETURNING id`, [projectId, name, `${name}.mjs`])).rows[0].id;
   }
 });
-const runFolders = async () => (await readdir(os.tmpdir())).filter((f) => f.startsWith('vr-run-'));
-let foldersBefore: string[] = [];
-beforeAll(async () => { foldersBefore = await runFolders(); });
+/** Browser profiles that belong to this process. Other tests may be running next to it. */
+const runFolders = () => readdirSync(os.tmpdir()).filter((f) => f.startsWith('vr-run-')).filter((f) => {
+  try { return readFileSync(path.join(os.tmpdir(), f, OWNER_FILE), 'utf8') === ownerTag(); } catch { return false; }
+});
 afterAll(async () => {
   await t?.stop();
   site?.close();
@@ -110,7 +113,7 @@ describe('scenario scripts run apart from the server', () => {
     await w.stop();
     const items = await itemsOf(runId);
     expect(items.stray).toMatchObject({ status: 'script_failure', error: expect.stringContaining('stray boom') });
-    expect(items.loop).toMatchObject({ status: 'script_failure', error: 'scenario exceeded 6000 ms' });
+    expect(items.loop).toMatchObject({ status: 'timed_out', error: 'scenario exceeded 6000 ms' });
     expect(items.exits).toMatchObject({ status: 'script_failure', error: expect.stringContaining('ended its own process') });
     // The endless loop alone would have blocked an in-process server for its whole 6 s limit.
     expect(worst).toBeLessThan(3000);
@@ -132,8 +135,8 @@ describe('scenario scripts run apart from the server', () => {
     expect(text).not.toMatch(/SECRET_KEY|DATABASE_URL|GITHUB_TOKEN|ANTHROPIC/);
     expect(items.locale.diagnostics.logs).toEqual(['de-DE | 1.234,5 | 1.1.1970', 'header de-DE,de;q=0.9']);
     expect((await capturesOf(runId))[0].browser_version).toMatch(/Chrome\/\d+/);
-    // Browser profiles of finished and killed runs are gone. Folders from before are not ours: a server that was killed leaves one.
-    expect((await runFolders()).filter((f) => !foldersBefore.includes(f))).toEqual([]);
+    // Browser profiles of finished and killed runs are gone.
+    expect(runFolders()).toEqual([]);
   });
 
   it('stores the mismatch with and without ignored areas', async () => {
@@ -224,14 +227,33 @@ describe('several workers on one queue', () => {
     expect((await t.db.query('SELECT status FROM runs WHERE id = $1', [runId])).rows[0].status).toBe('cancelled');
   });
 
+  /** The database, out of reach whenever `down` says so: for statements and for transactions. */
+  const breakable = (down: () => boolean) => new Proxy(t.db, {
+    get: (target, key) => (key === 'query' || key === 'connect'
+      ? (...args: unknown[]) => (down() ? Promise.reject(new Error('connection refused')) : (target[key] as (...a: unknown[]) => Promise<unknown>).apply(target, args))
+      : Reflect.get(target, key)),
+  }) as Db;
+
+  it('saves the result after an outage shorter than the lease', async () => {
+    const runId = await start('slow');
+    let down = false;
+    const w = worker(breakable(() => down), { workerConcurrency: 1 });
+    logs.length = 0;
+    await w.start();
+    await until(async () => (await capturesOf(runId)).length === 1);
+    down = true;
+    await until(async () => logs.some((l) => l.includes('could not be saved, trying again')));
+    down = false;
+    await until(async () => (await itemsOf(runId)).slow.status !== 'running');
+    await w.stop(0);
+    expect((await itemsOf(runId)).slow).toMatchObject({ status: 'timed_out', attempts: 1 });
+    expect((await runVerdict(t.db, runId))!.verdict).toBe('fail');
+  });
+
   it('never turns green when the database goes away in the middle of a run', async () => {
     const runId = await start('slow');
     let down = false;
-    const flaky = new Proxy(t.db, {
-      get: (target, key) => (key === 'query'
-        ? (...args: unknown[]) => (down ? Promise.reject(new Error('connection refused')) : (target.query as (...a: unknown[]) => Promise<unknown>)(...args))
-        : Reflect.get(target, key)),
-    }) as Db;
+    const flaky = breakable(() => down);
     // One loop, so the first error it reports is about this item.
     const w = worker(flaky, { workerConcurrency: 1 });
     logs.length = 0;

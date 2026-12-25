@@ -1,3 +1,4 @@
+import { FAILED_STATUSES, isFailed, isTerminal } from '../../shared/execution.js';
 import type { Severity } from '../../shared/explanation.js';
 import type { Db } from '../db/index.js';
 
@@ -101,7 +102,7 @@ export async function runVerdict(db: Db, runId: string): Promise<RunVerdict | nu
     captureCounts: Object.fromEntries(captures.map((c) => [c.status, c.n])),
     mismatchPixels: captures.reduce((sum, c) => sum + Number(c.px), 0),
     itemCounts,
-    failedItems: items.filter((i) => i.status === 'script_failure' || i.status === 'infra_failure').map(({ scenario, viewport, status, error }) => ({ scenario, viewport, status, error })),
+    failedItems: items.filter((i) => isFailed(i.status)).map(({ scenario, viewport, status, error }) => ({ scenario, viewport, status, error })),
     changes,
     setAside,
     passedOnRetry: items.filter((i) => i.retry > 0 && i.status === 'done' && i.clean).map(({ scenario, viewport, retry }) => ({ scenario, viewport, retry })),
@@ -114,9 +115,9 @@ export async function runVerdict(db: Db, runId: string): Promise<RunVerdict | nu
 
   const problems = [
     ...captures.filter((c) => c.status !== 'passed' && c.counted > 0).map((c) => `${c.counted} capture(s): ${c.status}`),
-    ...Object.entries(itemCounts).filter(([s]) => s === 'script_failure' || s === 'infra_failure').map(([s, n]) => `${n} scenario run(s): ${s}`),
+    ...Object.entries(itemCounts).filter(([s]) => isFailed(s)).map(([s, n]) => `${n} scenario run(s): ${s}`),
   ];
-  const unfinished = items.filter((i) => !['done', 'script_failure', 'infra_failure'].includes(i.status)).length;
+  const unfinished = items.filter((i) => !isTerminal(i.status) || i.status === 'cancelled').length;
   const gaps: string[] = [];
   if (run.status !== 'completed' || run.cancel_requested) gaps.push('the run was cancelled');
   if (unfinished > 0) gaps.push(`${unfinished} of ${items.length} scenario run(s) did not finish`);
@@ -156,9 +157,9 @@ export async function runOutcomes(db: Db, runIds: string[]): Promise<Map<string,
                             count(*) FILTER (WHERE status <> 'passed' AND review_status IN ('approved', 'rejected') AND aside IS NULL)::int AS not_promoted
                        FROM captures WHERE run_id = r.id AND NOT superseded) c,
             LATERAL (SELECT count(*)::int AS items, count(*) FILTER (WHERE status = 'done')::int AS done,
-                            count(*) FILTER (WHERE status IN ('script_failure', 'infra_failure'))::int AS failed
+                            count(*) FILTER (WHERE status = ANY($2))::int AS failed
                        FROM run_items WHERE run_id = r.id AND NOT superseded) i
-      WHERE r.id = ANY($1)`, [runIds])).rows;
+      WHERE r.id = ANY($1)`, [runIds, FAILED_STATUSES])).rows;
   const missing = new Map<string, number>();
   for (const m of await missingReferences(db, rows.filter((r) => r.status === 'completed').map((r) => r.id))) {
     missing.set(m.runId, (missing.get(m.runId) ?? 0) + 1);

@@ -1,5 +1,17 @@
 # Self-hosted deployment. All state lives in named volumes, so `docker compose build` and
 # `docker compose up -d --build` never discard scripts, artifacts, reference history, or metadata.
+#
+# Three containers: the database, the server (`app`), and the worker, which runs the scenarios. Scenario scripts are code, so
+# each gets a sandbox that sees none of the server's secrets or files. What that needs, and how to run server and worker in one
+# container instead (docker-compose.single.yml), is in docs/EXECUTION.md (Isolation).
+x-sandbox: &sandbox
+  - no-new-privileges:true
+  # Docker forbids containers to make sandboxes of their own. These lines allow it, for processes without root or capabilities.
+  # The filter in docker/seccomp.json still blocks the calls that nothing here needs.
+  - seccomp=./docker/seccomp.json
+  - apparmor=unconfined
+  - systempaths=unconfined
+
 services:
   postgres:
     image: postgres:17-bookworm
@@ -16,13 +28,16 @@ services:
       timeout: 3s
       retries: 20
 
-  app:
+  app: &app
     build: .
+    image: ${VR_IMAGE:-visual-regression-app}
     restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
-    environment:
+    environment: &environment
+      # Scenarios run in the worker's container.
+      WORKER_ENABLED: "false"
       DATABASE_URL: postgres://vr:${POSTGRES_PASSWORD}@postgres:5432/visual_regression
       # Encrypts stored sign-in passwords. Back it up separately from the database; losing it makes stored passwords unrecoverable.
       SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env (16+ characters)}
@@ -68,6 +83,16 @@ services:
       # Hours between automatic clean-ups of runs past their project's retention period. 0 leaves clean-up to you.
       RETENTION_INTERVAL_HOURS: ${RETENTION_INTERVAL_HOURS:-0}
       SCRIPT_MEMORY_MB: ${SCRIPT_MEMORY_MB:-1024}
+      # Limits for one scenario with its whole browser: memory in MB, processor time in seconds (0 = none).
+      RUN_MEMORY_MB: ${RUN_MEMORY_MB:-4096}
+      RUN_CPU_SECONDS: ${RUN_CPU_SECONDS:-0}
+      # Attempts of a scenario that fails through no fault of its own, such as a crashed browser.
+      MAX_ITEM_ATTEMPTS: ${MAX_ITEM_ATTEMPTS:-2}
+      # required: rather run no script than one that can read this container's secrets. auto: run it anyway where the host does
+      # not allow sandboxes. The worker and the step debugger of the recorder obey it.
+      SCRIPT_SANDBOX: ${SCRIPT_SANDBOX:-required}
+      # Minutes one browser stays open for the next scenario, so that it starts sooner. 0 for never.
+      WARM_BROWSER_MINUTES: ${WARM_BROWSER_MINUTES:-10}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
       BROWSER_KEY: ${BROWSER_KEY:-chromium-debian-bookworm}
       DEFAULT_TIMEZONE: ${DEFAULT_TIMEZONE:-UTC}
@@ -79,9 +104,30 @@ services:
       - appdata:/data
     # Longer than SHUTDOWN_GRACE_MS (5 s), so running scenarios are handed back to the queue.
     stop_grace_period: 20s
-    security_opt:
-      - no-new-privileges:true
+    security_opt: *sandbox
     shm_size: "1gb"   # Chromium needs more than Docker's default 64 MB of /dev/shm.
+
+  worker:
+    <<: *app
+    command: ["node", "dist/server/worker.js"]
+    ports: []
+    environment:
+      <<: *environment
+      WORKER_ENABLED: "true"
+    healthcheck:
+      # The worker touches this file while the database answers.
+      test: ["CMD", "node", "-e", "process.exit(Date.now() - require('fs').statSync('/tmp/vr-worker-alive').mtimeMs < 60000 ? 0 : 1)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+    # Nothing but the data and /tmp can be written, and no privilege can be gained.
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=2g
+    cap_drop: [ALL]
+    mem_limit: ${WORKER_MEMORY:-4g}
+    cpus: ${WORKER_CPUS:-2}
+    pids_limit: 2000
 
 volumes:
   pgdata:

@@ -1,5 +1,5 @@
 
-import type { Explanation, Severity, TraceEvent, UnstableElement } from '../../shared/explanation';
+import type { Advice, Explanation, Severity, TraceEvent, UnstableElement } from '../../shared/explanation';
 
 /** Types, constants and pure functions of the review page. */
 export interface CaptureRow {
@@ -11,7 +11,7 @@ export interface CaptureRow {
   reference_height: number | null; mismatch_pixels: number | null; mismatch_pct: number | null;
   raw_mismatch_pixels: number | null; regions: { x: number; y: number; width: number; height: number }[];
   duration_ms: number | null; key: string; scenario_id: string; scenario_name: string; tags: string[];
-  project_id: string; project_name: string; item_error: string | null; unstable_reason: string | null; created_at: string;
+  project_id: string; project_name: string; item_status: string; item_error: string | null; unstable_reason: string | null; created_at: string;
   /** What it was compared with, and the branch whose references the run uses ('' = default branch). */
   change_signature: string | null;
   /** What changed on the page, the most important first. Null when the page behind the reference is not known. */
@@ -50,7 +50,8 @@ export interface CaptureDetail {
   browser_version: string | null; reference_browser_version: string | null;
   diagnostics: { browserVersion?: string; consoleErrors?: string[]; pageErrors?: string[]; failedRequests?: string[]; events?: TraceEvent[] };
   comparison: { maxMismatchPct?: number; colorThreshold?: number; limits?: { by: string; reason: string } } | null;
-  stability: { scriptRevision?: string; attempts?: number; reason?: string; deviceScaleFactor?: number; elements?: UnstableElement[] };
+  environment_changes: string[]; run_item_id: string;
+  stability: { advice?: Advice[]; scriptRevision?: string; attempts?: number; reason?: string; deviceScaleFactor?: number; elements?: UnstableElement[] };
 }
 
 export type Mode = 'side' | 'three' | 'slider' | 'overlay' | 'blink' | 'highlight' | 'current' | 'reference';
@@ -100,6 +101,7 @@ export function ineligibleReason(r: CaptureRow): string | null {
   if (r.status === 'passed') return 'no change to promote';
   if (r.status === 'unstable') return 'unstable, not promotable';
   if (r.status === 'script_failure' || r.status === 'infra_failure') return 'run failed';
+  if (r.item_status !== 'done') return 'its scenario did not finish';
   return null;
 }
 export const isNewReference = (r: CaptureRow) => r.status === 'missing_reference' || r.reference_revision === 0;

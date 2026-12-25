@@ -29,12 +29,14 @@ jobs:
   # Starts its own PostgreSQL and drives real Chrome.
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version-file: .nvmrc, cache: npm }
       - run: npm ci
+      # So that the tests of the script sandbox run instead of being skipped.
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: npm test
         env:
           # Ubuntu runners do not allow the user namespaces Chrome's sandbox needs.
@@ -70,6 +72,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build the image and start it as the README describes
         run: |
+          # The worker needs what Ubuntu forbids by default (docs/RUNBOOK.md, The worker refuses to start).
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           cp .env.example .env
           docker compose up -d --build --wait --wait-timeout 120
           curl --fail http://127.0.0.1:8765/api/health

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Page } from 'puppeteer';
 import { startHost } from './hostProcess.js';
+import type { SandboxMode } from './sandbox.js';
 
 export interface SnippetJob {
   code: string;
@@ -28,14 +29,14 @@ const START_MS = 60_000;
  */
 export async function runSnippet(
   page: Page, input: Pick<SnippetJob, 'code' | 'baseUrl' | 'env' | 'viewport'>,
-  opts: { timeoutMs: number; memoryMb: number; mock: (m: any) => void; login: (name: string) => Promise<void> },
+  opts: { timeoutMs: number; memoryMb: number; sandbox?: SandboxMode; mock: (m: any) => void; login: (name: string) => Promise<void> },
 ): Promise<{ logs: string[]; captures: string[] }> {
   const cdp = await page.createCDPSession();
   const { targetInfo } = await cdp.send('Target.getTargetInfo');
   await cdp.detach();
   const job: SnippetJob = { ...input, browser: page.browser().wsEndpoint(), targetId: targetInfo.targetId };
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'vr-step-'));
-  const child = startHost('snippetHost', { tmp, memoryMb: opts.memoryMb });
+  const { child } = startHost('snippetHost', { tmp, memoryMb: opts.memoryMb, sandbox: opts.sandbox });
   const exited = new Promise<void>((r) => { child.once('exit', () => r()); child.once('error', () => r()); });
   child.stdout?.resume();
   let stderr = '';

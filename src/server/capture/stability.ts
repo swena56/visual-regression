@@ -38,6 +38,8 @@ export interface StabilityReport {
   changingRegions: Rect[];
   /** Human-readable explanation when unstable. */
   reason?: string;
+  /** The last two frames that differed, and where. Only for a page that did not settle. */
+  evidence?: { attempt: number; before: Buffer; after: Buffer; diff: Buffer };
   /** The last captured frame (accepted frame, or the final candidate when unstable). */
   frame: Buffer;
 }
@@ -64,6 +66,7 @@ export async function captureStable(
   const pairs: FramePairDiff[] = [];
   let lastFrame: Buffer | null = null;
   let reason: string | undefined;
+  let evidence: StabilityReport['evidence'];
 
   for (let attempt = 1; attempt <= policy.maxAttempts; attempt++) {
     await prepare(attempt);
@@ -90,6 +93,7 @@ export async function captureStable(
         dimensionsMatch: cmp.dimensionsMatch,
         regions: cmp.regions,
       });
+      if (!cmp.dimensionsMatch || cmp.mismatchPct > policy.maxFramePairDiffPct) evidence = { attempt, before: frames[i - 1], after: frames[i], diff: cmp.diffPng };
       if (!cmp.dimensionsMatch) {
         attemptStable = false;
         reason = `frame size changed between consecutive frames (layout shift or viewport resize)`;
@@ -112,6 +116,7 @@ export async function captureStable(
     pairs,
     changingRegions: changing.flatMap((p) => p.regions).slice(0, 50),
     reason: `Did not stabilize after ${policy.maxAttempts} attempt(s): ${reason ?? 'unknown'}`,
+    evidence,
     frame: lastFrame!,
   };
 }

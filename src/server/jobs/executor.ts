@@ -1,8 +1,13 @@
 import { areasOf } from '../services/ignoredAreas.js';
-import type { ChildProcess } from 'node:child_process';
+import type { TraceEvent } from '../../shared/explanation.js';
+import type { Phase } from '../../shared/execution.js';
+import { adviseUnstable } from '../capture/advice.js';
+import { keepArtifact, saveDiagnosticFiles, type DiagnosticFile } from '../services/diagnostics.js';
+import { allowedHosts, testDataRequest } from '../services/executionPolicy.js';
+import { NO_PROGRESS, type Progress } from './progress.js';
+import { watchResources, type Usage } from './processTree.js';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import os from 'node:os';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Config } from '../config.js';
 import { withTx, type Db } from '../db/index.js';
@@ -21,11 +26,11 @@ import { comparisonFor, ownSettings, SETTINGS_COLUMNS, type Aside, type OwnLimit
 import { pngSize } from '../services/dimensions.js';
 import { startProblem } from '../services/startGroup.js';
 import {
-  errorOf, InfraError, ScriptError, type CheckpointResult, type Diagnostics, type FromHost, type ReferenceAnswer, type ScenarioJob, type ToHost,
+  errorOf, InfraError, ScriptError, TimeoutError, type CheckpointResult, type Diagnostics, type FromHost, type ReferenceAnswer, type ScenarioJob, type ToHost, IDLE_EXIT,
 } from './protocol.js';
-import { startHost } from './hostProcess.js';
+import { networkMode, ScriptProcess, type HostPool } from './hostPool.js';
 
-export { InfraError, ScriptError, type Diagnostics } from './protocol.js';
+export { InfraError, ScriptError, TimeoutError, type Diagnostics } from './protocol.js';
 export { redactor } from '../security/redact.js';
 
 export interface RunItemRow {
@@ -34,19 +39,23 @@ export interface RunItemRow {
   scenario_id: string;
   viewport: string;
   browser_key: string;
-  /** The claim this execution works under. Results are refused once another worker holds the item. */
   worker_id: string;
+  /** The claim this execution works under. Results are refused once the item was claimed again, by whichever worker. */
+  lease_id: string;
 }
 
 export interface ExecutionResult {
   captures: number;
   diagnostics: Diagnostics;
+  usage: Usage | null;
 }
 
 interface Deps {
   db: Db;
   store: ArtifactStore;
   config: Config;
+  /** Processes started in advance. Without it each scenario starts its own. */
+  hosts?: HostPool;
   log: (msg: string) => void;
 }
 
@@ -66,7 +75,7 @@ const SNAPSHOT_MIME = 'application/vnd.visual-regression.page+gzip';
  *
  * Abort: the script process and its browser are killed at once. The caller treats the resulting error as a cancellation.
  */
-export async function executeRunItem(deps: Deps, item: RunItemRow, signal: AbortSignal): Promise<ExecutionResult> {
+export async function executeRunItem(deps: Deps, item: RunItemRow, signal: AbortSignal, progress: Progress = NO_PROGRESS): Promise<ExecutionResult> {
   const { db, config } = deps;
   const row = (await db.query<{ base_url: string; environment: string; settings: unknown; script_path: string; baseline_branch: string; base_commits: string[] | null; start_group: string | null }>(
     `SELECT s.start_group, r.baseline_branch, r.base_commits, r.base_url, r.environment, p.settings, s.script_path
@@ -99,7 +108,9 @@ export async function executeRunItem(deps: Deps, item: RunItemRow, signal: Abort
   const known = Object.values(secrets);
   let redactKnown = redactor(known);
   const redact = (s: string) => redactKnown(s);
+  progress.redactWith((s) => scrubText(redact(s)));
   const recorder = new CheckpointRecorder(deps, item, settings, revisionOf(script, start?.source), redact, { branch: row.baseline_branch, baseCommits: row.base_commits });
+  const hosts = allowedHosts(settings, row.base_url);
   const job: ScenarioJob = {
     scriptFile,
     start,
@@ -109,6 +120,7 @@ export async function executeRunItem(deps: Deps, item: RunItemRow, signal: Abort
       locale: settings.locale,
       frozenTime: settings.frozenTime,
       randomSeed: settings.randomSeed,
+      seedCrypto: settings.seedCrypto,
     },
     baseUrl: row.base_url,
     env: { ...settings.env, ...secrets, BASE_URL: row.base_url, ENVIRONMENT: row.environment, VIEWPORT: item.viewport },
@@ -116,9 +128,20 @@ export async function executeRunItem(deps: Deps, item: RunItemRow, signal: Abort
     policy: { ...DEFAULT_STABILITY, ...settings.stability },
     authProfiles: Object.fromEntries(Object.entries(settings.authProfiles).map(([name, { passwordCipher: _c, ...p }]) => [name, p])),
     chromiumPath: config.chromiumPath,
+    readiness: settings.readiness,
+    allowedHosts: hosts,
+    network: networkMode(config, hosts),
+    testData: testDataRequest(settings, row.base_url, { ...settings.env, ...secrets }),
+    stepScreenshots: settings.diagnostics.stepScreenshots !== 'off',
+    redact: settings.diagnostics.redact,
+  };
+  const files: DiagnosticFile[] = [];
+  let usage: Usage | null = null;
+  const keepFiles = async () => {
+    try { await saveDiagnosticFiles(deps, item, files, settings.diagnostics.keepDays); } catch (err) { deps.log(`${item.id}: diagnostic files could not be kept: ${(err as Error).message}`); }
   };
   try {
-    const diagnostics = await runInProcess(config, job, signal, {
+    const diagnostics = await runInProcess(deps, job, signal, progress, files, (u) => { usage = u; }, {
       credential: async (name) => {
         const profile = settings.authProfiles[name as string];
         if (!profile) throw new ScriptError(`auth profile "${String(name)}" is not defined for this project`);
@@ -135,15 +158,21 @@ export async function executeRunItem(deps: Deps, item: RunItemRow, signal: Abort
       reference: (key) => recorder.reference(key),
       record: (result) => recorder.record(result as CheckpointResult),
     }, (version) => { recorder.browserVersion = version; });
-    return { captures: recorder.count, diagnostics: redactAll(diagnostics, redact) };
+    progress.phase('finalizing');
+    if (recorder.unstable || settings.diagnostics.stepScreenshots === 'always') await keepFiles();
+    return { captures: recorder.count, diagnostics: redactAll(diagnostics, redact), usage };
   } catch (err) {
+    if (!signal.aborted) { progress.phase('finalizing'); }
+    if (err instanceof ScriptError && err.dom) files.push({ kind: 'dom', name: 'The page when it failed', bytes: Buffer.from(redact(err.dom)) });
+    // Also for a problem of the infrastructure: what the page did last is often the only trace of it.
+    if (!signal.aborted) await keepFiles();
     if (err instanceof ScriptError || err instanceof InfraError) {
       const message = scrubText(redact(err.message));
       if (err instanceof ScriptError && err.screenshot) await recorder.keepFailure(asBuffer(err.screenshot));
       const diagnostics = err.diagnostics && redactAll(err.diagnostics, redact);
-      throw err instanceof ScriptError ? new ScriptError(message, diagnostics) : new InfraError(message, diagnostics);
+      throw Object.assign(errorOf(err instanceof TimeoutError ? 'timeout' : err instanceof ScriptError ? 'script' : 'infra', message, diagnostics), { usage });
     }
-    throw new InfraError((err as Error).message ?? String(err));
+    throw Object.assign(new InfraError((err as Error).message ?? String(err)), { usage });
   }
 }
 
@@ -161,36 +190,68 @@ const redactAll = (d: Diagnostics, redact: (s: string) => string): Diagnostics =
 
 type Handlers = { credential: (a: unknown) => Promise<string>; reference: (a: unknown) => Promise<ReferenceAnswer>; record: (a: unknown) => Promise<null> };
 
-async function runInProcess(config: Config, job: ScenarioJob, signal: AbortSignal, handlers: Handlers, onBrowser: (version: string) => void): Promise<Diagnostics> {
+/** Step screenshots kept of one scenario: the last ones, which lead up to the failure. */
+const MAX_SHOTS = 30;
+
+async function runInProcess(
+  { config, hosts }: Deps, job: ScenarioJob, signal: AbortSignal, progress: Progress, files: DiagnosticFile[], onUsage: (u: Usage | null) => void, handlers: Handlers, onBrowser: (version: string) => void,
+): Promise<Diagnostics> {
   if (signal.aborted) throw new InfraError('cancelled before start');
-  // Browser profiles land here, so they go away even when the process is killed.
-  const tmp = await mkdtemp(path.join(os.tmpdir(), 'vr-run-'));
-  const child = startHost('scriptHost', { tmp, memoryMb: config.scriptMemoryMb });
-  const exited = new Promise<void>((resolve) => { child.once('exit', () => resolve()); child.once('error', () => resolve()); });
-  let browserPid: number | undefined;
-  const kill = () => { killTree(child, browserPid); };
+  const host = hosts ? hosts.take(job.network) : new ScriptProcess(config, job.network);
+  const { child, sandboxed } = host;
   let watchdog: NodeJS.Timeout | undefined;
   let onAbort: (() => void) | undefined;
   const printed: string[] = [];
   let lastError = '';
+  /** What the process told as it went, for when it is stopped before it can report. */
+  const seen: TraceEvent[] = [];
+  let started = Date.now();
+  let version: string | undefined;
+  const phases: Partial<Record<Phase, number>> = {};
+  let current: { phase: Phase; since: number } = { phase: 'preparing', since: Date.now() };
+  const enter = (phase: Phase) => {
+    phases[current.phase] = (phases[current.phase] ?? 0) + Date.now() - current.since;
+    current = { phase, since: Date.now() };
+    progress.phase(phase);
+  };
+  const withPhases = (d: Diagnostics): Diagnostics => { enter('finalizing'); return { ...d, phases }; };
+  const partial = (): Diagnostics => withPhases({ consoleErrors: [], failedRequests: [], pageErrors: [], logs: printed, events: seen, browserVersion: version, partial: true });
   child.stdout?.on('data', (b: Buffer) => { if (printed.length < 200) printed.push(...b.toString().split('\n').filter(Boolean)); });
   child.stderr?.on('data', (b: Buffer) => { lastError = (lastError + b.toString()).slice(-4000); });
 
+  let resources: ReturnType<typeof watchResources> | undefined;
   try {
     return await new Promise<Diagnostics>((resolve, reject) => {
-      const limit = (ms: number, message: string) => {
+      const limit = (ms: number, message: string, kind: 'script' | 'infra' | 'timeout' = 'timeout') => {
         clearTimeout(watchdog);
-        watchdog = setTimeout(() => reject(new ScriptError(message)), ms);
+        watchdog = setTimeout(() => reject(errorOf(kind, message, partial())), ms);
       };
+      resources = watchResources(child.pid, { memoryMb: config.runMemoryMb, cpuSeconds: config.runCpuSeconds }, (why) => reject(new ScriptError(why, partial())));
       onAbort = () => reject(new InfraError('cancelled'));
       signal.addEventListener('abort', onAbort, { once: true });
       limit(START_LIMIT_MS, `the script did not start within ${START_LIMIT_MS / 1000} s; it may be stuck in code outside run()`);
 
-      const answer = (m: ToHost) => { if (child.connected) child.send(m, () => undefined); };
+      const answer = (m: ToHost) => host.send(m);
+      if (host.proxy) {
+        host.proxy.onBlocked = (name) => {
+          const text = `blocked by the project's network policy: ${name}`;
+          if (printed.length < 200) printed.push(text);
+          progress.event('request', text);
+        };
+        host.proxy.allow(job.allowedHosts ?? []);
+      }
+      let heard = false;
       child.on('message', (m: FromHost) => {
-        if (m.type === 'browser') { browserPid = m.pid; onBrowser(m.version); }
-        else if (m.type === 'running') limit(job.timeoutMs + STUCK_MARGIN_MS, `scenario exceeded ${job.timeoutMs} ms`);
-        else if (m.type === 'failing') limit(LAST_LOOK_MS, m.message);
+        heard = true;
+        if (m.type === 'browser') { version = m.version; onBrowser(m.version); }
+        else if (m.type === 'running') { started = Date.now(); enter('executing'); limit(job.timeoutMs + STUCK_MARGIN_MS, `scenario exceeded ${job.timeoutMs} ms`); }
+        else if (m.type === 'failing') limit(LAST_LOOK_MS, m.message, m.kind);
+        else if (m.type === 'phase') enter(m.phase);
+        else if (m.type === 'event') { if (seen.length < 1000) seen.push({ at: Date.now() - started, kind: m.kind as TraceEvent['kind'], text: m.text }); progress.event(m.kind, m.text); }
+        else if (m.type === 'shot') {
+          files.push({ kind: 'step', name: m.name, atMs: m.at, bytes: asBuffer(m.image) });
+          if (files.length > MAX_SHOTS) files.shift();
+        }
         else if (m.type === 'request') {
           // Nothing may be recorded for a run that is over.
           if (signal.aborted) return;
@@ -202,47 +263,40 @@ async function runInProcess(config: Config, job: ScenarioJob, signal: AbortSigna
               else answer({ type: 'reply', id: m.id, ok: false, kind: 'script', message: err.message });
             });
         } else {
-          const diagnostics = { ...m.diagnostics, logs: [...m.diagnostics.logs, ...printed] };
+          const diagnostics = withPhases({ ...m.diagnostics, logs: [...m.diagnostics.logs, ...printed] });
           if (!m.error) { resolve(diagnostics); return; }
           const err = errorOf(m.error.kind, m.error.message, diagnostics);
-          if (err instanceof ScriptError) err.screenshot = m.screenshot;
+          if (err instanceof ScriptError) Object.assign(err, { screenshot: m.screenshot, dom: m.dom });
           reject(err);
         }
       });
       child.once('error', (err) => reject(new InfraError(`could not start the script process: ${err.message}`)));
       child.once('exit', (code, sig) => {
+        if (host.warm && !heard && code === IDLE_EXIT) { reject(new InfraError('the browser kept ready for this scenario had ended')); return; }
         const memory = /heap out of memory/i.test(lastError);
-        if (memory) reject(new ScriptError(`the script used more than ${config.scriptMemoryMb} MB of memory (SCRIPT_MEMORY_MB)`));
+        if (memory) reject(new ScriptError(`the script used more than ${config.scriptMemoryMb} MB of memory (SCRIPT_MEMORY_MB)`, partial()));
         // Killed from outside, most likely by the system running out of memory: worth another try.
-        else if (sig === 'SIGKILL') reject(new InfraError('the script process was killed by the system'));
-        else reject(new ScriptError(sig ? `the script process crashed (${sig})` : `the script ended its own process (exit code ${code})`));
+        // bubblewrap passes the end of the process inside on as 128 + the signal.
+        else if (sig === 'SIGKILL' || (sandboxed && code === 137)) reject(new InfraError('the script process was killed by the system', partial()));
+        else if (sandboxed && /^bwrap: /m.test(lastError)) reject(new InfraError(`the sandbox could not be started: ${lastError.trim().slice(0, 500)}`, partial()));
+        else reject(new ScriptError(sig ? `the script process crashed (${sig})` : `the script ended its own process (exit code ${code})`, partial()));
       });
       answer({ type: 'start', job });
     });
   } finally {
     clearTimeout(watchdog);
+    onUsage(resources?.stop() ?? null);
     if (onAbort) signal.removeEventListener('abort', onAbort);
-    // A finished host exits by itself; anything else is killed.
-    const gone = await Promise.race([exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), signal.aborted ? 0 : 500))]);
-    if (!gone) kill();
-    else if (browserPid) killGroup(browserPid);
-    await exited;
-    await rm(tmp, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
+    // A finished host exits by itself; anything else is killed. Browser profiles are in its folder, so they go with it.
+    await host.dispose(signal.aborted ? 0 : 500);
+    hosts?.release(job.network);
   }
-}
-
-function killTree(child: ChildProcess, browserPid: number | undefined): void {
-  child.kill('SIGKILL');
-  if (browserPid) killGroup(browserPid);
-}
-/** The browser leads its own process group on Linux and macOS, so its helpers go with it. Usually it is gone already. */
-function killGroup(pid: number): void {
-  try { process.kill(process.platform === 'win32' ? pid : -pid, 'SIGKILL'); } catch { /* already gone */ }
 }
 
 /** Looks up references and stores results for one run item. The only code that writes captures. */
 class CheckpointRecorder {
   count = 0;
+  unstable = false;
   browserVersion: string | null = null;
   private pending = new Map<number, { checkpoint: Checkpoint; base: Baseline | null; comparison: ProjectSettingsT['comparison']; limits: OwnLimits | null; aside: Aside | null }>();
   private nextToken = 1;
@@ -274,7 +328,11 @@ class CheckpointRecorder {
     const ignored = await areasOf(db, captureDefinitionId, this.item.viewport);
     const token = this.nextToken++;
     this.pending.set(token, { checkpoint, base, comparison, limits, aside });
-    return { token, comparison, image: base?.sha256 ? await store.read(base.sha256) : null, ignoreRegions: ignored.map(({ x, y, width, height }) => ({ x, y, width, height })) };
+    const image = base?.sha256 ? await store.read(base.sha256).catch((err: Error) => {
+      // Never treated as "no reference yet": approving the new image would then replace one nobody has seen fail.
+      throw new InfraError(`the reference image of "${rawKey}" (r${base.revision}) cannot be used: ${err.message}. Restore it from a backup, or roll the reference back`);
+    }) : null;
+    return { token, comparison, image, ignoreRegions: ignored.map(({ x, y, width, height }) => ({ x, y, width, height })) };
   }
 
   async record(r: CheckpointResult): Promise<null> {
@@ -298,9 +356,9 @@ class CheckpointRecorder {
     if (this.git.branch === '' && this.settings.carryOverApprovals && (status === 'visual_change' || status === 'missing_reference')) {
       const carried = await withTx(this.deps.db, async (tx) => {
         // Only while this worker still holds the item, like the capture itself.
-        const mine = await tx.query(`SELECT 1 FROM run_items WHERE id = $1 AND worker_id = $2 AND status = 'running' FOR SHARE`, [this.item.id, this.item.worker_id]);
+        const mine = await tx.query(`SELECT 1 FROM run_items WHERE id = $1 AND lease_id = $2 AND status = 'running' FOR SHARE`, [this.item.id, this.item.lease_id]);
         return mine.rowCount ? carryOver(tx, p.checkpoint, base, {
-          sha256: currentSha, runId: this.item.run_id, scriptRevision: this.scriptRevision, browserVersion: this.browserVersion,
+          sha256: currentSha, runId: this.item.run_id, scriptRevision: this.scriptRevision, browserVersion: this.browserVersion, environment: r.environment,
         }) : null;
       });
       if (carried) {
@@ -314,20 +372,24 @@ class CheckpointRecorder {
     const snapshotSha = snapshot && await this.keep(gzipSync(JSON.stringify(snapshot)), SNAPSHOT_MIME);
     const why = await this.explain(status, p.checkpoint.captureDefinitionId, base, cmp, snapshot);
     const unstable = status === 'unstable' && snapshot && r.later ? explainUnstable(snapshot, mapStrings(r.later, this.redact), r.report.changingRegions) : [];
+    const advice = status !== 'unstable' ? undefined : adviseUnstable({
+      pairs: r.report.pairs, elements: unstable, shifts: r.shifts.map((s) => ({ ...s, element: this.redact(s.element) })), fontsFailed: r.readiness.fontsFailed,
+      clockFixed: this.settings.frozenTime !== undefined, randomFixed: this.settings.randomSeed !== undefined,
+    });
     const diffSha = cmp && status === 'visual_change' ? await this.keep(asBuffer(cmp.diffPng)) : null;
     const exact = base?.source === 'carried-over' ? 0 : null;
-    const written = await this.deps.db.query(
+    const written = await this.deps.db.query<{ id: string }>(
       `INSERT INTO captures (
          run_id, run_item_id, capture_definition_id, viewport, browser_key, status,
          reference_head_id, reference_revision, reference_sha256, current_sha256, diff_sha256,
          width, height, reference_width, reference_height, mismatch_pixels, mismatch_pct,
          raw_mismatch_pixels, regions, comparison, stability, duration_ms, mask_regions, browser_version, baseline, change_signature,
-         snapshot_sha256, explanation, severity, component, aside)
+         snapshot_sha256, explanation, severity, component, aside, environment)
        SELECT i.run_id, i.id, $3, i.viewport, i.browser_key, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24,
-              $25, $26, $27, $28, $29
-         FROM run_items i WHERE i.id = $1 AND i.worker_id = $2 AND i.status = 'running'`,
+              $25, $26, $27, $28, $29, $30
+         FROM run_items i WHERE i.id = $1 AND i.lease_id = $2 AND i.status = 'running' RETURNING id`,
       [
-        this.item.id, this.item.worker_id, p.checkpoint.captureDefinitionId, status,
+        this.item.id, this.item.lease_id, p.checkpoint.captureDefinitionId, status,
         base?.headId ?? null, base?.revision ?? 0, cmp || base?.source === 'carried-over' ? base!.sha256 : null, currentSha, diffSha,
         size?.width ?? null, size?.height ?? null, cmp?.reference.width ?? null, cmp?.reference.height ?? null,
         cmp?.mismatchPixels ?? exact, cmp?.mismatchPct ?? exact, cmp?.rawMismatchPixels ?? exact,
@@ -342,14 +404,29 @@ class CheckpointRecorder {
           pairs: r.report.pairs.map((x) => ({ attempt: x.attempt, pair: x.pair, mismatchPct: x.mismatchPct, dimensionsMatch: x.dimensionsMatch })),
           changingRegions: r.report.changingRegions,
           elements: unstable,
+          ...(advice ? { advice, shifts: r.shifts.slice(0, 10) } : {}),
+          ...(r.readiness.fontsFailed.length ? { fontsFailed: r.readiness.fontsFailed } : {}),
           scriptRevision: this.scriptRevision,
         }),
         r.durationMs, JSON.stringify(r.maskRects), this.browserVersion, base?.source ?? null, status === 'visual_change' ? cmp?.signature ?? null : null,
-        snapshotSha, why && JSON.stringify(why.explanation), why?.severity ?? null, why?.component ?? null, p.aside && JSON.stringify(p.aside),
+        snapshotSha, why && JSON.stringify(why.explanation), why?.severity ?? null, why?.component ?? null, p.aside && JSON.stringify(p.aside), JSON.stringify(r.environment),
       ],
     );
     if (written.rowCount === 0) throw new InfraError('another worker took over this item');
     this.count++;
+    if (status === 'unstable') {
+      this.unstable = true;
+      const e = r.report.evidence;
+      const files: DiagnosticFile[] = [
+        ...(e ? [
+          { kind: 'frame_before' as const, name: `attempt ${e.attempt}, earlier frame`, bytes: asBuffer(e.before) },
+          { kind: 'frame_after' as const, name: `attempt ${e.attempt}, later frame`, bytes: asBuffer(e.after) },
+          { kind: 'frame_diff' as const, name: `attempt ${e.attempt}, difference`, bytes: asBuffer(e.diff) }] : []),
+        ...(r.dom ? [{ kind: 'dom' as const, name: 'The page that did not settle', bytes: Buffer.from(this.redact(r.dom)) }] : []),
+      ];
+      await saveDiagnosticFiles(this.deps, this.item, files, this.settings.diagnostics.keepDays, written.rows[0].id)
+        .catch((err: Error) => this.deps.log(`${this.item.id}: diagnostic files could not be kept: ${err.message}`));
+    }
     return null;
   }
 
@@ -375,18 +452,15 @@ class CheckpointRecorder {
   /** Keeps the screenshot of a failed script. Losing it must not hide the failure itself. */
   async keepFailure(png: Buffer): Promise<void> {
     try {
-      await this.deps.db.query(`UPDATE run_items SET failure_sha256 = $3 WHERE id = $1 AND worker_id = $2 AND status = 'running'`,
-        [this.item.id, this.item.worker_id, await this.keep(png)]);
+      await this.deps.db.query(`UPDATE run_items SET failure_sha256 = $3 WHERE id = $1 AND lease_id = $2 AND status = 'running'`,
+        [this.item.id, this.item.lease_id, await this.keep(png)]);
     } catch (err) {
       this.deps.log(`${this.item.id}: the screenshot of the failure could not be kept: ${(err as Error).message}`);
     }
   }
 
-  private async keep(bytes: Buffer, mime = 'image/png'): Promise<string> {
-    const put = await this.deps.store.put(bytes);
-    await this.deps.db.query(
-      'INSERT INTO artifacts (sha256, size_bytes, mime) VALUES ($1, $2, $3) ON CONFLICT (sha256) DO NOTHING', [put.sha256, bytes.length, mime]);
-    return put.sha256;
+  private keep(bytes: Buffer, mime = 'image/png'): Promise<string> {
+    return keepArtifact(this.deps, bytes, mime);
   }
 }
 

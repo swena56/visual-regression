@@ -14,6 +14,7 @@ import { ConflictError, ValidationError } from './services/references.js';
 import { PageListError } from './services/pages.js';
 import { SecretsUnavailableError } from './security/secrets.js';
 import { allows, requirementFor, resolvePrincipal } from './security/auth.js';
+import { scopeAllows } from './security/scope.js';
 
 export interface AppDeps {
   db: Db;
@@ -87,6 +88,7 @@ export async function buildApp(
 
   app.decorateRequest('actor', 'anonymous');
   app.decorateRequest('role', 'viewer');
+  app.decorateRequest('projects', null);
   // Access control: every API route needs a role. Open local mode applies only until the first token exists.
   app.addHook('onRequest', async (req, reply) => {
     // The route that matched, not the address as written: the router also accepts /%61pi/… and /api/token%73.
@@ -103,6 +105,15 @@ export async function buildApp(
     if (!allows(p.role, required)) return reply.code(403).send({ error: 'forbidden', message: `this action needs the ${required} role` });
     req.actor = p.actor;
     req.role = p.role;
+    req.projects = p.projects ?? null;
+  });
+  // A token limited to some projects. After the body is read, because some requests name what they are about there.
+  app.addHook('preHandler', async (req, reply) => {
+    if (!req.projects) return;
+    const may = await scopeAllows(deps.db, req);
+    if (may === 'unknown') return reply.code(403).send({ error: 'forbidden', message: 'this token is limited to some projects and cannot do this' });
+    // The same answer as for something that does not exist.
+    if (may === 'no') return reply.code(404).send({ error: 'request_failed', message: 'not found' });
   });
 
   registerApi(app, deps);

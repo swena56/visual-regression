@@ -10,7 +10,7 @@ export type Db = pg.Pool;
 export type Tx = pg.PoolClient;
 
 export function createPool(connectionString: string): Db {
-  const pool = new pg.Pool({ connectionString, max: 10 });
+  const pool = new pg.Pool({ connectionString, max: 10, keepAlive: true, connectionTimeoutMillis: 15_000 });
   pool.on('error', (err) => console.error(`[db] idle connection lost: ${err.message}`));
   return pool;
 }
@@ -50,4 +50,10 @@ export async function migrate(db: Db): Promise<string[]> {
     ran.push(file);
   }
   return ran;
+}
+
+/** Whether this program knows migrations the database has not seen yet. */
+export async function migrationsPending(db: Db): Promise<boolean> {
+  const applied = new Set((await db.query<{ name: string }>('SELECT name FROM schema_migrations')).rows.map((r) => r.name));
+  return (await readdir(migrationsDir)).some((f) => f.endsWith('.sql') && !applied.has(f));
 }

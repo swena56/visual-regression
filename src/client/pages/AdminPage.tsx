@@ -4,14 +4,16 @@ import { plural } from '../lib/format';
 import { api, ApiError } from '../lib/api';
 import { Button, Cell, EmptyState, Field, Input, Loading, Notice, PageHeader, Row, Select, Table } from '../ui';
 
-interface Token { id: string; name: string; role: string; created_by: string; created_at: string; last_used_at: string | null; revoked_at: string | null; expires_at: string | null; expired: boolean }
+interface Token { id: string; name: string; role: string; created_by: string; created_at: string; last_used_at: string | null; revoked_at: string | null; expires_at: string | null; expired: boolean; projects: string[] | null }
 interface RetentionPreview {
   runs: number; artifacts: number; bytes: number;
   projects: { project: string; runs: number; oldest: string; newest: string }[];
   sampleRuns: { id: string; project: string; finishedAt: string }[];
 }
-interface Maintenance { task: 'backup' | 'retention'; enabled: boolean; intervalHours: number; keep?: number; succeeded_at: string | null; error: string | null; result: string | null }
+interface Maintenance { task: 'backup' | 'retention' | 'diagnostics' | 'integrity'; enabled: boolean; intervalHours: number; keep?: number; succeeded_at: string | null; error: string | null; result: string | null }
 interface Notifications { enabled: boolean; runs: 'scheduled' | 'all'; format: 'json' | 'slack'; signed: boolean; last_sent: string | null; waiting: number; given_up: number; error: string | null }
+const TASKS: Record<Maintenance['task'], string> = { backup: 'Backup', retention: 'Clean-up', diagnostics: 'Removal of expired diagnostic files', integrity: 'Check of the reference images' };
+interface Integrity { checked: number; broken: { headId: string; project: string; scenario: string; key: string; viewport: string; revision: number; problem: string }[] }
 const ROLES = ['viewer', 'editor', 'reviewer', 'admin'] as const;
 const msg = (e: unknown) => (e instanceof ApiError ? (e.body?.message ?? e.message) : String(e));
 const when = (s: string | null) => (s ? new Date(s).toLocaleString() : '—');
@@ -26,6 +28,9 @@ export function AdminPage({ open, onSignedIn, onError }: { open: boolean; onSign
   const [role, setRole] = useState<(typeof ROLES)[number]>('editor');
   const [expires, setExpires] = useState('90');
   const [preview, setPreview] = useState<RetentionPreview | null>(null);
+  const [only, setOnly] = useState('');
+  const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
+  const [integrity, setIntegrity] = useState<Integrity | 'checking' | null>(null);
 
   const load = useCallback(() => api<Token[]>('/api/tokens').then(setTokens).catch((e) => onError(msg(e))), [onError]);
   const [maintenance, setMaintenance] = useState<Maintenance[]>([]);
@@ -33,6 +38,7 @@ export function AdminPage({ open, onSignedIn, onError }: { open: boolean; onSign
   const [test, setTest] = useState<{ sent: boolean; error: string | null } | 'sending' | null>(null);
   useEffect(() => {
     void load();
+    api<{ id: string; name: string }[]>('/api/projects').then(setProjects).catch((e) => onError(msg(e)));
     api<Notifications>('/api/notifications').then(setNotifications).catch((e) => onError(msg(e)));
     api<Maintenance[]>('/api/maintenance').then(setMaintenance).catch((e) => onError(msg(e)));
   }, [load, onError]);
@@ -42,7 +48,7 @@ export function AdminPage({ open, onSignedIn, onError }: { open: boolean; onSign
   const create = async (e: FormEvent) => {
     e.preventDefault();
     try {
-      const body = { name: name.trim(), role: first ? 'admin' : role, ...(expires ? { expiresInDays: Number(expires) } : {}) };
+      const body = { name: name.trim(), role: first ? 'admin' : role, ...(expires ? { expiresInDays: Number(expires) } : {}), ...(only && !first && role !== 'admin' ? { projectIds: [only] } : {}) };
       const r = await api<Token & { token: string }>('/api/tokens', { body });
       setCreated({ name: r.name, token: r.token });
       setName('');
@@ -62,6 +68,11 @@ export function AdminPage({ open, onSignedIn, onError }: { open: boolean; onSign
   const sendTest = async () => {
     setTest('sending');
     try { setTest(await api<{ sent: boolean; error: string | null }>('/api/notifications/test', { body: {} })); } catch (err) { setTest(null); onError(msg(err)); }
+  };
+
+  const checkImages = async () => {
+    setIntegrity('checking');
+    try { setIntegrity(await api<Integrity>('/api/maintenance/integrity', { body: {} })); } catch (err) { setIntegrity(null); onError(msg(err)); }
   };
 
   const retentionPreview = async () => {
@@ -90,6 +101,7 @@ export function AdminPage({ open, onSignedIn, onError }: { open: boolean; onSign
             <Field label="Name"><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="ci-storefront" className="w-52" /></Field>
             <Field label="Role"><Select value={first ? 'admin' : role} disabled={first} onChange={(e) => setRole(e.target.value as (typeof ROLES)[number])}>{ROLES.map((r) => <option key={r}>{r}</option>)}</Select></Field>
             <Field label="Expires after"><Select value={expires} onChange={(e) => setExpires(e.target.value)}>{EXPIRY.map(([v, label]) => <option key={v} value={v}>{label}</option>)}</Select></Field>
+            {!first && role !== 'admin' && projects.length > 0 && <Field label="Projects"><Select value={only} onChange={(e) => setOnly(e.target.value)}><option value="">all</option>{projects.map((p) => <option key={p.id} value={p.id}>only {p.name}</option>)}</Select></Field>}
             <Button variant="primary" disabled={!name.trim()}>Create token</Button>
           </form>
           {first && <p className="max-w-3xl text-sm text-muted">The first token is an admin token. From then on everyone has to sign in, and this browser is signed in with it.</p>}
@@ -104,7 +116,7 @@ export function AdminPage({ open, onSignedIn, onError }: { open: boolean; onSign
               {tokens.map((t) => (
                 <Row key={t.id}>
                   <Cell className="font-medium">{t.name}</Cell>
-                  <Cell label="Role">{t.role}</Cell>
+                  <Cell label="Role">{t.role}{t.projects && <span className="block text-sm text-muted">only {t.projects.join(', ')}</span>}</Cell>
                   <Cell label="Status">{t.revoked_at ? <span className="text-bad">revoked</span> : t.expired ? <span className="text-warn">expired</span> : 'active'}</Cell>
                   <Cell label="Last used" className="text-muted">{when(t.last_used_at)}</Cell>
                   <Cell label="Expires" className="text-muted">{t.expires_at ? when(t.expires_at) : 'never'}</Cell>
@@ -152,7 +164,7 @@ export function AdminPage({ open, onSignedIn, onError }: { open: boolean; onSign
           <ul className="space-y-2">
             {maintenance.map((m) => (
               <li key={m.task}>
-                <b>{m.task === 'backup' ? 'Backup' : 'Clean-up'}</b>{' '}
+                <b>{TASKS[m.task]}</b>{' '}
                 {m.enabled
                   ? <>every {plural(m.intervalHours, 'hour')}{m.keep ? `, keeping ${m.keep}` : ''}. <span className="text-muted">Last success: {when(m.succeeded_at)}{m.result ? ` (${m.result})` : ''}</span></>
                   : <span className="text-muted">is off. Set <code>{m.task === 'backup' ? 'BACKUP_DIR' : 'RETENTION_INTERVAL_HOURS'}</code> on the server to turn it on.</span>}
@@ -160,6 +172,10 @@ export function AdminPage({ open, onSignedIn, onError }: { open: boolean; onSign
               </li>
             ))}
           </ul>
+          <Button onClick={checkImages} disabled={integrity === 'checking'}>{integrity === 'checking' ? 'Checking…' : 'Check the reference images now'}</Button>
+          <div role="status">{integrity && integrity !== 'checking' && (integrity.broken.length === 0 ? <p>All {plural(integrity.checked, 'reference image')} are intact.</p> : (
+            <Notice tone="bad"><b>{integrity.broken.length} of {plural(integrity.checked, 'reference image')} cannot be used.</b> Restore them from a backup, or roll the reference back. Until then, runs of these pages fail instead of comparing.
+              <ul className="list-disc pl-5">{integrity.broken.slice(0, 50).map((b) => <li key={b.headId}>{b.project} / {b.scenario} / {b.key} [{b.viewport}] r{b.revision}: {b.problem}</li>)}</ul></Notice>))}</div>
           <p className="text-sm text-muted">Make a backup by hand with <code>npm run backup -- &lt;directory&gt;</code>. Restore with <code>npm run restore -- &lt;directory&gt;</code>.</p>
         </section>
       </div>

@@ -1,0 +1,11 @@
+# Server and scenarios in one container, as in version 1.0. For small machines, or hosts where the worker cannot run:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.single.yml up -d --build
+#
+# A crash or a leak in a scenario then happens next to the server. See docs/EXECUTION.md (Isolation).
+services:
+  app:
+    environment:
+      WORKER_ENABLED: "true"
+  worker:
+    scale: 0

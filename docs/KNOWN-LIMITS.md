@@ -22,7 +22,7 @@ What the system does on purpose, and where those choices stop working. Read this
 - Not seen: content of frames, closed shadow roots, canvas content and pseudo-elements. A change there is listed as "pixels changed" on the element around it. Pages with more than 3,000 visible elements are recorded up to that number.
 - Text on the page is stored with the capture, as it already is in the screenshot. Typed field values and masked content are not stored, and secret variables and sign-in passwords are removed.
 - The screenshot of a failed scenario has the masks the script set with `mask`, but not those of single checkpoints. It may show whatever was on the page.
-- The timeline has steps only for scenarios made in the builder, and needs Node 22.15 or newer.
+- The timeline has steps by itself only for scenarios made in the builder, and needs Node 22.15 or newer. Hand-written scripts name their steps with `actions.step('…')`.
 - Recording a page adds 0.2 to 1.4 seconds per checkpoint and 3 to 30 kB of storage (measured on 240 to 3,000 elements, on a busy one-core machine). Identical pages are stored once.
 - An unstable page takes about a second longer, to see which element keeps changing.
 
@@ -42,7 +42,23 @@ What the system does on purpose, and where those choices stop working. Read this
 - Open local mode (no tokens and no single sign-on) trusts the `X-Reviewer` header. The server refuses to start that way on an address other machines can reach, unless `ALLOW_OPEN_ACCESS=true`.
 - Anyone who may start runs can have a commit status written to any repository `GITHUB_TOKEN` can write to. Limit the token to the repositories you test.
 - **Analyze with Claude** sends the capture's screenshot (and diff image) to Anthropic's API. It needs the editor, reviewer or admin role, is capped by `AI_DAILY_LIMIT` per rolling 24 hours across the server, and caches one result per capture. The cap counts calls, not tokens.
-- Navigation in the recorder is limited to the environment's origin. Scripts run in their own process without the server's secrets, but with its user's access to files and the network; treat scenario scripts as trusted code. Custom JavaScript steps in the recorder and step debugger run the same way; listeners and timers they set up end with the step.
+- Navigation in the recorder is limited to the environment's origin. Scripts run in their own process. With the sandbox, which Docker requires by default, they cannot see the server's files either. With `SCRIPT_SANDBOX=auto` on a host that does not allow it, **a script can read the server's secrets** ([EXECUTION.md](EXECUTION.md#isolation)). The Monitor page says which of the two applies. Custom JavaScript steps in the recorder and step debugger run the same way; listeners and timers they set up end with the step.
+
+## Execution
+
+- The network list of a project covers a script's own requests only in a sandbox, and in the recorder and step debugger only pages.
+- With a network list, the worker's own `HTTP_PROXY` is not used, so it does not work behind a company proxy.
+- Grouping by cause compares texts. Two different problems with the same message end up together.
+- A browser is kept ready per worker, not per slot. With several slots, only one of the scenarios that start together gains from it.
+- `RUN_MEMORY_MB` and `RUN_CPU_SECONDS` are checked once a second and only on Linux. The script's own memory limit works everywhere.
+- Killed workers are noticed after `ORPHAN_TIMEOUT_MS` (60 s). Until then their scenarios show as running.
+- A scenario that already took a screenshot is not repeated by itself when its worker is lost. Use **Retry failed**.
+- Resetting test data and running scenarios in parallel do not go together, because all of them share the data. Set the project to one scenario at a time.
+- Pixel ratio is always 1. High-density screens are not covered.
+- Step pictures cover password and card fields and what the script masked. Anything else on the page is visible in them, as in the screenshots themselves.
+- Pictures of steps show what is on the screen, not the full page, and are skipped when one takes longer than 1.5 s.
+- Fonts are compared by name, style and version, through fontconfig. Where that is missing, a difference in fonts is not noticed.
+- Tokens can be limited to projects, people using single sign-on cannot.
 
 ## Operations
 

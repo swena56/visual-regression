@@ -26,7 +26,7 @@ export function registerPhase3Routes(app: FastifyInstance, deps: { db: Db; store
   const { db, store, config } = deps;
 
   // ---------- Dashboard ----------
-  app.get('/api/dashboard', async () => {
+  app.get('/api/dashboard', async (req) => {
     const projects = await db.query(
       `SELECT p.id, p.name,
          (SELECT coalesce(array_agg(k ORDER BY k), '{}') FROM jsonb_object_keys(p.settings->'environments') k) AS environments,
@@ -48,13 +48,13 @@ export function registerPhase3Routes(app: FastifyInstance, deps: { db: Db; store
              ORDER BY r.baseline_branch, c.capture_definition_id, c.viewport, c.browser_key, c.created_at DESC, c.id DESC) latest
            WHERE latest.review_status = 'pending' AND latest.aside IS NULL
              AND latest.status IN ('visual_change', 'missing_reference', 'unstable')) waiting
-      WHERE p.archived_at IS NULL ORDER BY p.name`);
+      WHERE p.archived_at IS NULL AND ($1::uuid[] IS NULL OR p.id = ANY($1)) ORDER BY p.name`, [req.projects]);
     const schedules = await db.query(
       `SELECT id, project_id, environment, interval_minutes, cron, timezone, enabled, next_run_at, last_run_id, last_attempt_at, last_error
        FROM schedules ORDER BY created_at`);
     const recent = await db.query(
       `SELECT r.id, p.name AS project_name, r.environment, r.status, r.requested_by, r.created_at, r.finished_at
-       FROM runs r JOIN projects p ON p.id = r.project_id ORDER BY r.created_at DESC LIMIT 10`);
+       FROM runs r JOIN projects p ON p.id = r.project_id WHERE ($1::uuid[] IS NULL OR p.id = ANY($1)) ORDER BY r.created_at DESC LIMIT 10`, [req.projects]);
     const byProject = new Map<string, unknown[]>();
     for (const s of schedules.rows) byProject.set(s.project_id, [...(byProject.get(s.project_id) ?? []), s]);
     const outcomes = await runOutcomes(db, [...recent.rows, ...projects.rows.flatMap((p) => p.last_run ?? [])].map((r) => r.id));

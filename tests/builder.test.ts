@@ -119,7 +119,7 @@ describe('following the steps of a generated script', () => {
     expect(marked.split('\n')).toHaveLength(src.split('\n').length);
     expect(marked.match(/mark\((".*?")\);/g)).toEqual(['mark("1: navigate - say \\"hi\\"");', 'mark("3: capture");']);
     // Nothing else differs.
-    expect(marked.replace(/mark\(".*"\); /g, '')).toBe(src);
+    expect(marked.replace(/await mark\(".*"\); /g, '')).toBe(src);
     expect(markSteps(src.replace('await capture', 'await  capture'), 'mark')).toBeNull();
   });
 });

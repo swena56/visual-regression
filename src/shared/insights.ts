@@ -26,6 +26,8 @@ export interface Insights {
   weeks: Week[];
   flaky: FlakyCheckpoint[];
   components: ComponentHealth[];
+  /** Causes of failed scenario runs, most frequent first. `runs` counts the runs they appeared in. */
+  failures: { key: string; text: string; count: number; runs: number; scenarios: string[]; lastRunId: string; lastAt: string }[];
   /** Checkpoints that do not count at the moment. */
   setAside: { scenarioId: string; scenario: string; key: string; reason: string; until: string; by: string }[];
   /** Seconds from the end of a run to the decision on its captures, by a person. */

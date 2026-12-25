@@ -34,7 +34,7 @@ export function hashToken(token: string): string {
 export function requirementFor(method: string, url: string): Requirement {
   const p = url.split('?')[0];
   if (p === '/api/health' || p === '/api/live' || p === '/api/session' || p === '/api/auth/oidc/login' || p === '/api/auth/oidc/callback') return 'public';
-  if (p.startsWith('/api/tokens') || p.startsWith('/api/retention') || p === '/api/maintenance' || p.startsWith('/api/notifications')) return 'admin';
+  if (p.startsWith('/api/tokens') || p.startsWith('/api/retention') || p.startsWith('/api/maintenance') || p.startsWith('/api/notifications')) return 'admin';
   if (method === 'DELETE' && /^\/api\/(projects|scenarios)\/[^/]+\/?$/.test(p)) return 'admin';
   if (method === 'GET' || method === 'HEAD') return 'viewer';
   // Anyone who can read a capture can build the quick prompt; the route itself limits Claude analysis by role.
@@ -55,6 +55,8 @@ export function allows(role: Role, required: Requirement): boolean {
 export interface Principal {
   actor: string;
   role: Role;
+  /** The projects the token is limited to; null for all. */
+  projects?: string[] | null;
   /** True when no tokens exist yet: the server is in open local mode. */
   open: boolean;
   /** When the token stops working, if it expires. */
@@ -75,13 +77,13 @@ export function readCookie(headers: IncomingHttpHeaders, name: string): string |
 }
 
 export async function tokenPrincipal(db: Db, token: string): Promise<Principal | null> {
-  const r = await db.query<{ name: string; role: Role; expires_at: Date | null }>(
-    `SELECT name, role, expires_at FROM api_tokens WHERE token_hash = $1 AND ${TOKEN_USABLE}`,
+  const r = await db.query<{ name: string; role: Role; expires_at: Date | null; project_ids: string[] | null }>(
+    `SELECT name, role, expires_at, project_ids FROM api_tokens WHERE token_hash = $1 AND ${TOKEN_USABLE}`,
     [hashToken(token)],
   );
   if (!r.rows[0]) return null;
   void db.query('UPDATE api_tokens SET last_used_at = now() WHERE token_hash = $1', [hashToken(token)]).catch(() => undefined);
-  return { actor: r.rows[0].name, role: r.rows[0].role, open: false, expiresAt: r.rows[0].expires_at };
+  return { actor: r.rows[0].name, role: r.rows[0].role, projects: r.rows[0].project_ids, open: false, expiresAt: r.rows[0].expires_at };
 }
 
 /** Prefix of session secrets created by single sign-on (API tokens start with vrt_). */

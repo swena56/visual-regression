@@ -17,7 +17,7 @@ Changes are in [CHANGELOG.md](CHANGELOG.md), and what 1.0 leaves out is in [docs
 - Pixel comparison (Pixelmatch on Sharp-decoded RGBA): changed pixel count and percentage, per-pixel tolerance, anti-aliasing option, ignored regions with raw and masked statistics, images of different sizes compared without resizing (lined up at the top, and again below a section that was inserted or removed; whatever only one of them has counts as changed, and a size change never passes), connected changed-region bounding boxes, and the exact comparison configuration stored on each capture.
 - Content-addressed artifact store (SHA-256), atomic writes (temp file, fsync, verify, rename), deduplication, and read-time integrity checks.
 - Run queue on PostgreSQL (`FOR UPDATE SKIP LOCKED`), priorities, configurable concurrency, one browser process and browser context per run item, heartbeats, orphan recovery, cancellation that SIGKILLs the browser process, script timeouts, and retries only when an attempt produced no captures.
-- Failure classes kept distinct: `passed`, `visual_change`, `missing_reference`, `unstable`, `script_failure`, `infra_failure`, and run-level `cancelled`.
+- Failure classes kept distinct: `passed`, `visual_change`, `missing_reference`, `unstable`, `script_failure`, `infra_failure`, `timed_out`, and run-level `cancelled`.
 - Diagnostics per run item: a timeline of steps, navigation, failed requests, console and page errors, plus a screenshot, the step and the line when a script fails.
 - Review workspace: filterable capture list, side-by-side, three-panel (reference, current, diff), overlay with opacity, draggable slider, blink, fit and 100% zoom, synchronized scrolling, changed-region navigation, and keyboard shortcuts.
 - Transactional reference promotion: selective, bulk, and filter-based selection; eligibility preview; stale-review detection; all-or-nothing writes; per-head row locks; a confirmation summary showing current and proposed revisions.
@@ -44,7 +44,7 @@ Changes are in [CHANGELOG.md](CHANGELOG.md), and what 1.0 leaves out is in [docs
 **Not built yet** (called out so nothing looks like a silent gap)
 - Redis and BullMQ. The queue lives in PostgreSQL, which removes an infrastructure dependency. Revisit it when workers run on separate machines.
 - Server-Sent Events. The UI polls every 1.5 to 2 seconds.
-- Full sandboxing for scripts. Each scenario runs in its own process without the server's secrets, with a memory limit and a hard time limit, but it can still reach the filesystem and network.
+- A virtual machine or container per script. Each scenario runs in a process and sandbox of its own ([docs/EXECUTION.md](docs/EXECUTION.md#isolation)), which share the kernel with the server.
 - Local user accounts with passwords (people sign in with SSO or a token), notifications by email, S3-compatible storage, a second browser engine, and live screenshot preview while authoring. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Quick start (Docker)
@@ -56,6 +56,8 @@ open http://127.0.0.1:8765
 ```
 
 Create your first project in the UI (Projects, then New project) and add an environment whose `baseUrl` is reachable from inside the container.
+
+This starts the database, the server (`app`), and the `worker` that runs the scenarios. If `docker compose ps` shows the worker restarting, see [the runbook](docs/RUNBOOK.md#the-worker-refuses-to-start).
 
 The Compose file binds the app to `127.0.0.1` on the host. Named volumes `pgdata` and `appdata` hold all state; rebuilding the image does not touch them.
 
@@ -115,9 +117,14 @@ Open http://127.0.0.1:5173, go to **Projects → Demo Shop → Run all scenarios
 | `BACKUP_INTERVAL_HOURS` / `BACKUP_KEEP` | `24` / `7` | How often, and how many automatic backups to keep |
 | `RETENTION_INTERVAL_HOURS` | `0` (off) | Hours between automatic clean-ups of runs past their project's retention period |
 | `SCRIPT_MEMORY_MB` | `1024` | Memory limit for the process that runs one scenario's script |
+| `RUN_MEMORY_MB` / `RUN_CPU_SECONDS` | `4096` / `0` (none) | Limits for one scenario with its whole browser. Linux only |
+| `SCRIPT_SANDBOX` | `auto`, in Docker `required` | Keep scripts away from the server's files with bubblewrap: `auto` where it works, `required`, or `off` ([docs/EXECUTION.md](docs/EXECUTION.md)) |
+| `WARM_BROWSER_MINUTES` | `10` | How long one browser waits, open, for the next scenario. `0` saves about 450 MB, and each scenario starts about 2 s later |
+| `MAX_ITEM_ATTEMPTS` | `2` | Attempts of a scenario when the browser, the worker or the server fails |
+| `ORPHAN_TIMEOUT_MS` | `60000` | Without a sign of life for this long, a worker loses its scenario to another one |
 | `SHUTDOWN_GRACE_MS` | `5000` | How long a stopping server lets scenarios finish before handing them back to the queue |
 | `WORKER_CONCURRENCY` | `1` | Browser runs in parallel |
-| `WORKER_ENABLED` | `true` | Set `false` on an API-only process |
+| `WORKER_ENABLED` | `true` | Set `false` on an API-only process, and run `npm run worker` elsewhere with the same database and `DATA_DIR` |
 | `CHROMIUM_PATH` | Puppeteer's Chrome | Use a specific browser binary |
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` | unset | PEM certificate and key; when both are set the server speaks HTTPS on `PORT` |
 | `TLS_RELOAD_SECONDS` | `60` | How often to check the certificate files for a renewal |
@@ -266,6 +273,10 @@ All routes are under `/api`. Once access control is on (see below), send `Author
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/health` | Liveness and database check |
+| GET | `/monitor` | Workers, queue and what is running |
+| GET | `/runs/:id/events`, `/runs/:id/stream` | The log of a run after line `?after=`, or as server-sent events |
+| GET | `/run-items/:id/diagnostics`, `/run-items/:id/trace` | Everything known about one scenario run, and its trace file |
+| POST | `/maintenance/integrity` | Check every reference image in use (admin role) |
 | GET / POST | `/projects` | List or create projects |
 | GET | `/projects/:id` | Project with scenarios |
 | PUT | `/projects/:id/settings` | Replace settings (validated) |
@@ -335,6 +346,8 @@ npm run token -- list
 npm run token -- revoke ci-storefront
 ```
 
+A viewer, editor or reviewer token can be limited to projects on the Access page (`projectIds` in the API). It then works for those only. What that does and does not separate is in [docs/EXECUTION.md](docs/EXECUTION.md#projects-and-access).
+
 Tokens are stored as SHA-256 hashes. The last active admin token cannot be revoked. A token can expire (`--expires-days`, or **Expires** on the Access page, which suggests 90 days): after that it signs no one in, and a sign-in cookie never lasts longer than its token. Expired tokens still count as existing, so the server never falls back to open local mode because tokens lapsed. If every admin token has expired, create a new one with `npm run token -- create` on the server. The web UI signs in with a token and keeps it in an HttpOnly cookie (`SameSite=Strict`). `COOKIE_SECURE` defaults to on when the server runs with TLS; set it to `true` yourself when HTTPS ends at a reverse proxy. Under access control, the reviewer name comes from the token or the signed-in user, and the `X-Reviewer` header is ignored. Every sign-in is written to the audit log (`session.sign_in`, with the method and role).
 
 ### Single sign-on (OIDC)
@@ -373,6 +386,8 @@ VR_TOKEN=$VR_CI_TOKEN node scripts/vr-ci.mjs --url https://vr.example.internal -
 | 0 | Everything ran and every capture passed |
 | 1 | At least one visual change, missing baseline, unstable capture, or failed script |
 | 2 | No result: the run was cancelled, did not finish or took no captures, or there was a usage, network, authorization or server error |
+
+**When the connection fails.** Requests are repeated for up to two minutes (`VR_RETRY_SECONDS`), so a restart of the server does not fail the build. Starting a run carries an `Idempotency-Key`, so a repeated request never starts a second run. Your own clients can send that header too.
 
 **Missing pages.** A run that finishes without capturing an approved page of the scenarios it ran is `incomplete` (exit code 2), and the output names each page. This catches a deleted capture step or a screen size taken off a scenario. If the page was removed on purpose, choose **Retire** on the run page or on the References page: its image and history are kept, and it comes back by itself if a run captures it again. A run limited to some scenarios, tags or viewports only answers for those. A scenario that loses its tag is not noticed by a run filtered on that tag, so run the whole project regularly.
 
@@ -463,6 +478,7 @@ Set `retentionDays` on a project (Projects → Settings). `npm run retention` pr
 - Runs that sourced a promoted reference are kept, so the reference history stays traceable.
 - Images that nothing references are removed when they are over a day old.
 - Reference revisions and audit events are never deleted.
+- Pictures of steps, frames of unstable pages and HTML for diagnostics go after 14 days (project setting **Diagnostics**), whether or not clean-up is on.
 
 ## Updating the browser
 
@@ -536,11 +552,11 @@ docker compose exec -T postgres pg_dump -U vr -Fc visual_regression > backup-$(d
 docker run --rm -v visual-regression_appdata:/data -v "$PWD":/backup alpine \
   tar czf /backup/appdata-$(date +%F).tgz -C /data .
 
-# Restore (stop the app first: docker compose stop app)
+# Restore (stop the server first: docker compose stop app worker)
 docker compose exec -T postgres pg_restore -U vr -d visual_regression --clean < backup-DATE.dump
 docker run --rm -v visual-regression_appdata:/data -v "$PWD":/backup alpine \
   sh -c 'rm -rf /data/* && tar xzf /backup/appdata-DATE.tgz -C /data'
-docker compose start app
+docker compose start app worker
 ```
 
 Image objects are content-addressed. If metadata references an object that is missing from disk, reads fail loudly rather than returning a wrong image.
@@ -556,6 +572,10 @@ npm run typecheck
 - `tests/references.test.ts`: selective and bulk promotion, all-or-nothing rejection, concurrent promotions of the same head, rollback history, and append-only enforcement.
 - `tests/e2e.test.ts`: starts the real API process and demo site; checks first-run baselines, three consecutive zero-change repeats, the intentional visual change, per-viewport selective promotion, stale-review conflicts, cancellation with browser termination, script-failure classification, the recorder, the step debugger and the selector re-check.
 - `tests/ui.test.ts`: drives the built web UI with Puppeteer: viewer sizing for first-run captures, `j`/`k`, `?`, promote with `p` and Enter, edit-script with `e` (Monaco loads on the Code tab), the dashboard's pending count, approving a change on a phone, and an accessibility and sideways-scroll check of every page at 390, 820 and 1440 px in both themes. It rebuilds `dist/client` first when the client source is newer.
+- `tests/lifecycle.test.ts`: claims, leases, limits per project, recovery, repeated requests and the numbering of the log, with many of each at once.
+- `tests/faults.test.ts`: a crashed browser, a script that hangs, a killed worker process, too much memory, a cut connection, a damaged reference and more, caused on purpose in real runs.
+- `tests/warm.test.ts`, `tests/causes.test.ts`: browsers prepared in advance, the proxy for limited projects, the recorder's sandbox, and grouping failures by cause.
+- `tests/protection.test.ts`: what a promotion is refused for, reviewers in conflict, resuming the live log, and every route with a token limited to another project.
 - `tests/cron.test.ts`: cron parsing, time zones, and daylight-saving transitions.
 - `tests/phase3.test.ts`: access control and token expiry, interval and cron schedules, retention, backup and restore (including from an older schema), export and import, the CI runner, HTTPS and certificate reload, the UI-prompt cache and daily cap, and the image-size backfill.
 - `tests/oidc.test.ts`: single sign-on against a mock OpenID Connect provider: PKCE, state, nonce, signature, audience and expiry checks, role mapping, open-redirect protection, sign-out and session expiry.
@@ -590,7 +610,10 @@ Not yet covered by automated tests: browser crash recovery.
 - **`unstable`**: the page kept changing between frames. `stability.changingRegions` on the capture shows where. Mask the dynamic element, freeze its source, or wait for the real end state.
 - **Tiny differences on every run**: usually font rendering or a different browser build. The Review page says when a reference was made with another browser version. Pin `BROWSER_KEY`, use the same Chrome everywhere, and avoid comparing across different OS font stacks.
 - **Chrome fails to start in Docker**: `CHROMIUM_NO_SANDBOX=true` and `shm_size: 1gb` are already set in the image and Compose file.
-- **Runs stuck in `queued`**: check `WORKER_ENABLED` and the server log. Items of cancelled runs are never claimed.
+- **A scenario failed and it is not clear why**: open **Diagnostics** next to it on the run page. It also lists what is different from the last time it worked.
+- **Many scenarios failed at once**: **Failures by cause** on the run page shows what they share. Insights shows which causes come back.
+- **`timed_out`**: the pictures and the last step show where it was. The time limit is in the project settings.
+- **Runs stuck in `queued`**: open **Monitor**. Without a worker nothing starts: check `WORKER_ENABLED` and the server log. A project's limit for scenarios at the same time can also hold them back. Items of cancelled runs are never claimed.
 - **409 on promotion**: a reference changed since the capture was compared. Re-run the scenario or review again; the response lists the stale captures.
 
 ## Layout
@@ -602,7 +625,7 @@ src/client/                 React UI: pages/, review/, projects/ and studio/, bu
 sdk/                        Capture SDK (plain ESM, no runtime dependencies)
 demo-site/                  Deterministic demo storefront (DEMO_VARIANT=2 introduces an intentional change)
 examples/                   Example scenario and seed script
-src/server/cli/             Command-line tools: backup, restore, retention, token (npm run <tool>)
-scripts/                    Build helpers, CLI launcher, CI runner (vr-ci.mjs), repeatability check, certificate tool
+src/server/cli/             Command-line tools: backup, restore, retention, token, verify (npm run <tool>)
+scripts/                    Build helpers, CLI launcher, CI runner (vr-ci.mjs), repeatability check, reliability-bench.mts, certificate tool
 tests/                      Vitest suites
 ```

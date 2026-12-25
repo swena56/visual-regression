@@ -4,6 +4,7 @@ import { waitForReady } from '../capture/engine.js';
 import { signInWithProfile } from '../capture/login.js';
 import { decryptSecret } from '../security/secrets.js';
 import type { AuthProfile } from '../routes/schemas.js';
+import type { SandboxMode } from '../jobs/sandbox.js';
 import { runSnippet } from '../jobs/snippet.js';
 
 export interface NetworkMock { urlIncludes: string; status: number; contentType: string; body: string }
@@ -17,6 +18,7 @@ export interface StepContext {
   /** Limits for custom code, as in a real run. */
   scriptTimeoutMs?: number;
   scriptMemoryMb?: number;
+  scriptSandbox?: SandboxMode;
   /** Registers a network mock with the live session's request interceptor. Without it, mock steps cannot run. */
   addMock?: (mock: NetworkMock) => void;
   /** Called before each step of a linked group runs (the selector check counts the step's selectors here). */
@@ -85,7 +87,7 @@ export async function runStep(page: Page, step: Step, ctx: StepContext): Promise
         code: step.code, baseUrl: ctx.baseUrl, viewport: ctx.viewport ?? null,
         env: { ...ctx.env, BASE_URL: ctx.baseUrl, VIEWPORT: ctx.viewport?.name ?? '' },
       }, {
-        timeoutMs: ctx.scriptTimeoutMs ?? 120_000, memoryMb: ctx.scriptMemoryMb ?? 1024,
+        timeoutMs: ctx.scriptTimeoutMs ?? 120_000, memoryMb: ctx.scriptMemoryMb ?? 1024, sandbox: ctx.scriptSandbox,
         mock: (m: NetworkMock) => {
           if (!ctx.addMock) throw new Error('network mocks need a live session with request interception');
           ctx.addMock(m);

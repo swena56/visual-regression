@@ -107,6 +107,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: { db: Db; cookieS
   app.get('/api/tokens', async () => {
     const r = await db.query(
       `SELECT id, name, role, created_by, created_at, last_used_at, revoked_at, expires_at,
+              (SELECT array_agg(COALESCE(p.name, '(deleted)') ORDER BY p.name) FROM unnest(project_ids) x LEFT JOIN projects p ON p.id = x) AS projects,
               (expires_at IS NOT NULL AND expires_at <= now()) AS expired
        FROM api_tokens ORDER BY created_at DESC`,
     );
@@ -119,23 +120,29 @@ export function registerAuthRoutes(app: FastifyInstance, deps: { db: Db; cookieS
       role: z.enum(ROLES),
       /** Omit for a token that does not expire. */
       expiresInDays: z.number().int().min(1).max(3650).optional(),
+      /** Limits the token to these projects. */
+      projectIds: z.array(z.string().uuid()).min(1).max(100).optional(),
     }).parse(req.body);
+    if (body.projectIds && body.role === 'admin') throw new ValidationError('an admin token manages the whole server, so it cannot be limited to projects');
     const token = generateToken();
     const row = await withTx(db, async (tx) => {
       // The first token turns sign-in on. If it could not manage access, no one could, except on the server itself.
       if (!oidc && body.role !== 'admin' && !(await tx.query('SELECT 1 FROM api_tokens LIMIT 1')).rowCount) {
         throw new ValidationError('the first token has to be an admin token, because creating it requires everyone to sign in');
       }
+      if (body.projectIds && (await tx.query('SELECT 1 FROM projects WHERE id = ANY($1::uuid[])', [body.projectIds])).rowCount !== new Set(body.projectIds).size) {
+        throw new ValidationError('one of these projects does not exist');
+      }
       const r = await tx.query(
-        `INSERT INTO api_tokens (name, role, token_hash, created_by, expires_at)
-         VALUES ($1, $2, $3, $4, CASE WHEN $5::int IS NULL THEN NULL ELSE now() + $5::int * interval '1 day' END)
+        `INSERT INTO api_tokens (name, role, token_hash, created_by, expires_at, project_ids)
+         VALUES ($1, $2, $3, $4, CASE WHEN $5::int IS NULL THEN NULL ELSE now() + $5::int * interval '1 day' END, $6)
          RETURNING id, name, role, created_at, expires_at`,
-        [body.name, body.role, hashToken(token), req.actor, body.expiresInDays ?? null],
+        [body.name, body.role, hashToken(token), req.actor, body.expiresInDays ?? null, body.projectIds ?? null],
       ).catch((err: { code?: string }) => {
         if (err.code === '23505') throw new ValidationError(`a token named "${body.name}" already exists`);
         throw err;
       });
-      await audit(tx, req.actor, 'token.create', r.rows[0].id, { name: body.name, role: body.role, expiresInDays: body.expiresInDays ?? null });
+      await audit(tx, req.actor, 'token.create', r.rows[0].id, { name: body.name, role: body.role, expiresInDays: body.expiresInDays ?? null, ...(body.projectIds ? { projectIds: body.projectIds } : {}) });
       return r.rows[0];
     });
     reply.code(201);

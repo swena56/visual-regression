@@ -1,12 +1,14 @@
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/server/app.js';
 import { config as baseConfig } from '../src/server/config.js';
-import { requirementFor } from '../src/server/security/auth.js';
+import { generateToken, hashToken, requirementFor } from '../src/server/security/auth.js';
 import { RecorderManager } from '../src/server/recorder/session.js';
 import { ArtifactStore } from '../src/server/storage/artifacts.js';
 import { startTestDatabase, type TestDatabase } from './helpers/pg.js';
@@ -60,7 +62,7 @@ async function ci(name: string, outcome: Outcome): Promise<{ code: number; out: 
 
   const finished = new Promise<{ code: number; out: string }>((resolve) => {
     execFile(process.execPath, ['scripts/vr-ci.mjs', '--url', url, '--project', name, '--env', 'test', '--timeout', '40'],
-      { env: { ...process.env, VR_TOKEN: '' } },
+      { env: { ...process.env, VR_TOKEN: '', VR_RETRY_SECONDS: '20' } },
       (err, stdout, stderr) => resolve({ code: err ? Number(err.code) : 0, out: stdout + stderr }));
   });
 
@@ -258,5 +260,60 @@ describe('approved pages a run did not capture', () => {
     expect((await retirement([head.id, '00000000-0000-4000-8000-000000000000'], true)).statusCode).toBe(400);
     expect((await app.inject({ url: `/api/references?projectId=${p.project}` })).json()[0].retired_at).toBeNull();
     expect(requirementFor('POST', '/api/references/retirement')).toBe('reviewer');
+  });
+});
+
+describe('the CI script on a connection that fails', () => {
+  /** Runs the CI script against this address. */
+  const against = (address: string, env: Record<string, string> = {}, project = 'any') => new Promise<{ code: number; out: string }>((resolve) => {
+    execFile(process.execPath, ['scripts/vr-ci.mjs', '--url', address, '--project', project, '--env', 'test', '--timeout', '40'],
+      { env: { ...process.env, VR_TOKEN: '', VR_RETRY_SECONDS: '20', ...env } }, (err, stdout, stderr) => resolve({ code: err ? Number(err.code) : 0, out: stdout + stderr }));
+  });
+
+  it('starts one run although the answer got lost, rides out a restart of the server, and reports the result', async () => {
+    const settings = { environments: { test: { baseUrl: 'http://app.test' } } };
+    const projectId = (await t.db.query('INSERT INTO projects (name, settings) VALUES ($1, $2) RETURNING id', ['shaky', settings])).rows[0].id;
+    await t.db.query(`INSERT INTO scenarios (project_id, name, script_path) VALUES ($1, 'Shop', 'shaky.mjs')`, [projectId]);
+    let posts = 0, failures = 0;
+    const proxy = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => void (async () => {
+        const start = req.method === 'POST' && req.url!.endsWith('/runs');
+        // While the run is watched: once a proxy's error page, once no connection at all.
+        if (/\/api\/runs\/[^/]+$/.test(req.url!) && failures < 2) { failures++; if (failures === 1) { res.statusCode = 502; res.end('<html>bad gateway'); } else req.socket.destroy(); return; }
+        const r = await fetch(url + req.url, { method: req.method, headers: Object.fromEntries(Object.entries(req.headers).filter(([k]) => !['host', 'connection', 'content-length'].includes(k))) as Record<string, string>, body: chunks.length ? Buffer.concat(chunks) : undefined });
+        const body = await r.text();
+        // The server did it, but nobody hears about it.
+        if (start && ++posts === 1) { req.socket.destroy(); return; }
+        res.writeHead(r.status, { 'content-type': 'application/json' });
+        res.end(body);
+      })());
+    });
+    await new Promise<void>((r) => proxy.listen(0, '127.0.0.1', r));
+    const result = against(`http://127.0.0.1:${(proxy.address() as AddressInfo).port}`, {}, 'shaky');
+    for (let i = 0; i < 200 && posts < 2; i++) await new Promise((r) => setTimeout(r, 50));
+    await t.db.query(`UPDATE run_items SET status = 'timed_out', error = 'scenario exceeded 1 ms' WHERE run_id IN (SELECT id FROM runs WHERE project_id = $1)`, [projectId]);
+    await t.db.query(`UPDATE runs SET status = 'completed', finished_at = now() WHERE project_id = $1`, [projectId]);
+    const { code, out } = await result;
+    proxy.close();
+    expect(posts).toBe(2);
+    expect(failures).toBe(2);
+    expect((await t.db.query('SELECT count(*)::int AS n FROM runs WHERE project_id = $1', [projectId])).rows[0].n).toBe(1);
+    expect(code, out).toBe(1);
+    expect(out).toMatch(/timed_out: Shop \[desktop\] scenario exceeded/);
+  });
+
+  it('exits 2 when the server stays away, and at once when the token is wrong', async () => {
+    const gone = await against('http://127.0.0.1:1', { VR_RETRY_SECONDS: '2' });
+    expect(gone.code).toBe(2);
+    expect(gone.out).toContain('trying again');
+    await t.db.query(`INSERT INTO api_tokens (name, role, token_hash, created_by) VALUES ('real', 'admin', $1, 't')`, [hashToken(generateToken())]);
+    try {
+      const wrong = await against(url, { VR_TOKEN: 'vrt_not-a-token' });
+      expect(wrong.code).toBe(2);
+      expect(wrong.out).toContain('sign in with an API token');
+      expect(wrong.out).not.toContain('trying again');
+    } finally { await t.db.query('DELETE FROM api_tokens'); }
   });
 });

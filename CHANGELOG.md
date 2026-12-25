@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased
+
+Runs that recover or say why not, and references that nothing can replace by accident. How it works is in [docs/EXECUTION.md](docs/EXECUTION.md).
+
+**Added (database migrations 022 and 023)**
+
+- Ten clear states for a scenario run, with a new result `timed_out`, a live log, and a **Monitor** page for workers and the queue.
+- A **Diagnostics** page for every scenario run: pictures before each step, console, requests, HTML, resources, and what is different from the last time it worked.
+- Unstable pages keep the frames that differ and get advice on the cause.
+- Project settings for when a page is ready, resetting test data, which hosts scenarios may reach, scenarios at the same time, and what is recorded.
+- A sandbox for every script, and in Docker a `worker` container of its own for scenarios. Scripts no longer see the server's secrets or files.
+- A project's list of hosts also covers what a script requests by itself.
+- **Failures by cause** on the run page and in Insights.
+- One browser is kept ready, so a scenario started after a pause takes about 1.1 s instead of 3.5 s.
+- Reference images are checked before they are used and once a day (`npm run verify`). Reviewers no longer overwrite each other without noticing.
+- Tokens limited to projects. `Idempotency-Key` for starting runs. `vr-ci.mjs` rides out a restart of the server.
+- `actions.step()`, `waitForHidden` and `waitForExpression` for scripts.
+
+**Fixed**
+
+- A page with an endless JavaScript animation failed, and one with an SVG animation never settled.
+- A result was lost when the database was away at that moment.
+- A cancelled run whose worker was gone was reported as failed.
+- A clean-up could delete the file of an image that was being stored again.
+- The recorder's browser was given the server's secrets, and a custom step could open the server's files in it.
+
+**What behaves differently**
+
+- A scenario that exceeds its time is `timed_out`, not `script_failure`. The verdict and exit codes stay the same.
+- `POST /api/promotions` answers 409 for an image made in another environment than its reference, unless `acceptEnvironmentChange` is `true`. The Review page asks. Expect this once after every browser update.
+- Captures of a scenario that did not finish can no longer be promoted.
+- The browser is limited to 4 GB of memory per scenario (`RUN_MEMORY_MB`).
+
+**When upgrading**
+
+- Follow [docs/RUNBOOK.md](docs/RUNBOOK.md). Going back to 1.0 works without a restore.
+- Scripts that read files outside `SCRIPTS_DIR` fail where the sandbox works. Put the files there, or set `SCRIPT_SANDBOX=off`.
+- **In Docker, scenarios move to a new container, `worker`.** Start everything with `docker compose up -d`, not only `app`. It is limited to 4 GB and 2 processors (`WORKER_MEMORY`, `WORKER_CPUS`).
+- Hosts that do not allow sandboxes, such as Ubuntu 24.04 as installed, need one setting first. Without it the worker does not start and no scenario runs ([runbook](docs/RUNBOOK.md#the-worker-refuses-to-start)).
+
 ## 1.0.0
 
 The first version meant to be depended on by a team.

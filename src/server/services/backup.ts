@@ -11,7 +11,7 @@ import { withTx } from '../db/index.js';
 export const BACKUP_TABLES = [
   'projects', 'scenarios', 'script_revisions', 'capture_definitions', 'ignored_areas', 'artifacts', 'reference_heads',
   'runs', 'reference_revisions', 'run_items', 'captures', 'audit_events', 'api_tokens', 'schedules',
-  'ui_prompt_cache',
+  'ui_prompt_cache', 'run_artifacts',
 ] as const;
 
 export interface Manifest {

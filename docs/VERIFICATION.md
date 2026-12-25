@@ -113,3 +113,50 @@ Checked on 2026-12-17 against the working tree (uncommitted changes on top of `3
 - **I-13:** HTTPS: certificates are not reloaded after renewal (a restart is needed), and there is no ACME support. Browsers warn about the self-signed certificate from `npm run cert`. For shared use, put a reverse proxy with a real certificate in front.
 - **I-14:** Older captures stored before this fix still have no width or height in the database. The viewer measures them, but API consumers see `null`. A one-off backfill script could read each PNG header.
 - **I-15:** The demo scenario path in the seeded script is a long `../../..` chain to `sdk/index.js` when `SCRIPTS_DIR` is outside the repo. It works, but it is fragile if the folder moves. Consider resolving the SDK through a package name.
+
+## Execution work, 2026-12-24
+
+Measured with `scripts/reliability-bench.mts` on one machine (1 core, 3.9 GB), 1.0 (commit c89b7c1) against this version, one after the other with nothing else running.
+
+| | 1.0 | Now |
+|---|---|---|
+| Result known while the database is away for 4 s | Lost; the scenario runs again after a minute | Saved |
+| Same start request sent twice | 2 runs | 1 run |
+| Cancelled run whose worker is gone | Reported as failed | Cancelled |
+| Scenario over its time limit | `script_failure` | `timed_out` |
+| Browser crashes once | Repeated, passes | Repeated, passes |
+| Page with an endless JavaScript animation, 5 runs | 5 failures | 5 identical images |
+| Page with an endless SVG animation, 5 runs | 5 unstable | 5 identical images |
+| Static page, 5 runs | 5 identical images | 5 identical images |
+| Kinds of evidence for a script that hangs | 2 | 8 |
+| Kinds of evidence for a script that blocks its process | 0 | 3 |
+| Time per short scenario, median of 8 | 3.64 s | 4.16 s (+14%) |
+| Processor time per short scenario | 2.33 s | 2.59 s (+11%) |
+| Peak memory of a scenario with its browser | 474 MB | 476 MB |
+
+**How long people need to find the cause of a failure was not measured**; that takes people and real failures. The kinds of evidence are a stand-in. Five or eight runs show that something works, not how often it fails.
+
+In Docker, with a separate worker container: the worker's container was killed in the middle of a scenario, and the scenario finished on its second attempt. A script inside found no secrets, no stored images and no writable folder. In the standard container the same script could read the server's secrets, as in 1.0.
+
+**Upgrade and way back.** On a database made by 1.0 with an approved reference, only migration 022 was applied and no run, capture or reference changed. This version then promoted and rolled back that reference. 1.0 started on the migrated database, which already held a `timed_out` item, and promoted once more; this version worked with it again after that. 1.0's own tests for references, branches, CI, isolation and retries (49) also pass on the new schema.
+
+## Isolation, network and speed, 2026-12-24
+
+Same machine and method. "Before" is the execution work above, without this part.
+
+| | Before | Now |
+|---|---|---|
+| Short scenario after a pause of 4 s, median of 8 | 3.49 s | 1.08 s |
+| Short scenarios one right after the other, median of 8 | 4.07 s | 3.22 s |
+| Processor time of each, after a pause | 2.32 s | 2.58 s |
+| Peak memory during a scenario | 468 MB | 474 MB |
+| Memory between scenarios, for up to 10 minutes | 0 | about 450 MB |
+
+Checked in Docker with the standard Compose file (Debian host):
+
+- A scenario script and a custom step of the step debugger looked for `SECRET_KEY` in every process they could see, and the step also through the browser. Neither found it.
+- With an empty list of hosts, a script reached its own site, and neither another name of the server nor the database.
+- With sandboxes forbidden, the worker did not start, the Monitor page said why, and the debugger refused. The server itself kept working.
+- `docker-compose.single.yml` removed the worker container and ran a scenario in the server's.
+
+Not checked: an Ubuntu host, where the setting in the runbook comes from the documentation.

@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { confirmDialog } from '../components/Dialogs';
 import { api, ApiError } from '../lib/api';
 import { plural } from '../lib/format';
-import { Button, Check, Field, IconButton, Input } from '../ui';
+import { Button, Check, Field, IconButton, Input, Select, Textarea } from '../ui';
 import type { ProjectDetail, Settings } from './types';
 
 function Part({ title, hint, children }: { title: string; hint?: ReactNode; children: ReactNode }) {
@@ -13,6 +13,16 @@ function Part({ title, hint, children }: { title: string; hint?: ReactNode; chil
     </section>
   );
 }
+
+/** One entry per line. */
+const lines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean);
+interface Running { ready: string; gone: string; expression: string; idle: string; readyS: string; path: string; method: string; headers: string; limited: boolean; hosts: string; parallel: string; shots: string; keepDays: string; redact: string; seedCrypto: boolean }
+const runningOf = (s: Settings): Running => ({
+  ready: s.readiness.waitFor.join('\n'), gone: s.readiness.waitForHidden.join('\n'), expression: s.readiness.waitForExpression ?? '', idle: String(s.readiness.networkIdleMs), readyS: String(s.readiness.timeoutMs / 1000),
+  path: s.testData?.path ?? '', method: s.testData?.method ?? 'POST', headers: Object.entries(s.testData?.headers ?? {}).map(([k, v]) => `${k}: ${v}`).join('\n'),
+  limited: s.network.mode === 'allowlist', hosts: s.network.allowedHosts.join('\n'), parallel: s.maxParallel ? String(s.maxParallel) : '',
+  shots: s.diagnostics.stepScreenshots, keepDays: String(s.diagnostics.keepDays), redact: s.diagnostics.redact.join('\n'), seedCrypto: s.seedCrypto,
+});
 
 interface Screen { name: string; width: string; height: string }
 const LIMITS = { frames: [2, 10], settleMs: [0, 5000], maxAttempts: [1, 10], timeoutS: [1, 900] } as const;
@@ -41,11 +51,13 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
   const [defaultBranch, setDefaultBranch] = useState('main');
   const [carryOver, setCarryOver] = useState(false);
   const [replaceOld, setReplaceOld] = useState(true);
+  const [running, setRunning] = useState<Running>(() => runningOf(project.settings));
+  const change = (c: Partial<Running>) => setRunning((r) => ({ ...r, ...c }));
   const [busy, setBusy] = useState(false);
 
   const { environments: e0, retentionDays, frozenTime: f0, randomSeed, comparison, defaultBranch: b0, carryOverApprovals, replaceOutdatedRuns } = project.settings;
   const { viewports: v0, timezone: tz0, locale: l0, stability: s0, scriptTimeoutMs: t0 } = project.settings;
-  const stored = JSON.stringify([v0, tz0, l0, s0, t0, e0, retentionDays, f0, randomSeed, comparison, project.settings.env, b0, carryOverApprovals, replaceOutdatedRuns]);
+  const stored = JSON.stringify([v0, tz0, l0, s0, t0, e0, retentionDays, f0, randomSeed, comparison, project.settings.env, b0, carryOverApprovals, replaceOutdatedRuns, runningOf(project.settings)]);
   useEffect(() => {
     setEnvs(Object.entries(project.settings.environments).map(([name, e]) => ({ name, baseUrl: e.baseUrl })));
     setScreens(Object.entries(v0).map(([name, v]) => ({ name, width: String(v.width), height: String(v.height) })));
@@ -62,6 +74,7 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
     setDefaultBranch(project.settings.defaultBranch);
     setCarryOver(project.settings.carryOverApprovals);
     setReplaceOld(project.settings.replaceOutdatedRuns);
+    setRunning(runningOf(project.settings));
     // Compared by content: loading the project again, for example after saving a secret, must not undo what is being typed here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id, stored]);
@@ -107,15 +120,32 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
         if (name in env) throw new Error(`variable "${name}" appears twice`);
         env[name] = v.value;
       }
+      const headers: Record<string, string> = {};
+      for (const l of lines(running.headers)) {
+        const colon = l.indexOf(':');
+        if (colon < 1) throw new Error(`"${l}" is not a header: write "Name: value"`);
+        headers[l.slice(0, colon).trim()] = l.slice(colon + 1).trim();
+      }
+      const readySeconds = Number(running.readyS);
+      if (!(readySeconds >= 0.5 && readySeconds <= 120)) throw new Error('the time to get ready must be 0.5 to 120 seconds');
+      const { testData: _t, maxParallel: _m, ...kept } = project.settings;
+      const execution = {
+        seedCrypto: running.seedCrypto,
+        readiness: { waitFor: lines(running.ready), waitForHidden: lines(running.gone), networkIdleMs: inRange(running.idle, [0, 10_000], 'the quiet time of the network'), timeoutMs: Math.round(readySeconds * 1000), ...(running.expression.trim() ? { waitForExpression: running.expression.trim() } : {}) },
+        network: { mode: running.limited ? 'allowlist' : 'open', allowedHosts: lines(running.hosts) },
+        diagnostics: { stepScreenshots: running.shots, keepDays: inRange(running.keepDays, [1, 365], 'the days to keep pictures'), redact: lines(running.redact) },
+        ...(running.path.trim() ? { testData: { path: running.path.trim(), method: running.method, headers } } : {}),
+        ...(running.parallel.trim() ? { maxParallel: inRange(running.parallel, [1, 100], 'scenarios at the same time') } : {}),
+      };
       const storedTime = project.settings.frozenTime;
       // The field holds minutes only: keep the stored value, seconds included, unless it was changed.
       const frozenTime = !frozen ? undefined : storedTime && new Date(storedTime).toISOString().slice(0, 16) === frozen ? storedTime : `${frozen}:00.000Z`;
       // Sign-in profiles and step groups are managed by their own routes; the server keeps the stored ones.
-      const { stepGroups: _g, retentionDays: _r, authProfiles: _a, frozenTime: _f, randomSeed: _s, ...rest } = project.settings as Settings & { authProfiles?: unknown };
+      const { stepGroups: _g, retentionDays: _r, authProfiles: _a, frozenTime: _f, randomSeed: _s, ...rest } = kept as Settings & { authProfiles?: unknown };
       await api(`/api/projects/${project.id}/settings`, {
         method: 'PUT',
         body: {
-          ...rest, environments, viewports, env, stability, timezone: timezone.trim() || 'UTC', locale: locale.trim() || 'en-US',
+          ...rest, ...execution, environments, viewports, env, stability, timezone: timezone.trim() || 'UTC', locale: locale.trim() || 'en-US',
           // Shown in whole seconds: an exact value set through the API stays unless it was changed here.
           scriptTimeoutMs: timeoutS === Math.round(t0 / 1000) ? t0 : timeoutS * 1000, comparison: { ...rest.comparison, maxMismatchPct: allowance, colorThreshold, includeAntialiasing: antialiasing },
           defaultBranch: defaultBranch.trim() || 'main', carryOverApprovals: carryOver, replaceOutdatedRuns: replaceOld,
@@ -176,6 +206,7 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
           <datalist id="time-zones">{['UTC', ...Intl.supportedValuesOf('timeZone')].map((z) => <option key={z} value={z} />)}</datalist>
           <Field label="Locale"><Input name="locale" value={locale} onChange={(e) => setLocale(e.target.value)} placeholder="en-US" className="w-28" /></Field>
         </div>
+        <Check name="seedCrypto" checked={running.seedCrypto} onChange={(e) => change({ seedCrypto: e.target.checked })} label="Use the seed for crypto.randomUUID() and getRandomValues() too" hint="Needs a random seed. Leave it off if the application uses them to sign in or to talk to its server." />
         <p className="text-sm text-muted">Changing the date, seed, time zone or locale can change how pages look, so existing references may need approving again.</p>
       </Part>
       <Part title="Comparison" hint="What counts as a change. Stricter is safer: every bit of tolerance can also hide a real change.">
@@ -203,6 +234,37 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
           <Field label="Attempts"><Input name="maxAttempts" value={steady.maxAttempts} onChange={(e) => setSteady({ ...steady, maxAttempts: e.target.value })} inputMode="numeric" className="w-28" /></Field>
           <Field label="Time limit per scenario (s)"><Input name="timeoutS" value={steady.timeoutS} onChange={(e) => setSteady({ ...steady, timeoutS: e.target.value })} inputMode="numeric" className="w-28" /></Field>
         </div>
+      </Part>
+      <Part title="Ready when" hint="What must be true before any screenshot is taken, besides loaded fonts and images. A scenario fails with the condition that was not met.">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="These are visible" hint="One CSS selector per line"><Textarea name="readyVisible" rows={2} className="mono" value={running.ready} onChange={(e) => change({ ready: e.target.value })} placeholder="[data-ready]" /></Field>
+          <Field label="These are gone" hint="One CSS selector per line"><Textarea name="readyHidden" rows={2} className="mono" value={running.gone} onChange={(e) => change({ gone: e.target.value })} placeholder=".spinner" /></Field>
+        </div>
+        <Field label="This expression is true"><Input name="readyExpression" className="mono" value={running.expression} onChange={(e) => change({ expression: e.target.value })} placeholder="window.appReady === true" /></Field>
+        <div className="flex flex-wrap gap-4">
+          <Field label="Network quiet for (ms)"><Input name="readyIdle" value={running.idle} onChange={(e) => change({ idle: e.target.value })} inputMode="numeric" className="w-28" /></Field>
+          <Field label="Wait at most (s)"><Input name="readySeconds" value={running.readyS} onChange={(e) => change({ readyS: e.target.value })} inputMode="decimal" className="w-28" /></Field>
+        </div>
+      </Part>
+      <Part title="Test data" hint="A request sent before every scenario, so the application always starts with the same data. A scenario fails when the answer is an error.">
+        <div className="flex flex-wrap gap-4">
+          <Field label="Method"><Select name="testDataMethod" value={running.method} onChange={(e) => change({ method: e.target.value })}>{['POST', 'PUT', 'DELETE', 'GET'].map((m) => <option key={m}>{m}</option>)}</Select></Field>
+          <Field label="Address, or a path of the environment" className="min-w-52 flex-1"><Input name="testDataPath" value={running.path} onChange={(e) => change({ path: e.target.value })} placeholder="none, or /test/reset" /></Field>
+        </div>
+        <Field label="Headers" hint="One per line. ${NAME} stands for a variable or a secret variable."><Textarea name="testDataHeaders" rows={2} className="mono" value={running.headers} onChange={(e) => change({ headers: e.target.value })} placeholder="Authorization: Bearer ${RESET_TOKEN}" /></Field>
+        <p className="text-sm text-muted">Scenarios that run at the same time share this data. Limit them to one at a time below if they change it.</p>
+      </Part>
+      <Part title="Network and load" hint="Which hosts scenarios may reach, and how much this project runs at once.">
+        <Check name="limitNetwork" checked={running.limited} onChange={(e) => change({ limited: e.target.checked })} label="Only let scenarios reach the environment's host and those below" hint="Everything else fails to load, such as analytics and ads. In a sandbox this also covers requests of the script itself; the Monitor page says whether there is one." />
+        {running.limited && <Field label="Other hosts" hint="One per line, such as cdn.example.com or *.example.com"><Textarea name="allowedHosts" rows={3} className="mono" value={running.hosts} onChange={(e) => change({ hosts: e.target.value })} /></Field>}
+        <Field label="Scenarios at the same time" className="w-52"><Input name="maxParallel" value={running.parallel} onChange={(e) => change({ parallel: e.target.value })} inputMode="numeric" placeholder="as many as fit" /></Field>
+      </Part>
+      <Part title="Diagnostics" hint="What is kept to find out why a scenario failed or a page did not settle.">
+        <div className="flex flex-wrap gap-4">
+          <Field label="A picture before each step"><Select name="stepScreenshots" value={running.shots} onChange={(e) => change({ shots: e.target.value })}><option value="on-failure">kept when it fails</option><option value="always">always kept</option><option value="off">never taken</option></Select></Field>
+          <Field label="Keep pictures and HTML for (days)"><Input name="keepDays" value={running.keepDays} onChange={(e) => change({ keepDays: e.target.value })} inputMode="numeric" className="w-28" /></Field>
+        </div>
+        <Field label="Never record text that matches" hint="Regular expressions, one per line. Secrets and passwords of this project are always taken out. Pictures are covered by masks instead."><Textarea name="redact" rows={2} className="mono" value={running.redact} onChange={(e) => change({ redact: e.target.value })} placeholder="customer-\d+" /></Field>
       </Part>
       <Part title="Git branches" hint="Runs of other branches keep their own references, so approving a change there does not affect anyone else.">
         <Field label="Default branch" className="w-52"><Input name="defaultBranch" value={defaultBranch} onChange={(e) => setDefaultBranch(e.target.value)} className="mono" /></Field>

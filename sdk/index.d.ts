@@ -5,6 +5,10 @@ export interface CaptureOptions {
   mask?: string[];
   /** Selectors that must be visible before capturing. */
   waitFor?: string[];
+  /** Selectors that must be gone or hidden before capturing, such as a spinner. */
+  waitForHidden?: string[];
+  /** A JavaScript expression that must be true in the page before capturing. */
+  waitForExpression?: string;
   /** Capture the full scrollable page. */
   fullPage?: boolean;
   /** Capture a single element. */
@@ -27,8 +31,10 @@ export interface ScenarioContext {
   /** Records a named screenshot checkpoint. Stability checks run before the image is accepted. */
   capture(key: string, options?: CaptureOptions): Promise<void>;
   actions: {
-    /** Waits for document, fonts, lazy images, then the given selectors. */
-    waitForReady(options?: { waitFor?: string[]; timeoutMs?: number }): Promise<void>;
+    /** Waits for document, fonts, lazy images, then the project's conditions and these. */
+    waitForReady(options?: { waitFor?: string[]; waitForHidden?: string[]; waitForExpression?: string; networkIdleMs?: number; timeoutMs?: number }): Promise<void>;
+    /** Names what comes next, in the live log and in the diagnostics, where each step has a picture of the page. */
+    step(name: string): Promise<void>;
     /** Masks elements for this and all later checkpoints in the run. Returns the number masked. */
     mask(selectors: string[]): Promise<number>;
     /** Signs in with a project auth profile. The password is resolved on the server and never shown to the script. */

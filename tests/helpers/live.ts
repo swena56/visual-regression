@@ -42,6 +42,11 @@ export interface Live {
   scenarios: Record<string, string>;
   /** Runs one scenario to its end. */
   run(name: string): Promise<{ id: string; captures: any[]; item: any }>;
+  /** The address of the database, for a process of its own. */
+  url: string;
+  /** Stops this process's worker and starts it again. */
+  pause(): Promise<void>;
+  resume(): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -70,13 +75,16 @@ export async function startLive(opts: {
   }
   const app = await buildApp({ db: t.db, store, recorder: new RecorderManager(1), config });
   const logs: string[] = [];
-  const worker = new JobWorker({ db: t.db, store, config, log: (m) => logs.push(m) });
+  const newWorker = () => new JobWorker({ db: t.db, store, config, log: (m) => logs.push(m) });
+  let worker = newWorker();
   await worker.start();
   return {
-    db: t.db, store, config, app, projectId, scenarios,
+    db: t.db, store, config, app, projectId, scenarios, url: t.url,
+    pause: () => worker.stop(),
+    resume: async () => { worker = newWorker(); await worker.start(); },
     async run(name) {
       const { id } = await createRun(t.db, {
-        projectId, settings: withDefaults(settings), environment: 'test', scenarioIds: [scenarios[name]], priority: 0, requestedBy: 'test', browserKey: 'live',
+        projectId, settings: withDefaults((await t.db.query('SELECT settings FROM projects WHERE id = $1', [projectId])).rows[0].settings), environment: 'test', scenarioIds: [scenarios[name]], priority: 0, requestedBy: 'test', browserKey: 'live',
       });
       const end = Date.now() + 60_000;
       while ((await t.db.query('SELECT status FROM runs WHERE id = $1', [id])).rows[0].status !== 'completed') {

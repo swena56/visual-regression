@@ -2,12 +2,12 @@ import { config, openAccessProblem } from './config.js';
 import { createPool, migrate } from './db/index.js';
 import { ArtifactStore } from './storage/artifacts.js';
 import { buildApp } from './app.js';
-import { JobWorker } from './jobs/worker.js';
+import { startBackground } from './background.js';
+import { reapOrphans } from './jobs/processTree.js';
 import { mkdir, readFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { RecorderManager } from './recorder/session.js';
-import { startScheduler } from './services/schedules.js';
-import { backupDirProblem, startMaintenance } from './services/maintenance.js';
+import { backupDirProblem } from './services/maintenance.js';
 import { backfillCaptureDimensions } from './services/dimensions.js';
 import { watchCertificates } from './security/tlsReload.js';
 import type { Server as HttpsServer } from 'node:https';
@@ -36,10 +36,8 @@ async function main(): Promise<void> {
   const recorder = new RecorderManager(config.recorderMaxSessions);
   const https = await loadTls();
   const app = await buildApp({ db, store, config, recorder }, { logger: false, https });
-  const worker = new JobWorker({ db, store, config, log });
-  if (config.workerEnabled) await worker.start();
-  const stopScheduler = config.workerEnabled ? startScheduler(db, { browserKey: config.browserKey, log }) : () => undefined;
-  const stopMaintenance = config.workerEnabled ? startMaintenance({ db, store, config, log }) : async () => undefined;
+  // Without a worker here, the recorder still starts browsers, which a killed server leaves running.
+  const stopBackground = config.workerEnabled ? await startBackground({ db, store, config, log }) : (reapOrphans(), async () => undefined);
 
   await app.listen({ host: config.host, port: config.port });
   const scheme = https ? 'https' : 'http';
@@ -57,11 +55,8 @@ async function main(): Promise<void> {
     await app.close();
     redirect?.close();
     certWatcher?.stop();
-    stopScheduler();
     await recorder.closeAll();
-    await worker.stop();
-    // A backup can take longer than the stop timeout; an unfinished one is discarded at the next start.
-    await Promise.race([stopMaintenance(), new Promise((r) => setTimeout(r, 2000))]);
+    await stopBackground();
     // Ending the pool waits for connections in use, which an interrupted backup still holds.
     await Promise.race([db.end(), new Promise((r) => setTimeout(r, 1000))]);
     process.exit(0);

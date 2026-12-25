@@ -41,3 +41,10 @@ export interface UnstableElement { element: string; selector: string; cause: str
 
 /** One thing that happened while a scenario ran, in milliseconds since its script started. */
 export interface TraceEvent { at: number; kind: 'step' | 'navigate' | 'checkpoint' | 'console' | 'error' | 'request' | 'log'; text: string }
+
+/** Why a page did not settle and what to do about it, the likeliest cause first (capture/advice.ts). */
+export interface Advice { cause: 'clock' | 'data' | 'late-content' | 'animation' | 'layout' | 'fonts' | 'unknown'; what: string; fix: string; selector?: string }
+
+/** One request the page made. `ms` is null when it never finished. */
+export interface NetworkEntry { at: number; method: string; url: string; type: string; status: number | null; ms: number | null; error?: string }
+export interface ConsoleEntry { at: number; type: string; text: string; source?: string }

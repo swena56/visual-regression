@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Browser, Page } from 'puppeteer';
+import type { SandboxMode } from '../jobs/sandbox.js';
 import { configurePage, type Viewport } from '../capture/engine.js';
 import { ScenarioStepsSchema, selectorTargets, StepSchema, type Step } from '../../shared/steps.js';
 import { focusedSelector, inspect, type ElementInfo } from './selectors.js';
@@ -27,6 +28,7 @@ export interface SessionOptions {
   stepGroups?: Record<string, Step[]>;
   scriptTimeoutMs?: number;
   scriptMemoryMb?: number;
+  scriptSandbox?: SandboxMode;
 }
 
 const FRAME_MS = 350;
@@ -336,7 +338,7 @@ export class RecorderSession {
     const v = this.o.viewport;
     return {
       baseUrl: this.baseUrl, env: this.env, authProfiles: this.o.authProfiles, stepGroups: this.o.stepGroups,
-      scriptTimeoutMs: this.o.scriptTimeoutMs, scriptMemoryMb: this.o.scriptMemoryMb,
+      scriptTimeoutMs: this.o.scriptTimeoutMs, scriptMemoryMb: this.o.scriptMemoryMb, scriptSandbox: this.o.scriptSandbox,
       viewport: { name: v.name, width: v.width, height: v.height },
       addMock: (m) => { this.mocks.push(m); },
       beforeGroupStep: (group, position, step) => this.groupHook?.(group, position, step) ?? Promise.resolve(),

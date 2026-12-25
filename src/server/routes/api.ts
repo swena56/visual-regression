@@ -24,8 +24,12 @@ import { maskUnstable, setAside, setLimits, settingsForCapture } from '../servic
 import { addIgnoredArea, areasForCapture, removeIgnoredArea } from '../services/ignoredAreas.js';
 import { deleteProject, deleteScenario } from '../services/projects.js';
 import { registerPhase3Routes } from './phase3.js';
+import { registerMonitorRoutes } from './monitor.js';
+import { groupFailures } from '../../shared/causes.js';
+import { executionState, isFailed, TERMINAL_STATUSES } from '../../shared/execution.js';
+import { environmentChanges } from '../capture/environment.js';
 import type { RecorderManager } from '../recorder/session.js';
-import { audit, previewPromotion, promoteCaptures, rollbackReference, ValidationError, setRetired } from '../services/references.js';
+import { audit, brokenReferences, previewPromotion, promoteCaptures, reviewCaptures, rollbackReference, ValidationError, setRetired } from '../services/references.js';
 
 export interface ApiDeps {
   db: Db;
@@ -38,6 +42,7 @@ export interface ApiDeps {
 
 const uuid = z.string().uuid();
 const PNG_SIGNATURE = 0x89504e47;
+const JPEG_SIGNATURE = 0xffd8ff;
 const reviewer = (req: FastifyRequest) => req.actor;
 
 /** A new scenario starts as an empty visual-builder file, so it can be edited in the builder right away. */
@@ -67,6 +72,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
   registerRecorderRoutes(app, { db, config, recorder: deps.recorder });
   registerAuthRoutes(app, { db, cookieSecure: config.cookieSecure, oidc: config.oidc });
   registerPhase3Routes(app, { db, store, config });
+  registerMonitorRoutes(app, { db, store });
 
   // Alive: the process answers. Health: it can also reach the database.
   app.get('/api/live', async () => ({ ok: true }));
@@ -83,8 +89,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     const res = await db.query(
       `SELECT p.id, p.name, p.settings, p.created_at, p.archived_at,
               (SELECT count(*)::int FROM scenarios s WHERE s.project_id = p.id AND s.archived_at IS NULL) AS scenario_count
-         FROM projects p WHERE (p.archived_at IS NOT NULL) = $1 ORDER BY p.name`,
-      [archived === 'true'],
+         FROM projects p WHERE (p.archived_at IS NOT NULL) = $1 AND ($2::uuid[] IS NULL OR p.id = ANY($2)) ORDER BY p.name`,
+      [archived === 'true', req.projects],
     );
     return res.rows.map((r) => ({ ...r, settings: publicSettings(withDefaults(r.settings), req.role) }));
   });
@@ -274,6 +280,10 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       if (!settings.viewports[v]) throw new ValidationError(`viewport "${v}" is not defined for this project`);
     }
     const file = resolveScriptPath(config.scriptsDir, body.scriptPath);
+    // Registering a file makes it readable, so a limited token may not pick up another project's.
+    if (req.projects && (await db.query('SELECT 1 FROM scenarios WHERE script_path = $1 AND project_id <> ALL($2::uuid[])', [body.scriptPath, req.projects])).rowCount) {
+      throw new ValidationError('this script belongs to another project');
+    }
     if (body.createTemplate) {
       await mkdir(path.dirname(file), { recursive: true });
       try {
@@ -334,17 +344,20 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         branch: z.string().trim().min(1).max(250).optional(),
         baseCommits: z.array(z.string().regex(/^([0-9a-f]{40}|[0-9a-f]{64})$/)).max(500).optional(),
         buildUrl: z.string().max(2000).regex(/^https?:\/\//, 'use an http:// or https:// address').optional(),
+        pullRequest: z.object({ number: z.number().int().min(1), url: z.string().max(2000).regex(/^https?:\/\//, 'use an http:// or https:// address').optional() }).optional(),
       }).optional(),
     }).parse(req.body);
 
     const proj = await db.query('SELECT settings FROM projects WHERE id = $1', [id]);
     if (!proj.rows[0]) return notFound();
     const settings = withDefaults(proj.rows[0].settings);
+    const idempotencyKey = z.string().min(8).max(200).optional().parse(req.headers['idempotency-key']);
     const run = await withTx(db, (tx) => createRun(tx, {
+      idempotencyKey,
       projectId: id, settings, environment: body.environment, scenarioIds: body.scenarioIds, tags: body.tags,
       viewports: body.viewports, priority: body.priority, requestedBy: reviewer(req), browserKey: config.browserKey, git: body.git,
     }));
-    reply.code(201);
+    reply.code(run.existing ? 200 : 201);
     return { id: run.id, items: run.items, reportsStatus: !!(config.githubToken && config.workerEnabled && body.git?.repository && body.git.commit) };
   });
 
@@ -354,11 +367,11 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       `SELECT r.id, r.project_id, p.name AS project_name, r.environment, r.base_url, r.status, r.cancel_requested,
               r.requested_by, r.created_at, r.started_at, r.finished_at, r.branch, r.commit_sha, r.baseline_branch,
               (SELECT count(*)::int FROM run_items i WHERE i.run_id = r.id AND NOT i.superseded) AS item_total,
-              (SELECT count(*)::int FROM run_items i WHERE i.run_id = r.id AND NOT i.superseded AND i.status IN ('done','script_failure','infra_failure','cancelled')) AS item_finished
+              (SELECT count(*)::int FROM run_items i WHERE i.run_id = r.id AND NOT i.superseded AND i.status = ANY($3)) AS item_finished
          FROM runs r JOIN projects p ON p.id = r.project_id
-        WHERE ($1::uuid IS NULL OR r.project_id = $1)
+        WHERE ($1::uuid IS NULL OR r.project_id = $1) AND ($4::uuid[] IS NULL OR r.project_id = ANY($4))
         ORDER BY r.created_at DESC LIMIT $2`,
-      [q.projectId ?? null, q.limit],
+      [q.projectId ?? null, q.limit, TERMINAL_STATUSES, req.projects],
     );
     const outcomes = await runOutcomes(db, res.rows.map((r) => r.id));
     return res.rows.map((r) => ({ ...r, ...outcomes.get(r.id) }));
@@ -373,7 +386,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     );
     if (!run.rows[0]) return notFound();
     const items = await db.query(
-      `SELECT i.id, i.scenario_id, s.name AS scenario_name, i.viewport, i.status, i.attempts, i.error, i.retry, i.superseded,
+      `SELECT i.id, i.scenario_id, s.name AS scenario_name, i.viewport, i.status, i.phase, i.current_step, i.attempts, i.error, i.retry, i.superseded, i.resources,
               i.diagnostics, i.failure_sha256, i.started_at, i.finished_at,
               (SELECT count(*)::int FROM captures c WHERE c.run_item_id = i.id) AS capture_count
          FROM run_items i JOIN scenarios s ON s.id = i.scenario_id
@@ -387,7 +400,9 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     return {
       ...run.rows[0],
       ...(await runOutcomes(db, [id])).get(id),
-      items: items.rows,
+      items: items.rows.map((i) => ({ ...i, state: executionState(i.status, i.phase) })),
+      /** What failed, sorted by what the failures have in common. */
+      causes: groupFailures(items.rows.filter((i) => !i.superseded).map((i) => ({ id: i.id, status: i.status, error: i.error, diagnostics: i.diagnostics, failed: isFailed(i.status) }))),
       captureCounts: Object.fromEntries(counts.rows.map((r) => [r.status, r.n])),
     };
   });
@@ -431,6 +446,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     const params: unknown[] = [];
     const add = (sql: string, v: unknown) => { params.push(v); where.push(sql.replace('?', `$${params.length}`)); };
     if (q.projectId) add('p.id = ?', q.projectId);
+    if (req.projects) add('p.id = ANY(?::uuid[])', req.projects);
     if (q.runId) add('c.run_id = ?', q.runId);
     // A run shows everything it captured; lists across runs leave out what has been archived.
     else where.push('s.archived_at IS NULL AND p.archived_at IS NULL');
@@ -456,7 +472,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
               c.width, c.height, c.reference_width, c.reference_height,
               c.mismatch_pixels, c.mismatch_pct, c.raw_mismatch_pixels, c.regions, c.mask_regions, c.duration_ms, c.created_at, c.comparison->'alignment' AS alignment, c.comparison->'ignoreRegions' AS ignore_regions,
               cd.key, s.id AS scenario_id, s.name AS scenario_name, s.tags, p.id AS project_id, p.name AS project_name,
-              i.error AS item_error, c.stability->>'reason' AS unstable_reason,
+              i.status AS item_status, i.error AS item_error, c.stability->>'reason' AS unstable_reason,
               c.baseline, c.change_signature, r.branch, r.baseline_branch, c.severity, c.component, c.aside, c.superseded, i.retry,
               c.explanation->'changes'->0->>'detail' AS change_detail, c.explanation->'changes'->0->>'element' AS change_element,
               -- A branch without its own reference is still measured against what it was compared with.
@@ -481,9 +497,11 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     const { id } = req.params as { id: string };
     uuid.parse(id);
     const res = await db.query(
-      `SELECT c.*, cd.key, s.id AS scenario_id, s.name AS scenario_name, p.name AS project_name,
-              i.diagnostics, i.error AS item_error, r.environment, r.base_url,
-              (SELECT v.browser_version FROM reference_revisions v WHERE v.head_id = c.reference_head_id AND v.revision = c.reference_revision) AS reference_browser_version
+      // Named apart, because `environment` below is the one the run was started for.
+      `SELECT c.*, c.environment AS capture_environment, cd.key, s.id AS scenario_id, s.name AS scenario_name, p.name AS project_name,
+              i.diagnostics, i.status AS item_status, i.error AS item_error, r.environment, r.base_url,
+              (SELECT v.browser_version FROM reference_revisions v WHERE v.head_id = c.reference_head_id AND v.revision = c.reference_revision) AS reference_browser_version,
+              (SELECT v.environment FROM reference_revisions v WHERE v.head_id = c.reference_head_id AND v.revision = c.reference_revision) AS reference_environment
          FROM captures c
          JOIN run_items i ON i.id = c.run_item_id
          JOIN runs r ON r.id = c.run_id
@@ -493,7 +511,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       [id],
     );
     if (!res.rows[0]) return notFound();
-    return res.rows[0];
+    const { reference_environment: made, ...row } = res.rows[0];
+    return { ...row, environment_changes: environmentChanges(made, row.capture_environment) };
   });
 
   // Areas of a checkpoint that later runs do not compare, drawn on one of its captures.
@@ -607,18 +626,10 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       captureIds: z.array(uuid).min(1).max(1000),
       decision: z.enum(['approved', 'rejected', 'pending']),
       comment: z.string().max(2000).default(''),
+      /** The decision each capture had when the reviewer looked. When one has changed, nothing is stored (409). */
+      expected: z.record(uuid, z.enum(['pending', 'approved', 'rejected', 'promoted'])).optional(),
     }).parse(req.body);
-    const res = await withTx(db, async (tx) => {
-      const r = await tx.query(
-        `UPDATE captures SET review_status = $2, review_comment = $3, reviewed_by = $4,
-                reviewed_at = CASE WHEN $2 = 'pending' THEN NULL ELSE now() END
-          WHERE id = ANY($1::uuid[]) AND review_status <> 'promoted' AND NOT superseded RETURNING id`,
-        [body.captureIds, body.decision, body.comment, reviewer(req)],
-      );
-      await audit(tx, reviewer(req), 'capture.review', `captures:${body.captureIds.length}`, { decision: body.decision });
-      return r.rowCount ?? 0;
-    });
-    return { updated: res };
+    return { updated: await reviewCaptures(db, { ...body, reviewer: reviewer(req) }) };
   });
 
   // ---------- Promotion and references ----------
@@ -630,10 +641,16 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
 
   app.post('/api/promotions', async (req) => {
     const body = z.object({
-      items: z.array(z.object({ captureId: uuid, expectedRevision: z.number().int().min(0) })).min(1).max(1000),
+      items: z.array(z.object({
+        captureId: uuid, expectedRevision: z.number().int().min(0),
+        /** The decision the reviewer saw. Refused with 409 when it has changed. */
+        expectedReview: z.enum(['pending', 'approved', 'rejected']).optional(),
+      })).min(1).max(1000),
       comment: z.string().max(2000).default(''),
+      /** Required to replace a reference with an image from another browser, screen or set of fonts. The preview lists the differences. */
+      acceptEnvironmentChange: z.boolean().default(false),
     }).parse(req.body);
-    const promoted = await promoteCaptures(db, { items: body.items, reviewer: reviewer(req), comment: body.comment });
+    const promoted = await promoteCaptures(db, { ...body, reviewer: reviewer(req), verify: (sha) => store.read(sha) });
     return { promoted };
   });
 
@@ -646,15 +663,15 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
          JOIN capture_definitions cd ON cd.id = h.capture_definition_id
          JOIN scenarios s ON s.id = cd.scenario_id JOIN projects p ON p.id = s.project_id
         WHERE ($1::uuid IS NULL OR p.id = $1) AND ($2::uuid IS NULL OR s.id = $2) AND s.archived_at IS NULL AND p.archived_at IS NULL
-          AND (h.branch = '' OR $3)
+          AND (h.branch = '' OR $3) AND ($4::uuid[] IS NULL OR p.id = ANY($4))
         ORDER BY s.name, cd.key, h.viewport, h.branch`,
-      [q.projectId ?? null, q.scenarioId ?? null, q.allBranches === 'true'],
+      [q.projectId ?? null, q.scenarioId ?? null, q.allBranches === 'true', req.projects],
     );
     return res.rows;
   });
 
   // Checkpoints that appear in runs, with whether any reference exists for them. Covers checkpoints that were never promoted.
-  app.get('/api/references/coverage', async () => {
+  app.get('/api/references/coverage', async (req) => {
     const res = await db.query(
       `SELECT p.name AS project_name, s.name AS scenario_name, cd.key, c.viewport, c.browser_key,
               max(c.created_at) AS last_seen,
@@ -666,8 +683,10 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
          LEFT JOIN reference_heads h ON h.capture_definition_id = c.capture_definition_id
               AND h.viewport = c.viewport AND h.browser_key = c.browser_key AND h.branch = ''
         WHERE EXISTS (SELECT 1 FROM runs r WHERE r.id = c.run_id AND r.baseline_branch = '') AND s.archived_at IS NULL AND p.archived_at IS NULL
+          AND ($1::uuid[] IS NULL OR p.id = ANY($1))
         GROUP BY p.name, s.name, cd.key, c.viewport, c.browser_key
         ORDER BY p.name, s.name, cd.key, c.viewport`,
+      [req.projects],
     );
     return res.rows;
   });
@@ -704,7 +723,14 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       expectedRevision: z.number().int().min(0),
       comment: z.string().max(2000).default(''),
     }).parse(req.body);
-    return rollbackReference(db, { headId, ...body, reviewer: reviewer(req) });
+    return rollbackReference(db, { headId, ...body, reviewer: reviewer(req), verify: (sha) => store.read(sha) });
+  });
+
+  // Reads every current reference image and checks it, now rather than at the next daily check.
+  app.post('/api/maintenance/integrity', async (req) => {
+    const result = await brokenReferences(db, (sha) => store.read(sha));
+    await audit(db, reviewer(req), 'reference.verify', 'references', { checked: result.checked, broken: result.broken.length });
+    return result;
   });
 
   // ---------- Artifacts ----------
@@ -713,9 +739,10 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     if (!/^[0-9a-f]{64}$/.test(sha256)) return notFound();
     const bytes = await store.read(sha256);
     // Recorded pages are stored next to the images, but are not offered here.
-    if (bytes.readUInt32BE(0) !== PNG_SIGNATURE) return notFound();
+    const jpeg = bytes.length > 3 && bytes.readUIntBE(0, 3) === JPEG_SIGNATURE;
+    if (!jpeg && (bytes.length < 4 || bytes.readUInt32BE(0) !== PNG_SIGNATURE)) return notFound();
     reply.header('Cache-Control', 'private, max-age=31536000, immutable');
-    reply.type('image/png');
+    reply.type(jpeg ? 'image/jpeg' : 'image/png');
     return bytes;
   });
 

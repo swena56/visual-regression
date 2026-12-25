@@ -10,8 +10,8 @@
 | GitLab and other commit statuses | The team uses GitHub; `vr-ci.mjs` runs anywhere | The code moves |
 | JUnit output and a published CLI | The run page explains a failure better than a test report | Another CI tool has to read results |
 | Firefox, WebKit, high-density screens | One pinned browser is what makes runs repeatable | A fault is missed because it shows in one browser only |
-| A container per script, network allowlists | Scripts are trusted code, written by the team | People outside the team write scripts |
-| Roles per project | Everybody may see every project | A second team joins |
+| A container per script | Each script has a sandbox in the worker's container ([EXECUTION.md](EXECUTION.md#isolation)) | People you do not trust write scripts |
+| Project limits for people who use single sign-on | Tokens can be limited; people may see every project | A second team joins |
 | S3 storage | Images fit on one disk, and backups include them | They no longer do |
 | A public, versioned API | Only the app and `vr-ci.mjs` use it | Others build on it |
 | ACME, local passwords, single logout | A proxy or certbot, the identity provider and tokens cover these | One of them is refused |
@@ -63,3 +63,12 @@ Still open:
 1. Configure single sign-on against the team's identity provider and test one real sign-in (the code is checked against a mock provider only).
 2. One live Claude call to confirm UI-prompt analysis end to end (VERIFICATION.md I-4).
 3. Pinch zoom in the Review page on a real phone.
+
+## 5. Next phase
+
+Done on 2026-12-24: the worker container as the standard, network limits for scripts, failures by cause, and a browser kept ready. What follows, in this order:
+
+1. **Use it for two weeks with real projects.** All numbers so far come from a test bench. Watch `visual_attempts_repeated_last_hour`, `visual_item_peak_memory_megabytes`, and whether "Failures by cause" names the right cause.
+2. **Name the causes in CI and in messages.** `vr-ci.mjs` and the webhook still list failures one by one.
+3. **Network limits for the recorder and the step debugger**, with the same proxy.
+4. **Several workers on several machines.** They need shared scripts and images first (S3 or a network folder).

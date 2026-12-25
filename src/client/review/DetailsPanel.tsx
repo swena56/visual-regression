@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { AdviceList } from '../components/AdviceList';
 import { Timeline } from '../components/Timeline';
 import { artifactUrl } from '../lib/api';
 import { statusLabel } from '../ui';
@@ -28,6 +29,8 @@ export function DetailsPanel({ c, detail, onShow, onEditScript, onMask }: { c: C
   return (
     <div className="space-y-5 p-4">
       <ChangeList c={c} detail={detail} onShow={onShow} />
+      {!!detail?.stability.advice?.length && <section><h3 className="mb-1.5 font-semibold">Why it does not settle</h3><AdviceList advice={detail.stability.advice} /></section>}
+      {detail && <a href={`#/diagnostics?item=${detail.run_item_id}`} className="block w-fit py-1 text-sm text-link hover:underline">All diagnostics of this scenario run</a>}
       <UnstableElements elements={detail?.stability.elements ?? []} onShow={onShow} onEditScript={onEditScript} onMask={onMask} />
       <Group title="Comparison" rows={[
         ['Changed', c.mismatch_pixels === null ? '–' : `${c.mismatch_pixels.toLocaleString()} px${c.mismatch_pct !== null ? ` (${c.mismatch_pct.toFixed(3)}%)` : ''}`],
