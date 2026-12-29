@@ -64,6 +64,7 @@ What the system does on purpose, and where those choices stop working. Read this
 
 - Schedules run only where `WORKER_ENABLED=true`. When a scheduled start fails (for example the environment was removed), the dashboard shows the reason under the schedule until a start succeeds. A webhook or Slack channel can be told as well (README, Notifications); there is no email.
 - Backups are logical (JSON per table) plus file copies. All tables come from one database snapshot; image files are copied afterwards, so files from runs that finish during the backup may be included without their rows (harmless, and removed by retention). Scripts edited during the backup may be newer than their revision rows.
+- Reading a backup back proves that its files are intact, not that a restore works on your server. Try one now and then.
 - Restore needs an empty, migrated database. It accepts backups from the same or an older server version (newer columns take their defaults), not from a newer one. Stop the app first.
 - The selector check in the debugger runs the scenario's steps for real against the chosen environment (it clicks, types and submits forms). Point it at a test environment.
 - Automatic clean-up is off unless `RETENTION_INTERVAL_HOURS` is set, because it deletes. Retention is off for a project unless it sets `retentionDays`. Its preview is the only safe way to see what it will delete.

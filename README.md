@@ -114,6 +114,7 @@ Open http://127.0.0.1:5173, go to **Projects → Demo Shop → Run all scenarios
 | `NOTIFY_RUNS` | `scheduled` | `all` also reports runs started by people and CI |
 | `NOTIFY_WEBHOOK_SECRET` | unset | Signs each message; 16+ characters |
 | `BACKUP_DIR` | unset | Turns on automatic backups into this folder |
+| `BACKUP_COPY_DIR` | unset | A second folder, on another disk or machine, for a checked copy of each automatic backup. It has to exist |
 | `BACKUP_INTERVAL_HOURS` / `BACKUP_KEEP` | `24` / `7` | How often, and how many automatic backups to keep |
 | `RETENTION_INTERVAL_HOURS` | `0` (off) | Hours between automatic clean-ups of runs past their project's retention period |
 | `SCRIPT_MEMORY_MB` | `1024` | Memory limit for the process that runs one scenario's script |
@@ -539,7 +540,18 @@ Restore checks each table's checksum and the schema version, and refuses to load
 
 ### Automatic backups
 
-Set `BACKUP_DIR` (in Docker, for example `/data/backups`). The server then writes `auto-<time>` folders every `BACKUP_INTERVAL_HOURS` and keeps the newest `BACKUP_KEEP`. Each is a complete copy, so allow for that many times the size of your images. Folders are readable by the server's user only, get their final name once complete, and other folders in `BACKUP_DIR` are never touched. The Access page shows the last success and the last error. A backup on the same disk does not survive losing the disk: copy the folder elsewhere, and restore one now and then to be sure it works.
+Set `BACKUP_DIR` (in Docker, for example `/data/backups`). The server then writes `auto-<time>` folders every `BACKUP_INTERVAL_HOURS` and keeps the newest `BACKUP_KEEP`. Each is a complete copy, so allow for that many times the size of your images. Folders are readable by the server's user only, get their final name once complete, and other folders in `BACKUP_DIR` are never touched. The Access page shows the last success and the last error. Each backup is read back: every table against its checksum and row count, every image against its fingerprint. A damaged one counts as failed, is kept as `auto-<time>.damaged` (only the newest), and never pushes out a good one.
+
+A backup on the same disk does not survive losing the disk. Set `BACKUP_COPY_DIR` to a folder on another disk or machine: it gets a copy of each backup, checked the same way. The folder has to exist, so that a disk that is not connected is noticed. In Docker, mount it into the `app` container, for example in `docker-compose.override.yml`:
+
+```yaml
+services:
+  app:
+    volumes:
+      - /mnt/nas/visual-regression:/backup-copy   # must be writable for the container's user (node, id 1000)
+```
+
+`SECRET_KEY` is not in a backup; keep it elsewhere. Restore a backup now and then to be sure it works.
 
 The older `pg_dump` route still works:
 

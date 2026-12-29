@@ -1,9 +1,9 @@
-import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
+import { cp, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Config } from '../config.js';
 import type { Db } from '../db/index.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
-import { backupTo } from './backup.js';
+import { backupProblems, backupTo } from './backup.js';
 import { reportCommitStatuses } from './commitStatus.js';
 import { notify } from './notifications.js';
 import { expireDiagnostics } from './diagnostics.js';
@@ -19,6 +19,7 @@ const UNFINISHED_HOURS = 6;
 /** Folders made here. Anything else in BACKUP_DIR, such as backups made by hand, is never touched. */
 const AUTOMATIC = /^auto-\d{8}T\d{6}Z$/;
 const UNFINISHED = /^auto-\d{8}T\d{6}Z\.partial$/;
+const DAMAGED = /^auto-\d{8}T\d{6}Z\.damaged$/;
 
 export interface MaintenanceTask {
   task: 'backup' | 'retention' | 'diagnostics' | 'integrity';
@@ -26,26 +27,70 @@ export interface MaintenanceTask {
   run: () => Promise<string>;
 }
 
-/** Writes a new backup under BACKUP_DIR, then deletes the oldest automatic ones beyond the number to keep. */
-export async function automaticBackup({ db, config }: Pick<Deps, 'db' | 'config'>, now = new Date()): Promise<string> {
-  const dir = config.backupDir!;
-  await mkdir(dir, { recursive: true });
-  for (const name of (await readdir(dir)).filter((n) => UNFINISHED.test(n))) await rm(path.join(dir, name), { recursive: true, force: true });
-  const name = `auto-${now.toISOString().replace(/[-:]|\.\d+/g, '')}`;
+/** Newest first. */
+const automaticIn = async (dir: string) => (await readdir(dir)).filter((n) => AUTOMATIC.test(n)).sort().reverse();
+const stamp = (d: Date) => d.toISOString().replace(/[-:]|\.\d+/g, '');
+const madeAt = (name: string) => Date.parse(name.replace(/^auto-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/, '$1-$2-$3T$4:$5:$6Z'));
+
+/**
+ * Fills a new folder in `dir` under a name that only appears once everything is written and read back. One that turns out
+ * damaged is kept as `<name>.damaged`, only the newest, because most of it can still be of use, and never replaces a good one.
+ */
+async function writeChecked(db: Db, dir: string, name: string, fill: (to: string) => Promise<unknown>): Promise<void> {
+  for (const n of (await readdir(dir)).filter((x) => UNFINISHED.test(x))) await rm(path.join(dir, n), { recursive: true, force: true });
   const partial = path.join(dir, `${name}.partial`);
   // Backups hold token hashes and encrypted passwords: readable by the server's user only.
   await mkdir(partial, { mode: 0o700 });
+  let problems: string[];
   try {
-    await backupTo(db, partial, { objectsDir: path.join(config.dataDir, 'objects'), scriptsDir: config.scriptsDir });
-    // The final name appears only once everything is written, so a folder without ".partial" is always complete.
-    await rename(partial, path.join(dir, name));
+    await fill(partial);
+    problems = await backupProblems(partial, async (shas) => (await db.query<{ sha256: string }>('SELECT sha256 FROM artifacts WHERE sha256 = ANY($1)', [shas])).rows.map((r) => r.sha256));
   } catch (err) {
     await rm(partial, { recursive: true, force: true }).catch(() => undefined);
     throw err;
   }
-  const old = (await readdir(dir)).filter((n) => AUTOMATIC.test(n)).sort().slice(0, -config.backupKeep);
+  if (!problems.length) { await rename(partial, path.join(dir, name)); return; }
+  for (const n of (await readdir(dir)).filter((x) => DAMAGED.test(x))) await rm(path.join(dir, n), { recursive: true, force: true });
+  await rename(partial, path.join(dir, `${name}.damaged`));
+  throw new Error(`the new backup in ${dir} is damaged: ${problems.join('; ')}. Earlier backups were kept`);
+}
+
+async function prune(dir: string, keep: number): Promise<number> {
+  const old = (await automaticIn(dir)).slice(keep);
   for (const n of old) await rm(path.join(dir, n), { recursive: true, force: true });
-  return `${path.join(dir, name)}${old.length ? `; deleted ${old.length} older` : ''}`;
+  return old.length;
+}
+
+/**
+ * Writes a new backup under BACKUP_DIR, reads it back, copies it to BACKUP_COPY_DIR when that is set, and then deletes the
+ * oldest automatic ones beyond the number to keep.
+ */
+export async function automaticBackup({ db, config }: Pick<Deps, 'db' | 'config'>, now = new Date()): Promise<string> {
+  const dir = config.backupDir!;
+  const second = config.backupCopyDir;
+  await mkdir(dir, { recursive: true });
+  let name = `auto-${stamp(now)}`;
+  // When only the copy failed, the task runs again within the hour. A new backup each time would push out the older ones.
+  const last = (await automaticIn(dir))[0];
+  const again = !!second && !!last && now.getTime() - madeAt(last) < config.backupIntervalHours * 3_600_000 && !(await readdir(second).catch((): string[] => [])).includes(last);
+  if (again) name = last;
+  else await writeChecked(db, dir, name, (to) => backupTo(db, to, { objectsDir: path.join(config.dataDir, 'objects'), scriptsDir: config.scriptsDir }));
+  let deleted = await prune(dir, config.backupKeep);
+  if (second) {
+    // Not created here: a missing folder means the other disk is not there, and a new one would be on this disk.
+    if (!(await stat(second).then((s) => s.isDirectory(), () => false))) throw new Error(`the backup was made, but not copied: BACKUP_COPY_DIR ${second} is not there`);
+    await writeChecked(db, second, name, (to) => cp(path.join(dir, name), to, { recursive: true }))
+      .catch((err: Error) => { throw new Error(`the backup was made, but not copied: ${err.message}`); });
+    deleted += await prune(second, config.backupKeep);
+  }
+  return `${path.join(dir, name)}, read back and intact${second ? `; copied to ${second}` : ''}${deleted ? `; deleted ${deleted} older` : ''}`;
+}
+
+/** Whether the second folder protects against losing the first one's disk. */
+export async function backupCopyState(config: Pick<Config, 'backupDir' | 'backupCopyDir'>): Promise<'none' | 'missing' | 'same_disk' | 'ok'> {
+  if (!config.backupCopyDir) return 'none';
+  const [a, b] = await Promise.all([config.backupDir!, config.backupCopyDir].map((d) => stat(d).catch(() => null)));
+  return !b ? 'missing' : a && a.dev === b.dev ? 'same_disk' : 'ok';
 }
 
 export function maintenanceTasks(deps: Deps): MaintenanceTask[] {
@@ -131,7 +176,7 @@ export async function maintenanceStatus({ db, config }: Pick<Deps, 'db' | 'confi
     'SELECT task, started_at, finished_at, succeeded_at, error, result FROM maintenance')).rows.map((r) => [r.task, r]));
   const of = (task: string, enabled: boolean, intervalHours: number) => ({ started_at: null, finished_at: null, succeeded_at: null, error: null, result: null, ...rows.get(task), task, enabled, intervalHours });
   return [
-    { ...of('backup', !!config.backupDir, config.backupIntervalHours), keep: config.backupKeep },
+    { ...of('backup', !!config.backupDir, config.backupIntervalHours), keep: config.backupKeep, copy: await backupCopyState(config) },
     of('retention', config.retentionIntervalHours > 0, config.retentionIntervalHours),
     of('diagnostics', true, 1),
     of('integrity', true, 24),
@@ -139,11 +184,17 @@ export async function maintenanceStatus({ db, config }: Pick<Deps, 'db' | 'confi
 }
 
 /** Refuses a backup folder that would be copied into itself, or that cannot be written. */
-export async function backupDirProblem(config: Pick<Config, 'backupDir' | 'dataDir' | 'scriptsDir'>): Promise<string | null> {
+export async function backupDirProblem(config: Pick<Config, 'backupDir' | 'dataDir' | 'scriptsDir'> & Partial<Pick<Config, 'backupCopyDir'>>): Promise<string | null> {
   if (!config.backupDir) return null;
   for (const copied of [path.join(config.dataDir, 'objects'), config.scriptsDir]) {
     const rel = path.relative(copied, config.backupDir);
     if (!rel.startsWith('..') && !path.isAbsolute(rel)) return `BACKUP_DIR must not be inside ${copied}, which is part of every backup`;
+  }
+  if (config.backupCopyDir) {
+    const inside = (parent: string, child: string) => { const rel = path.relative(parent, child); return !rel.startsWith('..') && !path.isAbsolute(rel); };
+    for (const other of [config.backupDir, path.join(config.dataDir, 'objects'), config.scriptsDir]) {
+      if (inside(other, config.backupCopyDir) || inside(config.backupCopyDir, config.backupDir)) return `BACKUP_COPY_DIR must be apart from ${other}`;
+    }
   }
   try {
     await mkdir(config.backupDir, { recursive: true });

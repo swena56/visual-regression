@@ -78,6 +78,8 @@ services:
       NOTIFY_RUNS: ${NOTIFY_RUNS:-scheduled}
       # Automatic backups, for example BACKUP_DIR=/data/backups. Copy them off this machine as well.
       BACKUP_DIR: ${BACKUP_DIR:-}
+      # A second folder for a copy of each backup. Mount another disk or machine there, for example in docker-compose.override.yml.
+      BACKUP_COPY_DIR: ${BACKUP_COPY_DIR:-}
       BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
       BACKUP_KEEP: ${BACKUP_KEEP:-7}
       # Hours between automatic clean-ups of runs past their project's retention period. 0 leaves clean-up to you.

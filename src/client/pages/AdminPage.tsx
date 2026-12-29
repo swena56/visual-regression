@@ -10,8 +10,14 @@ interface RetentionPreview {
   projects: { project: string; runs: number; oldest: string; newest: string }[];
   sampleRuns: { id: string; project: string; finishedAt: string }[];
 }
-interface Maintenance { task: 'backup' | 'retention' | 'diagnostics' | 'integrity'; enabled: boolean; intervalHours: number; keep?: number; succeeded_at: string | null; error: string | null; result: string | null }
+interface Maintenance { task: 'backup' | 'retention' | 'diagnostics' | 'integrity'; enabled: boolean; intervalHours: number; keep?: number; copy?: 'none' | 'missing' | 'same_disk' | 'ok'; succeeded_at: string | null; error: string | null; result: string | null }
 interface Notifications { enabled: boolean; runs: 'scheduled' | 'all'; format: 'json' | 'slack'; signed: boolean; last_sent: string | null; waiting: number; given_up: number; error: string | null }
+const COPY = {
+  none: <>Backups are kept in one place only. Set <code>BACKUP_COPY_DIR</code> to a folder on another disk or machine to get a copy of each.</>,
+  missing: <>The folder in <code>BACKUP_COPY_DIR</code> is not there, so backups are not copied. Is the other disk connected?</>,
+  same_disk: <>The folder in <code>BACKUP_COPY_DIR</code> is on the same disk as the backups, so losing that disk loses both.</>,
+  ok: <>Each backup is copied to another disk.</>,
+};
 const TASKS: Record<Maintenance['task'], string> = { backup: 'Backup', retention: 'Clean-up', diagnostics: 'Removal of expired diagnostic files', integrity: 'Check of the reference images' };
 interface Integrity { checked: number; broken: { headId: string; project: string; scenario: string; key: string; viewport: string; revision: number; problem: string }[] }
 const ROLES = ['viewer', 'editor', 'reviewer', 'admin'] as const;
@@ -168,6 +174,7 @@ export function AdminPage({ open, onSignedIn, onError }: { open: boolean; onSign
                 {m.enabled
                   ? <>every {plural(m.intervalHours, 'hour')}{m.keep ? `, keeping ${m.keep}` : ''}. <span className="text-muted">Last success: {when(m.succeeded_at)}{m.result ? ` (${m.result})` : ''}</span></>
                   : <span className="text-muted">is off. Set <code>{m.task === 'backup' ? 'BACKUP_DIR' : 'RETENTION_INTERVAL_HOURS'}</code> on the server to turn it on.</span>}
+                {m.task === 'backup' && m.enabled && m.copy && <Notice tone={m.copy === 'ok' ? 'info' : 'warn'} className="mt-1">{COPY[m.copy]} <code>SECRET_KEY</code> is never in a backup: keep it somewhere else, or stored passwords are lost.</Notice>}
                 {m.enabled && m.error && <Notice tone="bad" className="mt-1">The last attempt failed: {m.error}</Notice>}
               </li>
             ))}

@@ -129,6 +129,44 @@ export async function restoreFrom(db: Db, dir: string, dirs: { objectsDir: strin
   return manifest;
 }
 
+/**
+ * Reads a finished backup back: every table against its checksum and row count, every image against its name, which is the
+ * fingerprint of its content, and every image the tables speak of. A clean-up on another server may delete images between
+ * the tables and the files; `stillExist` tells which of the absent ones should be there. Returns what is wrong, in words; nothing when it is intact.
+ */
+export async function backupProblems(dir: string, stillExist: (shas: string[]) => Promise<string[]> = async (shas) => shas): Promise<string[]> {
+  const problems: string[] = [];
+  let manifest: Manifest;
+  try {
+    manifest = JSON.parse(await readFile(path.join(dir, 'manifest.json'), 'utf8')) as Manifest;
+  } catch (err) { return [`its manifest cannot be read (${(err as Error).message})`]; }
+  const known: string[] = [];
+  for (const [table, expected] of Object.entries(manifest.tables)) {
+    try {
+      if (await fileSha(tableFile(dir, table)) !== expected.sha256) { problems.push(`table ${table} is damaged`); continue; }
+      let rows = 0;
+      for await (const row of readRows(tableFile(dir, table))) { rows++; if (table === 'artifacts') known.push(String(row.sha256)); }
+      if (rows !== expected.rows) problems.push(`table ${table} has ${rows} rows instead of ${expected.rows}`);
+    } catch (err) { problems.push(`table ${table} cannot be read (${(err as Error).message})`); }
+  }
+  const good = new Set<string>();
+  const bad: string[] = [];
+  const objects = path.join(dir, 'objects');
+  if (await exists(objects)) {
+    for (const e of await readdir(objects, { recursive: true, withFileTypes: true })) {
+      if (!e.isFile()) continue;
+      if (await fileSha(path.join(e.parentPath, e.name)).catch(() => '') === e.name) good.add(e.name);
+      else bad.push(e.name);
+    }
+  }
+  const absent = known.filter((sha) => !good.has(sha) && !bad.includes(sha));
+  const missing = absent.length ? await stillExist(absent) : [];
+  const list = (shas: string[]) => `${shas.slice(0, 3).map((s) => s.slice(0, 12)).join(', ')}${shas.length > 3 ? ', …' : ''}`;
+  if (bad.length) problems.push(`${bad.length} image(s) are damaged: ${list(bad)}`);
+  if (missing.length) problems.push(`${missing.length} image(s) are missing: ${list(missing)}`);
+  return problems;
+}
+
 const tableFile = (dir: string, table: string) => path.join(dir, 'tables', `${table}.json`);
 
 async function fileSha(file: string): Promise<string> {

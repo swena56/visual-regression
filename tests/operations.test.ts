@@ -11,7 +11,8 @@ import { buildApp } from '../src/server/app.js';
 import { config as baseConfig, type Config } from '../src/server/config.js';
 import { RecorderManager } from '../src/server/recorder/session.js';
 import { reportCommitStatuses } from '../src/server/services/commitStatus.js';
-import { automaticBackup, backupDirProblem, maintenanceStatus, maintenanceTasks, runIfDue } from '../src/server/services/maintenance.js';
+import { backupProblems } from '../src/server/services/backup.js';
+import { automaticBackup, backupCopyState, backupDirProblem, maintenanceStatus, maintenanceTasks, runIfDue } from '../src/server/services/maintenance.js';
 import { promoteCaptures } from '../src/server/services/references.js';
 import { runDueSchedules } from '../src/server/services/schedules.js';
 import { ArtifactStore } from '../src/server/storage/artifacts.js';
@@ -190,6 +191,44 @@ describe('automatic tasks', () => {
     expect(await runIfDue(t.db, retention, log)).toBe(false);
     expect(await runIfDue(t.db, backup, log)).toBe(true);
     expect((await call('GET', '/api/maintenance')).json()[0]).toMatchObject({ error: null, result: expect.stringContaining('auto-') });
+  });
+
+  it('read a backup back, and keep a damaged one apart from the good ones', async () => {
+    const dir = path.join(config.dataDir, 'checked');
+    const own = { ...config, backupDir: dir };
+    const at = (day: number) => new Date(`2026-02-0${day}T00:00:00Z`);
+    const { sha256 } = await store.put(Buffer.from('an image'));
+    await t.db.query('INSERT INTO artifacts (sha256, mime, size_bytes) VALUES ($1, $2, 8) ON CONFLICT DO NOTHING', [sha256, 'image/png']);
+    expect(await automaticBackup({ db: t.db, config: own }, at(1))).toContain('read back and intact');
+    await writeFile(store.pathFor(sha256), 'damaged!');
+    for (const day of [2, 3]) await expect(automaticBackup({ db: t.db, config: own }, at(day))).rejects.toThrow(`1 image(s) are damaged: ${sha256.slice(0, 12)}`);
+    expect((await readdir(dir)).sort()).toEqual(['auto-20260201T000000Z', 'auto-20260203T000000Z.damaged']);
+    await rm(store.pathFor(sha256));
+    await expect(automaticBackup({ db: t.db, config: own }, at(4))).rejects.toThrow('1 image(s) are missing');
+    await store.put(Buffer.from('an image'));
+    await automaticBackup({ db: t.db, config: own }, at(5));
+    expect(await backupProblems(path.join(dir, 'auto-20260205T000000Z'))).toEqual([]);
+    await writeFile(path.join(dir, 'auto-20260205T000000Z', 'tables', 'projects.json'), '[]');
+    expect(await backupProblems(path.join(dir, 'auto-20260205T000000Z'))).toEqual(['table projects is damaged']);
+    await t.db.query('DELETE FROM artifacts WHERE sha256 = $1', [sha256]);
+  });
+
+  it('copy each backup to a second folder, and do not pile up new ones while that is away', async () => {
+    const own = { ...config, backupDir: path.join(config.dataDir, 'first'), backupCopyDir: path.join(config.dataDir, 'second') };
+    const at = (hour: number) => new Date(Date.UTC(2026, 2, 1, hour));
+    for (const hour of [0, 1, 2]) await expect(automaticBackup({ db: t.db, config: own }, at(hour))).rejects.toThrow('is not there');
+    expect(await readdir(own.backupDir)).toEqual(['auto-20260301T000000Z']);
+    expect(await backupCopyState(own)).toBe('missing');
+    await mkdir(own.backupCopyDir);
+    expect(await automaticBackup({ db: t.db, config: own }, at(3))).toContain('copied to');
+    expect(await readdir(own.backupCopyDir)).toEqual(['auto-20260301T000000Z']);
+    expect(await backupProblems(path.join(own.backupCopyDir, 'auto-20260301T000000Z'))).toEqual([]);
+    expect(await backupCopyState(own)).toBe('same_disk');
+    expect(await backupCopyState(config)).toBe('none');
+    for (const hour of [24, 48]) await automaticBackup({ db: t.db, config: own }, at(hour));
+    expect((await readdir(own.backupCopyDir)).sort()).toEqual(['auto-20260302T000000Z', 'auto-20260303T000000Z']);
+    expect(await backupDirProblem({ ...own, backupCopyDir: path.join(own.backupDir, 'x') })).toContain('must be apart');
+    expect(await backupDirProblem(own)).toBeNull();
   });
 
   it('refuse a backup folder inside what is backed up', async () => {

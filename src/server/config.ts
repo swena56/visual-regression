@@ -59,6 +59,7 @@ export function loadConfig(env: Env) {
   const tlsCertFile = env.TLS_CERT_FILE || undefined;
   const tlsKeyFile = env.TLS_KEY_FILE || undefined;
   if (!tlsCertFile !== !tlsKeyFile) problems.push('set both TLS_CERT_FILE and TLS_KEY_FILE to serve HTTPS');
+  if (env.BACKUP_COPY_DIR && !env.BACKUP_DIR) problems.push('BACKUP_COPY_DIR needs BACKUP_DIR, which turns automatic backups on');
   const host = env.HOST || '127.0.0.1';
 
   const loaded = {
@@ -131,6 +132,8 @@ export function loadConfig(env: Env) {
     retentionIntervalHours: int('RETENTION_INTERVAL_HOURS', 0, 0, 8760),
     /** Automatic backups: a folder, how often, and how many to keep. Off while BACKUP_DIR is empty. */
     backupDir: env.BACKUP_DIR ? path.resolve(env.BACKUP_DIR) : undefined,
+    /** A second folder, on another disk or machine, that gets a copy of every automatic backup. */
+    backupCopyDir: env.BACKUP_COPY_DIR ? path.resolve(env.BACKUP_COPY_DIR) : undefined,
     backupIntervalHours: int('BACKUP_INTERVAL_HOURS', 24, 1, 8760),
     backupKeep: int('BACKUP_KEEP', 7, 1, 1000),
   };

@@ -9,6 +9,7 @@ Runs that recover or say why not, and references that nothing can replace by acc
 - Ten clear states for a scenario run, with a new result `timed_out`, a live log, and a **Monitor** page for workers and the queue.
 - A **Diagnostics** page for every scenario run: pictures before each step, console, requests, HTML, resources, and what is different from the last time it worked.
 - Unstable pages keep the frames that differ and get advice on the cause.
+- Automatic backups are read back after writing. `BACKUP_COPY_DIR` gets a copy of each.
 - Project settings for when a page is ready, resetting test data, which hosts scenarios may reach, scenarios at the same time, and what is recorded.
 - A sandbox for every script, and in Docker a `worker` container of its own for scenarios. Scripts no longer see the server's secrets or files.
 - A project's list of hosts also covers what a script requests by itself.
