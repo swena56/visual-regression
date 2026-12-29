@@ -104,6 +104,15 @@ describe('notifications', () => {
     expect(got.map((g) => g.body)).toContainEqual({ text: 'A &lt;b&gt; &amp; c / live: 1 scenario run failed' });
   });
 
+  it('name the cause that failures share', async () => {
+    const p = await project('Causes');
+    for (const n of [2, 3]) await t.db.query(`INSERT INTO scenarios (project_id, name, script_path, viewports) VALUES ($1, $2, $3, '{desktop}')`, [p.id, `Shop ${n}`, `causes-${n}.mjs`]);
+    const run = await finished(p, 'script_failure');
+    await t.db.query(`UPDATE run_items SET error = 'net::ERR_CONNECTION_REFUSED at http://app.test/' WHERE run_id = $1`, [run]);
+    await round();
+    expect(got.map((g) => g.body)).toMatchObject([{ text: 'Causes / live: 3 scenario runs failed. All of the failures: net::ERR_CONNECTION_REFUSED at http://app.test/', cause: { count: 3 } }]);
+  });
+
   it('are sent once by two servers at the same moment', async () => {
     await finished(await project('Twice'), 'missing_reference');
     await Promise.all([round(), round()]);

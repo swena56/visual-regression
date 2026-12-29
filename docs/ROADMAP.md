@@ -69,6 +69,6 @@ Still open:
 Done on 2026-12-24: the worker container as the standard, network limits for scripts, failures by cause, and a browser kept ready. What follows, in this order:
 
 1. **Use it for two weeks with real projects.** All numbers so far come from a test bench. Watch `visual_attempts_repeated_last_hour`, `visual_item_peak_memory_megabytes`, and whether "Failures by cause" names the right cause.
-2. **Name the causes in CI and in messages.** `vr-ci.mjs` and the webhook still list failures one by one.
+2. ~~**Name the causes in CI and in messages.**~~ Done: `causes` in the verdict, one line per cause in `vr-ci.mjs`, and the main one in the webhook.
 3. **Network limits for the recorder and the step debugger**, with the same proxy.
 4. **Several workers on several machines.** They need shared scripts and images first (S3 or a network folder).

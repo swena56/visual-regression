@@ -7,7 +7,7 @@ import { SecretVariables } from '../components/SecretVariables';
 import { api, ApiError } from '../lib/api';
 import { plural } from '../lib/format';
 import { useTitle, type Navigate } from '../lib/prefs';
-import { Button, Cell, Check, EmptyState, Loading, Menu, Notice, PageHeader, Popover, Row, Select, Table, TabPanel, Tabs } from '../ui';
+import { Button, Cell, Check, EmptyState, Field, Input, Loading, Menu, Notice, PageHeader, Popover, Row, Select, Table, TabPanel, Tabs } from '../ui';
 import { NewScenarioDialog } from './NewScenarioDialog';
 import { StartWithDialog } from './StartWithDialog';
 import { ProjectInsights } from './ProjectInsights';
@@ -35,6 +35,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
   const [pagesOpen, setPagesOpen] = useState<boolean | null>(null);
   const [env, setEnv] = useState('');
   const [viewports, setViewports] = useState<string[]>([]);
+  const [preview, setPreview] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -117,7 +118,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
     onError(null);
     try {
       const r = await api<{ id: string; items: number }>(`/api/projects/${projectId}/runs`, {
-        body: { environment: env, viewports, scenarioIds, priority: 0 },
+        body: { environment: env, viewports, scenarioIds, priority: 0, ...(preview.trim() ? { baseUrl: preview.trim() } : {}) },
       });
       navigate(`/runs?id=${r.id}`);
     } catch (err) {
@@ -151,6 +152,12 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
                   ))}
                 </div>
               )}>{viewports.length === allViewports.length ? 'All viewports' : viewports.length ? viewports.join(', ') : 'No viewport'}</Popover>
+              {project.settings.previewHosts.length > 0 && (
+                <Popover label="Preview address" panel={() => (
+                  <div className="w-80 max-w-full p-3"><Field label="Test this address instead" hint={`On ${project.settings.previewHosts.join(', ')}. Blank for the environment's own.`}>
+                    <Input name="previewAddress" value={preview} onChange={(e) => setPreview(e.target.value)} placeholder="https://pr-12.preview.example.com" /></Field></div>
+                )}>{preview.trim() ? 'Preview address set' : 'Preview'}</Popover>
+              )}
               <Button variant={showPages ? 'secondary' : 'primary'} icon="runs" disabled={busy || !env || !viewports.length} onClick={() => startRun()}>Run all scenarios</Button>
             </>
           )}

@@ -338,6 +338,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       tags: z.array(z.string()).optional(),
       viewports: z.array(z.string()).optional(),
       priority: z.number().int().min(-10).max(10).default(0),
+      baseUrl: z.string().trim().min(1).max(2000).optional(),
       git: z.object({
         repository: z.string().max(200).regex(/^[A-Za-z0-9][A-Za-z0-9_-]*\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/, 'use owner/name').optional(),
         commit: z.string().regex(/^([0-9a-f]{40}|[0-9a-f]{64})$/, 'use the full commit SHA').optional(),
@@ -355,7 +356,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     const run = await withTx(db, (tx) => createRun(tx, {
       idempotencyKey,
       projectId: id, settings, environment: body.environment, scenarioIds: body.scenarioIds, tags: body.tags,
-      viewports: body.viewports, priority: body.priority, requestedBy: reviewer(req), browserKey: config.browserKey, git: body.git,
+      viewports: body.viewports, priority: body.priority, requestedBy: reviewer(req), browserKey: config.browserKey, git: body.git, baseUrl: body.baseUrl,
     }));
     reply.code(run.existing ? 200 : 201);
     return { id: run.id, items: run.items, reportsStatus: !!(config.githubToken && config.workerEnabled && body.git?.repository && body.git.commit) };

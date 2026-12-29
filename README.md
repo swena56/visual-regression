@@ -396,6 +396,10 @@ VR_TOKEN=$VR_CI_TOKEN node scripts/vr-ci.mjs --url https://vr.example.internal -
 
 **Outdated commits.** A run for another commit of the same branch cancels unfinished runs of the same project, environment and selection. The older run has no result (exit code 2). This never happens on the default branch or to runs without a commit, and can be turned off in the project settings (**Stop runs for outdated commits**). The server cannot tell which commit is newer: the run started last wins.
 
+**Preview deployments.** `--base-url https://pr-12.preview.example.com` tests that address instead of the environment's own; references and settings stay those of `--env`. Its host has to be listed under **Projects → Settings → Hosts for previews** (`previewHosts`, such as `["*.preview.example.com"]`), because the run sends sign-in details and secret variables there. Never list a domain where others can create hosts. An environment that ignores certificate errors ignores them for its previews too.
+
+Failures with a common cause are printed together, for example `12 scenario runs failed: 503 GET /api/session`.
+
 The server decides the result over the whole run (`GET /api/runs/:id/verdict`), so use the `vr-ci.mjs` that matches your server version: against an older server without that route it exits 2.
 
 A missing baseline counts as needing review, so a new capture fails the build until someone approves its reference. A GitHub Actions example:

@@ -1,3 +1,4 @@
+import { groupFailures, type CauseKind, type Evidence } from '../../shared/causes.js';
 import { FAILED_STATUSES, isFailed, isTerminal } from '../../shared/execution.js';
 import type { Severity } from '../../shared/explanation.js';
 import type { Db } from '../db/index.js';
@@ -19,6 +20,8 @@ export interface RunVerdict {
   mismatchPixels: number;
   itemCounts: Record<string, number>;
   failedItems: { scenario: string; viewport: string; status: string; error: string | null }[];
+  /** What several of the failed scenario runs have in common, largest group first. One with a cause of its own is only in `failedItems`. */
+  causes: { kind: CauseKind; text: string; items: { scenario: string; viewport: string }[] }[];
   /** Approved references this run should have captured and did not. */
   missingReferences: MissingReference[];
   /** Changes nobody has decided on, the most severe first. At most 50; `captureCounts` has the total. */
@@ -67,6 +70,21 @@ async function missingReferences(db: Db, runIds: string[]): Promise<(MissingRefe
       ORDER BY s.name, d.key, h.viewport`, [runIds])).rows;
 }
 
+/** The parts of the diagnostics that tell causes apart. All of them can be megabytes. */
+const CLUES = `jsonb_build_object('pageErrors', i.diagnostics->'pageErrors', 'failedRequests', i.diagnostics->'failedRequests', 'pageHttpErrors', i.diagnostics->'pageHttpErrors')`;
+
+function sharedCauses(items: { id: string; scenario: string; viewport: string; status: string; error: string | null; diagnostics: Evidence['diagnostics'] }[]): RunVerdict['causes'] {
+  const byId = new Map(items.map((i) => [i.id, i]));
+  return groupFailures(items.map((i) => ({ id: i.id, failed: isFailed(i.status), status: i.status, error: i.error, diagnostics: i.diagnostics }))).filter((c) => c.items.length > 1)
+    .map((c) => ({ kind: c.kind, text: c.text, items: c.items.map((id) => byId.get(id)!).map(({ scenario, viewport }) => ({ scenario, viewport })) }));
+}
+
+/** What most of a run's failures have in common, for a short message. Null when nothing is shared. */
+export async function mainCause(db: Db, runId: string): Promise<{ text: string; count: number } | null> {
+  const c = (await runVerdict(db, runId))?.causes[0];
+  return c ? { text: c.text, count: c.items.length } : null;
+}
+
 /**
  * Decides whether a run passed. Counted in the database over the whole run, so the answer never depends on how
  * many captures a client pages through. Anything not known to be good counts against the run: a status added
@@ -78,8 +96,8 @@ export async function runVerdict(db: Db, runId: string): Promise<RunVerdict | nu
   if (!run) return null;
   const captures = (await db.query<{ status: string; n: number; px: string; counted: number }>(
     'SELECT status, count(*)::int AS n, count(*) FILTER (WHERE aside IS NULL)::int AS counted, COALESCE(sum(mismatch_pixels), 0) AS px FROM captures WHERE run_id = $1 AND NOT superseded GROUP BY status ORDER BY status', [runId])).rows;
-  const items = (await db.query<{ scenario: string; viewport: string; status: string; error: string | null; retry: number; clean: boolean }>(
-    `SELECT s.name AS scenario, i.viewport, i.status, i.error, i.retry,
+  const items = (await db.query<{ id: string; scenario: string; viewport: string; status: string; error: string | null; retry: number; clean: boolean; diagnostics: Evidence['diagnostics'] }>(
+    `SELECT i.id, ${CLUES} AS diagnostics, s.name AS scenario, i.viewport, i.status, i.error, i.retry,
             NOT EXISTS (SELECT 1 FROM captures c WHERE c.run_item_id = i.id AND c.status <> 'passed') AS clean
        FROM run_items i JOIN scenarios s ON s.id = i.scenario_id
       WHERE i.run_id = $1 AND NOT i.superseded ORDER BY s.name, i.viewport`, [runId])).rows;
@@ -103,6 +121,7 @@ export async function runVerdict(db: Db, runId: string): Promise<RunVerdict | nu
     mismatchPixels: captures.reduce((sum, c) => sum + Number(c.px), 0),
     itemCounts,
     failedItems: items.filter((i) => isFailed(i.status)).map(({ scenario, viewport, status, error }) => ({ scenario, viewport, status, error })),
+    causes: sharedCauses(items),
     changes,
     setAside,
     passedOnRetry: items.filter((i) => i.retry > 0 && i.status === 'done' && i.clean).map(({ scenario, viewport, retry }) => ({ scenario, viewport, retry })),

@@ -270,6 +270,26 @@ describe('the CI script on a connection that fails', () => {
       { env: { ...process.env, VR_TOKEN: '', VR_RETRY_SECONDS: '20', ...env } }, (err, stdout, stderr) => resolve({ code: err ? Number(err.code) : 0, out: stdout + stderr }));
   });
 
+  it('prints failures with one cause together, and passes on a preview address', async () => {
+    const settings = { environments: { test: { baseUrl: 'http://app.test' } }, previewHosts: ['*.preview.test'] };
+    const projectId = (await t.db.query('INSERT INTO projects (name, settings) VALUES ($1, $2) RETURNING id', ['grouped', settings])).rows[0].id;
+    for (const n of ['a', 'b', 'c']) await t.db.query(`INSERT INTO scenarios (project_id, name, script_path) VALUES ($1, $2, $3)`, [projectId, n, `grouped-${n}.mjs`]);
+    const result = new Promise<{ code: number; out: string }>((resolve) => {
+      execFile(process.execPath, ['scripts/vr-ci.mjs', '--url', url, '--project', 'grouped', '--env', 'test', '--timeout', '40', '--base-url', 'https://pr-1.preview.test/'],
+        { env: { ...process.env, VR_TOKEN: '' } }, (err, stdout, stderr) => resolve({ code: err ? Number(err.code) : 0, out: stdout + stderr }));
+    });
+    await expect.poll(async () => (await t.db.query('SELECT base_url FROM runs WHERE project_id = $1', [projectId])).rows, { timeout: 20_000 }).toEqual([{ base_url: 'https://pr-1.preview.test' }]);
+    await t.db.query(`UPDATE run_items i SET status = 'script_failure', finished_at = now(), error = CASE s.name WHEN 'c' THEN 'the cart is empty' ELSE 'no element ' || s.id END,
+        diagnostics = CASE s.name WHEN 'c' THEN '{}'::jsonb ELSE '{"failedRequests": ["GET /api/session 503"]}'::jsonb END
+       FROM scenarios s WHERE s.id = i.scenario_id AND s.project_id = $1`, [projectId]);
+    await t.db.query(`UPDATE runs SET status = 'completed', finished_at = now() WHERE project_id = $1`, [projectId]);
+    const { code, out } = await result;
+    expect(code, out).toBe(1);
+    expect(out).toContain('2 scenario runs failed: GET /api/session 503\n    a [desktop], b [desktop]\n');
+    expect(out).toContain('script_failure: c [desktop] the cart is empty');
+    expect(out).not.toContain('no element');
+  });
+
   it('starts one run although the answer got lost, rides out a restart of the server, and reports the result', async () => {
     const settings = { environments: { test: { baseUrl: 'http://app.test' } } };
     const projectId = (await t.db.query('INSERT INTO projects (name, settings) VALUES ($1, $2) RETURNING id', ['shaky', settings])).rows[0].id;

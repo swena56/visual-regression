@@ -2,7 +2,7 @@ import { FAILED_STATUSES } from '../../shared/execution.js';
 import type { Db, Tx } from '../db/index.js';
 import type { ProjectSettingsT } from '../routes/schemas.js';
 import { appendEvents } from './events.js';
-import { testDataRequest } from './executionPolicy.js';
+import { hostAllowed, testDataRequest } from './executionPolicy.js';
 import { audit, ConflictError, ValidationError } from './references.js';
 
 /** Any query-capable handle: the pool or a transaction client. */
@@ -19,6 +19,8 @@ export interface RunRequest {
   requestedBy: string;
   browserKey: string;
   git?: GitContext;
+  /** Tested instead of the environment's address, such as a preview deployment. Its host must be one of the project's preview hosts. */
+  baseUrl?: string;
   /** Chosen by the caller. The same key again returns the run it started before instead of a second one. */
   idempotencyKey?: string;
 }
@@ -30,6 +32,17 @@ export interface GitContext { repository?: string; commit?: string; branch?: str
   baseCommits?: string[];
 }
 
+/** Checks an address given for one run. The run sends it sign-in details and secret variables, so the project has to name its host. */
+function previewAddress(settings: Pick<ProjectSettingsT, 'previewHosts'>, address: string): string {
+  if (!/^https?:\/\//i.test(address) || !URL.canParse(address)) throw new ValidationError('the preview address must be a full web address that starts with http:// or https://');
+  const u = new URL(address);
+  if (u.username || u.password || u.search || u.hash) throw new ValidationError('give the preview address without a user name, query or fragment');
+  if (!hostAllowed(u.hostname, settings.previewHosts)) {
+    throw new ValidationError(`${u.hostname} is not one of the project's preview hosts; add it in the project settings, because runs send sign-in details and secret variables there`);
+  }
+  return `${u.origin}${u.pathname}`.replace(/\/+$/, '');
+}
+
 /**
  * Creates a queued run with one item per scenario x viewport. Shared by the API and the scheduler.
  * Call inside a transaction so the run and its items appear together.
@@ -37,15 +50,16 @@ export interface GitContext { repository?: string; commit?: string; branch?: str
 export async function createRun(q: Queryable, r: RunRequest): Promise<{ id: string; items: number; existing?: boolean }> {
   const list = (v?: string[]) => (v?.length ? [...new Set(v)].sort() : null);
   const selection = JSON.stringify([list(r.scenarioIds), list(r.tags), list(r.viewports)]);
+  const preview = r.baseUrl === undefined ? null : previewAddress(r.settings, r.baseUrl);
   if (r.idempotencyKey) {
     // Held until the transaction ends, so of two identical requests at once the second one waits and then finds the run.
     await q.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`${r.projectId}:${r.idempotencyKey}`]);
     const before = (await q.query(
-      `SELECT id, environment, selection, commit_sha, (SELECT count(*)::int FROM run_items WHERE run_id = runs.id AND retry = 0) AS items
+      `SELECT id, environment, base_url, selection, commit_sha, (SELECT count(*)::int FROM run_items WHERE run_id = runs.id AND retry = 0) AS items
          FROM runs WHERE project_id = $1 AND idempotency_key = $2`, [r.projectId, r.idempotencyKey])).rows[0] as
-      { id: string; environment: string; selection: string | null; commit_sha: string | null; items: number } | undefined;
+      { id: string; environment: string; base_url: string; selection: string | null; commit_sha: string | null; items: number } | undefined;
     if (before) {
-      if (before.environment !== r.environment || before.selection !== selection || before.commit_sha !== (r.git?.commit ?? null)) {
+      if (before.environment !== r.environment || (preview !== null && before.base_url !== preview) || before.selection !== selection || before.commit_sha !== (r.git?.commit ?? null)) {
         throw new ConflictError('this Idempotency-Key was used for a different run', { runId: before.id });
       }
       return { id: before.id, items: before.items, existing: true };
@@ -53,6 +67,7 @@ export async function createRun(q: Queryable, r: RunRequest): Promise<{ id: stri
   }
   const env = r.settings.environments[r.environment];
   if (!env) throw new ValidationError(`environment "${r.environment}" is not configured for this project`);
+  const baseUrl = preview ?? env.baseUrl;
 
   const project = (await q.query('SELECT archived_at FROM projects WHERE id = $1', [r.projectId])).rows[0] as { archived_at: Date | null } | undefined;
   if (project?.archived_at) throw new ValidationError('this project is archived; restore it to run it again');
@@ -76,13 +91,13 @@ export async function createRun(q: Queryable, r: RunRequest): Promise<{ id: stri
   if (items.length === 0) throw new ValidationError('no scenario/viewport combinations match this run');
 
   // Fails here with the reason, rather than in every scenario.
-  testDataRequest(r.settings, env.baseUrl, {});
+  testDataRequest(r.settings, baseUrl, {});
   const sideBranch = r.git?.branch && r.git.branch !== r.settings.defaultBranch ? r.git.branch : '';
   const run = await q.query(
     `INSERT INTO runs (project_id, environment, base_url, status, requested_by, priority, requested_viewports, repository, commit_sha, branch, build_url,
                        baseline_branch, base_commits, selection, idempotency_key, pull_request)
      VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id`,
-    [r.projectId, r.environment, env.baseUrl, r.requestedBy, r.priority, r.viewports ?? null,
+    [r.projectId, r.environment, baseUrl, r.requestedBy, r.priority, r.viewports ?? null,
       r.git?.repository ?? null, r.git?.commit ?? null, r.git?.branch ?? null, r.git?.buildUrl ?? null,
       sideBranch, r.git?.baseCommits ?? null, selection, r.idempotencyKey ?? null, r.git?.pullRequest ? JSON.stringify(r.git.pullRequest) : null],
   );
@@ -95,7 +110,7 @@ export async function createRun(q: Queryable, r: RunRequest): Promise<{ id: stri
     );
   }
   await appendEvents(q, runId, {}, [{ kind: 'state', text: 'queued' }]);
-  await audit(q as Tx | Db, r.requestedBy, 'run.create', runId, { environment: r.environment, items: items.length });
+  await audit(q as Tx | Db, r.requestedBy, 'run.create', runId, { environment: r.environment, items: items.length, ...(preview === null ? {} : { baseUrl }) });
   // On the default branch every commit keeps its own result.
   if (sideBranch && r.git?.commit && r.settings.replaceOutdatedRuns) {
     const outdated = (await q.query(

@@ -16,11 +16,11 @@ function Part({ title, hint, children }: { title: string; hint?: ReactNode; chil
 
 /** One entry per line. */
 const lines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean);
-interface Running { ready: string; gone: string; expression: string; idle: string; readyS: string; path: string; method: string; headers: string; limited: boolean; hosts: string; parallel: string; shots: string; keepDays: string; redact: string; seedCrypto: boolean }
+interface Running { ready: string; gone: string; expression: string; idle: string; readyS: string; path: string; method: string; headers: string; limited: boolean; hosts: string; previews: string; parallel: string; shots: string; keepDays: string; redact: string; seedCrypto: boolean }
 const runningOf = (s: Settings): Running => ({
   ready: s.readiness.waitFor.join('\n'), gone: s.readiness.waitForHidden.join('\n'), expression: s.readiness.waitForExpression ?? '', idle: String(s.readiness.networkIdleMs), readyS: String(s.readiness.timeoutMs / 1000),
   path: s.testData?.path ?? '', method: s.testData?.method ?? 'POST', headers: Object.entries(s.testData?.headers ?? {}).map(([k, v]) => `${k}: ${v}`).join('\n'),
-  limited: s.network.mode === 'allowlist', hosts: s.network.allowedHosts.join('\n'), parallel: s.maxParallel ? String(s.maxParallel) : '',
+  limited: s.network.mode === 'allowlist', hosts: s.network.allowedHosts.join('\n'), previews: s.previewHosts.join('\n'), parallel: s.maxParallel ? String(s.maxParallel) : '',
   shots: s.diagnostics.stepScreenshots, keepDays: String(s.diagnostics.keepDays), redact: s.diagnostics.redact.join('\n'), seedCrypto: s.seedCrypto,
 });
 
@@ -130,7 +130,7 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
       if (!(readySeconds >= 0.5 && readySeconds <= 120)) throw new Error('the time to get ready must be 0.5 to 120 seconds');
       const { testData: _t, maxParallel: _m, ...kept } = project.settings;
       const execution = {
-        seedCrypto: running.seedCrypto,
+        seedCrypto: running.seedCrypto, previewHosts: lines(running.previews),
         readiness: { waitFor: lines(running.ready), waitForHidden: lines(running.gone), networkIdleMs: inRange(running.idle, [0, 10_000], 'the quiet time of the network'), timeoutMs: Math.round(readySeconds * 1000), ...(running.expression.trim() ? { waitForExpression: running.expression.trim() } : {}) },
         network: { mode: running.limited ? 'allowlist' : 'open', allowedHosts: lines(running.hosts) },
         diagnostics: { stepScreenshots: running.shots, keepDays: inRange(running.keepDays, [1, 365], 'the days to keep pictures'), redact: lines(running.redact) },
@@ -179,6 +179,9 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
           </div>
         ))}
         <Button size="sm" icon="plus" onClick={() => setEnvs([...envs, { name: '', baseUrl: '' }])}>Add environment</Button>
+        <Field label="Hosts for previews (optional)" hint="One per line, such as *.preview.example.com. A run may then test an address on them instead of the environment's own, from CI with --base-url. It sends sign-in details and secret variables there, so list only hosts of your own.">
+          <Textarea name="previewHosts" rows={2} className="mono" value={running.previews} onChange={(e) => change({ previews: e.target.value })} spellCheck={false} />
+        </Field>
       </Part>
       <Part title="Screen sizes" hint="Scenarios are captured at the sizes they list. Existing references belong to a size's name.">
         {screens.map((v, i) => {

@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import type { Config } from '../config.js';
 import type { Db } from '../db/index.js';
 import { withTx } from '../db/index.js';
-import { runOutcomes, type RunOutcome } from './verdict.js';
+import { mainCause, runOutcomes, type RunOutcome } from './verdict.js';
 
 export type NotifyConfig = Pick<Config, 'notifyWebhookUrl' | 'notifyWebhookSecret' | 'notifyFormat' | 'notifyRuns' | 'publicUrl'>;
 
@@ -15,6 +15,8 @@ export interface Payload {
   environment?: string;
   run?: { id: string } & RunOutcome;
   error?: string;
+  /** What most of the failed scenario runs have in common. */
+  cause?: { text: string; count: number };
 }
 
 /** With the pauses below this keeps trying for about nine hours, long enough for a receiver that is down overnight. */
@@ -57,9 +59,11 @@ export async function queueNotifications(db: Db, config: NotifyConfig): Promise<
       const outcome = outcomes.get(r.id);
       const what = outcome && problem(outcome);
       if (!what) continue;
+      const cause = outcome!.failed > 1 ? await mainCause(db, r.id) : null;
+      const why = cause ? `. ${cause.count === outcome!.failed ? 'All' : cause.count} of the failures: ${cause.text.slice(0, 300)}` : '';
       messages.push({
         event: 'run.needs_attention',
-        payload: { text: `${r.project} / ${r.environment}: ${what}`, ...link(`/runs?id=${r.id}`), project: r.project, environment: r.environment, run: { id: r.id, ...outcome } },
+        payload: { text: `${r.project} / ${r.environment}: ${what}${why}`, ...link(`/runs?id=${r.id}`), project: r.project, environment: r.environment, run: { id: r.id, ...outcome }, ...(cause ? { cause } : {}) },
       });
     }
 

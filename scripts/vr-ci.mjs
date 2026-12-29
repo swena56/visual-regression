@@ -11,6 +11,9 @@
 // it reports the result on the commit. --no-wait then starts the run and exits 0 at once; make the commit status a
 // required check, because the job itself no longer says anything about the result.
 //
+// --base-url <address> tests a preview deployment instead of the environment's own address. Its host has to be on the project's
+// list of preview hosts. References and settings are those of --env.
+//
 // --retry-failed <n> repeats scenario runs that failed or were unstable, up to n times. Visual changes are never repeated.
 //
 // A connection that drops for a moment does not end the job: requests are repeated for up to two minutes. Starting a run
@@ -135,9 +138,10 @@ async function once(method, path, body, headers) {
 }
 
 if (!url || !args.project || !args.env) {
-  fail('usage: vr-ci.mjs --url <server> --project <name> --env <environment> [--tags a,b] [--timeout seconds] [--commit sha] [--branch name] [--repository owner/name] [--retry-failed n] [--no-wait]');
+  fail('usage: vr-ci.mjs --url <server> --project <name> --env <environment> [--tags a,b] [--timeout seconds] [--commit sha] [--branch name] [--repository owner/name] [--retry-failed n] [--base-url address] [--no-wait]');
 }
 
+if (args['base-url'] === true) fail('--base-url needs an address, such as https://pr-12.preview.example.com');
 const retries = args['retry-failed'] === undefined ? 0 : Number(args['retry-failed']);
 if (!Number.isInteger(retries) || retries < 0) fail('--retry-failed needs a whole number, such as 1');
 if (retries && args['no-wait']) fail('--retry-failed has to wait for the result, so it cannot be used with --no-wait');
@@ -148,11 +152,12 @@ try {
   if (!project) fail(`no project named "${args.project}"`);
 
   const body = { environment: args.env };
+  if (typeof args['base-url'] === 'string') body.baseUrl = args['base-url'];
   if (typeof args.tags === 'string') body.tags = args.tags.split(',').map((t) => t.trim()).filter(Boolean);
   const git = gitContext(process.env);
   if (git) body.git = { ...git, baseCommits: baseCommits(git, project.settings.defaultBranch ?? 'main') };
   const started = await api('POST', `/api/projects/${project.id}/runs`, body, { again: true, headers: { 'Idempotency-Key': randomUUID() } });
-  console.log(`started run ${started.id} (${started.items} item(s)) on ${args.env}${git?.commit ? ` for ${git.commit.slice(0, 12)}` : ''}`);
+  console.log(`started run ${started.id} (${started.items} item(s)) on ${body.baseUrl ?? args.env}${git?.commit ? ` for ${git.commit.slice(0, 12)}` : ''}`);
   if (args['no-wait']) {
     // Without a commit status nobody would ever learn the result.
     if (!started.reportsStatus) fail('--no-wait needs a server with GITHUB_TOKEN set, plus a repository and a commit; the run was started but its result will not be reported');
@@ -186,7 +191,15 @@ try {
   }
   for (const p of result.passedOnRetry ?? []) console.log(`  passed on retry ${p.retry}: ${p.scenario} [${p.viewport}]`);
   for (const a of result.setAside ?? []) console.log(`  set aside until ${a.until}: ${a.scenario} / ${a.key} [${a.viewport}] ${a.status}, does not count (${a.reason})`);
-  for (const i of result.failedItems) console.log(`  ${i.status}: ${i.scenario} [${i.viewport}] ${i.error ?? ''}`);
+  // Failures with one cause take one line. An older server does not name causes.
+  const grouped = new Set();
+  const label = (i) => `${i.scenario} [${i.viewport}]`;
+  for (const c of result.causes ?? []) {
+    c.items.forEach((i) => grouped.add(label(i)));
+    console.log(`  ${c.items.length} scenario runs failed: ${c.text}`);
+    console.log(`    ${c.items.slice(0, 5).map(label).join(', ')}${c.items.length > 5 ? ` and ${c.items.length - 5} more` : ''}`);
+  }
+  for (const i of result.failedItems.filter((x) => !grouped.has(label(x)))) console.log(`  ${i.status}: ${label(i)} ${i.error ?? ''}`);
   for (const m of result.missingReferences ?? []) console.log(`  not captured: ${m.scenario} / ${m.key} [${m.viewport}]`);
   if (result.missingReferences?.length) console.log('  If these pages were removed on purpose, retire them on the run page (details link below).');
   console.log(`verdict: ${result.verdict}${result.reasons.length ? ` (${result.reasons.join('; ')})` : ''}`);

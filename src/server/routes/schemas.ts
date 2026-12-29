@@ -87,6 +87,8 @@ export const ProjectSettings = z.object({
   }).optional(),
   /** Which hosts the browser may reach. The environment's own host always is. */
   network: z.object({ mode: z.enum(['open', 'allowlist']).default('open'), allowedHosts: z.array(HostPattern).max(100).default([]) }).prefault({}),
+  /** Hosts a run may use instead of its environment's address. They receive the sign-in details and secret variables. */
+  previewHosts: z.array(HostPattern).max(50).default([]),
   /** Scenario runs of this project at the same time, over all workers. Unset: as many as the workers take. */
   maxParallel: z.number().int().min(1).max(100).optional(),
   /** What is recorded about a scenario that fails or does not settle, and for how long. */

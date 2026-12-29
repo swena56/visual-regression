@@ -25,6 +25,19 @@ export async function signInWithProfile(page: Page, profile: AuthProfile, passwo
 }
 
 /**
+ * The profile for a run on another address than its environment's. What it says about the environment's own site then holds
+ * for the other address; what it says about other hosts, such as an identity provider, stays.
+ */
+export function profileAt<P extends AuthProfile>(profile: P, from: string, to: string): P {
+  const move = (url: string) => {
+    if (!URL.canParse(url) || new URL(url).origin !== new URL(from).origin) return url;
+    const u = new URL(url);
+    return `${new URL(to).origin}${u.pathname}${u.search}${u.hash}`;
+  };
+  return { ...profile, loginUrl: move(profile.loginUrl), ...(profile.cookieUrl ? { cookieUrl: move(profile.cookieUrl) } : {}) };
+}
+
+/**
  * Session profile: sets the cookies captured from a cURL command for the host it was sent to.
  * `secret` is the decrypted JSON cookie list. Cookie values are never logged or put in errors.
  */

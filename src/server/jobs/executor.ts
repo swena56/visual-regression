@@ -3,7 +3,8 @@ import type { TraceEvent } from '../../shared/explanation.js';
 import type { Phase } from '../../shared/execution.js';
 import { adviseUnstable } from '../capture/advice.js';
 import { keepArtifact, saveDiagnosticFiles, type DiagnosticFile } from '../services/diagnostics.js';
-import { allowedHosts, testDataRequest } from '../services/executionPolicy.js';
+import { profileAt } from '../capture/login.js';
+import { allowedHosts, hostAllowed, testDataRequest } from '../services/executionPolicy.js';
 import { NO_PROGRESS, type Progress } from './progress.js';
 import { watchResources, type Usage } from './processTree.js';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -111,6 +112,8 @@ export async function executeRunItem(deps: Deps, item: RunItemRow, signal: Abort
   progress.redactWith((s) => scrubText(redact(s)));
   const recorder = new CheckpointRecorder(deps, item, settings, revisionOf(script, start?.source), redact, { branch: row.baseline_branch, baseCommits: row.base_commits });
   const hosts = allowedHosts(settings, row.base_url);
+  /** The environment's own address, when this run is of a preview. An environment that was changed since is no preview. */
+  const usual = hostAllowed(new URL(row.base_url).hostname, settings.previewHosts) ? settings.environments[row.environment]?.baseUrl : undefined;
   const job: ScenarioJob = {
     scriptFile,
     start,
@@ -126,7 +129,7 @@ export async function executeRunItem(deps: Deps, item: RunItemRow, signal: Abort
     env: { ...settings.env, ...secrets, BASE_URL: row.base_url, ENVIRONMENT: row.environment, VIEWPORT: item.viewport },
     timeoutMs: settings.scriptTimeoutMs,
     policy: { ...DEFAULT_STABILITY, ...settings.stability },
-    authProfiles: Object.fromEntries(Object.entries(settings.authProfiles).map(([name, { passwordCipher: _c, ...p }]) => [name, p])),
+    authProfiles: Object.fromEntries(Object.entries(settings.authProfiles).map(([name, { passwordCipher: _c, ...p }]) => [name, usual && usual !== row.base_url ? profileAt(p, usual, row.base_url) : p])),
     chromiumPath: config.chromiumPath,
     readiness: settings.readiness,
     allowedHosts: hosts,
