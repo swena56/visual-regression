@@ -7,10 +7,20 @@ const pattern = z.string().min(1).max(300).refine((p) => { try { new RegExp(p); 
 /** A host name, optionally with a leading "*.", or an address. Nothing else: these become switches of the browser. */
 export const HostPattern = z.string().trim().toLowerCase().max(253).regex(/^(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$|^\[[0-9a-f:.]+\]$/, 'use a host name such as cdn.example.com or *.example.com');
 
+const isLocale = (tag: string) => { try { return Intl.getCanonicalLocales(tag).length === 1; } catch { return false; } };
+
+/** A screen size, and what belongs to that screen: "desktop dark" is a size of its own, with its own references. */
 export const ViewportSchema = z.object({
   width: z.number().int().min(160).max(7680),
   height: z.number().int().min(160).max(4320),
-});
+  /** The look the page is asked for (prefers-color-scheme). Light when left out. */
+  colorScheme: z.enum(['light', 'dark']).optional(),
+  /** Language and formats, in place of the project's. */
+  locale: z.string().trim().max(40).refine(isLocale, 'use a language tag such as de-DE').optional(),
+  /** Pixels of the image per pixel of the page, such as 2 for a high-density screen. */
+  pixelRatio: z.number().min(1).max(3).optional(),
+}).refine((v) => v.width * (v.pixelRatio ?? 1) <= 7680 && v.height * (v.pixelRatio ?? 1) <= 4320,
+  { path: ['pixelRatio'], message: 'width and height times the pixel ratio must stay within 7680×4320' });
 
 /**
  * Reusable sign-in profile.

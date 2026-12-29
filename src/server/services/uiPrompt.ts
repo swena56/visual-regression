@@ -24,6 +24,8 @@ export interface UiPromptCapture {
   mask_regions: { selector: string; x: number; y: number; width: number; height: number }[];
   current_sha256: string | null; reference_sha256: string | null; diff_sha256: string | null;
   review_comment: string | null;
+  /** How the page was drawn. */
+  screen?: { pixelRatio?: number; colorScheme?: string; locale?: string } | null;
 }
 
 export interface UiPromptResult {
@@ -46,6 +48,8 @@ function describeContext(c: UiPromptCapture): string {
     `Scenario: ${c.scenario_name} / checkpoint "${c.key}"`,
     `Viewport: ${c.viewport}${c.width && c.height ? ` (${c.width}×${c.height} px screenshot)` : ''}`,
   ];
+  if (c.screen?.colorScheme === 'dark') lines.push('Colour scheme: dark (prefers-color-scheme)');
+  if ((c.screen?.pixelRatio ?? 1) !== 1) lines.push(`Pixel ratio: ${c.screen!.pixelRatio}. Divide positions and sizes in the screenshot by it to get CSS pixels.`);
   if (c.base_url) lines.push(`Page under test: ${c.base_url}${c.environment ? ` (environment "${c.environment}")` : ''}`);
   if (c.mismatch_pct !== null) {
     lines.push(`Visual comparison: ${c.mismatch_pixels?.toLocaleString('en-US') ?? '?'} changed pixels (${c.mismatch_pct.toFixed(3)}%) against the approved reference.`);

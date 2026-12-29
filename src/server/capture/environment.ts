@@ -1,3 +1,5 @@
+import type { ColorScheme } from './engine.js';
+
 /** Everything outside the page that decides how it is drawn. Kept with each capture and with the reference made from it. */
 export interface CaptureEnvironment {
   /** Such as "Chrome/160.0.8195.19". */
@@ -8,6 +10,8 @@ export interface CaptureEnvironment {
   width: number;
   height: number;
   pixelRatio: number;
+  /** Left out by versions before 1.1, which always used light. */
+  colorScheme?: ColorScheme;
   timezone: string;
   locale: string;
   frozenTime: string | null;
@@ -15,7 +19,7 @@ export interface CaptureEnvironment {
 }
 
 const NAMES: Record<keyof CaptureEnvironment, string> = {
-  browser: 'browser', platform: 'operating system', fonts: 'installed fonts', width: 'screen width', height: 'screen height', pixelRatio: 'pixel ratio',
+  browser: 'browser', platform: 'operating system', fonts: 'installed fonts', width: 'screen width', height: 'screen height', pixelRatio: 'pixel ratio', colorScheme: 'colour scheme',
   timezone: 'time zone', locale: 'locale', frozenTime: 'fixed clock', randomSeed: 'random seed',
 };
 const show = (v: unknown) => (v === null || v === undefined ? 'none' : String(v));
@@ -26,6 +30,7 @@ const show = (v: unknown) => (v === null || v === undefined ? 'none' : String(v)
  */
 export function environmentChanges(reference: Partial<CaptureEnvironment> | null | undefined, current: Partial<CaptureEnvironment> | null | undefined): string[] {
   if (!reference || !current) return [];
+  [reference, current] = [{ colorScheme: 'light', ...reference }, { colorScheme: 'light', ...current }];
   return (Object.keys(NAMES) as (keyof CaptureEnvironment)[])
     .filter((k) => k in reference && k in current && reference[k] !== current[k] && !(k === 'fonts' && (!reference.fonts || !current.fonts)))
     .map((k) => (k === 'fonts' ? 'the installed fonts differ' : `${NAMES[k]}: ${show(reference[k])} → ${show(current[k])}`));

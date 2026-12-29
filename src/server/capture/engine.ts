@@ -6,7 +6,14 @@ export interface Viewport {
   name: string;
   width: number;
   height: number;
+  /** What the page is told the person prefers. Light when left out. */
+  colorScheme?: ColorScheme;
+  /** Used in place of the project's. */
+  locale?: string;
+  /** Pixels of the image per pixel of the page, 1 when left out. */
+  pixelRatio?: number;
 }
+export type ColorScheme = 'light' | 'dark';
 
 export interface PageSetup {
   viewport: Viewport;
@@ -123,9 +130,6 @@ function determinismScript(seed: number | undefined, frozenTime: string | undefi
   return seedPart + timePart;
 }
 
-/** Device pixel ratio every capture is taken at. Recorded with each capture so reviewers see the real value. */
-export const DEVICE_SCALE_FACTOR = 1;
-
 /** Number and date formatting, navigator.language and the Accept-Language header all follow the project's locale. */
 async function emulateLocale(page: Page, locale: string): Promise<void> {
   const base = locale.split('-')[0];
@@ -146,11 +150,12 @@ export async function configurePage(page: Page, setup: PageSetup): Promise<void>
   await page.setViewport({
     width: setup.viewport.width,
     height: setup.viewport.height,
-    deviceScaleFactor: DEVICE_SCALE_FACTOR,
+    deviceScaleFactor: setup.viewport.pixelRatio ?? 1,
   });
   await page.emulateTimezone(setup.timezone);
   await emulateLocale(page, setup.locale);
-  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  // One call for both: each call replaces what the one before it set.
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }, { name: 'prefers-color-scheme', value: setup.viewport.colorScheme ?? 'light' }]);
   const script = determinismScript(setup.randomSeed, setup.frozenTime, setup.seedCrypto ?? false);
   if (script) await page.evaluateOnNewDocument(script);
 }
@@ -236,10 +241,10 @@ export async function applyStabilizingStyles(page: Page): Promise<void> {
   });
 }
 
-/** A painted mask in page (document) coordinates, kept with the capture so reviewers can see what was excluded. */
+/** A painted mask, kept with the capture so reviewers can see what was excluded. In page (document) coordinates until `onImage`. */
 export interface MaskRect { selector: string; x: number; y: number; width: number; height: number }
 
-/** Paints configured masks as solid boxes and returns the rectangles that were painted. */
+/** Paints configured masks as solid boxes and returns the rectangles that were painted, not rounded. */
 export async function paintMasks(page: Page, selectors: string[]): Promise<MaskRect[]> {
   if (!selectors.length) return [];
   return page.evaluate((sels, color) => {
@@ -255,12 +260,17 @@ export async function paintMasks(page: Page, selectors: string[]): Promise<MaskR
         box.style.cssText = `position:absolute;z-index:2147483647;pointer-events:none;background:${color};`
           + `left:${x}px;top:${y}px;width:${r.width}px;height:${r.height}px;`;
         document.body.appendChild(box);
-        out.push({ selector: sel, x: Math.round(x), y: Math.round(y), width: Math.round(r.width), height: Math.round(r.height) });
+        out.push({ selector: sel, x, y, width: r.width, height: r.height });
       }
     }
     return out;
   }, selectors, MASK_COLOR);
 }
+
+/** Rectangles of the page as whole pixels of its image. */
+export const onImage = (rects: MaskRect[], pixelRatio: number): MaskRect[] => rects.map((m) => ({
+  selector: m.selector, x: Math.round(m.x * pixelRatio), y: Math.round(m.y * pixelRatio), width: Math.round(m.width * pixelRatio), height: Math.round(m.height * pixelRatio),
+}));
 
 /** Paints masks and returns how many boxes were painted (the value user scripts see). */
 export async function applyMasks(page: Page, selectors: string[]): Promise<number> {

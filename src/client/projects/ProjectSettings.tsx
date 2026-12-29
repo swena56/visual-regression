@@ -3,8 +3,8 @@ import { confirmDialog } from '../components/Dialogs';
 import { CheckAddress } from '../components/CheckAddress';
 import { api, ApiError } from '../lib/api';
 import { plural } from '../lib/format';
-import { Button, Check, Field, IconButton, Input, Select, Textarea } from '../ui';
-import type { ProjectDetail, Settings } from './types';
+import { Button, Check, Field, IconButton, Input, Popover, Select, Textarea } from '../ui';
+import { screenTraits, type ProjectDetail, type ScreenSize, type Settings } from './types';
 
 function Part({ title, hint, children }: { title: string; hint?: ReactNode; children: ReactNode }) {
   return (
@@ -25,7 +25,10 @@ const runningOf = (s: Settings): Running => ({
   shots: s.diagnostics.stepScreenshots, keepDays: String(s.diagnostics.keepDays), redact: s.diagnostics.redact.join('\n'), seedCrypto: s.seedCrypto,
 });
 
-interface Screen { name: string; width: string; height: string }
+interface Screen { name: string; width: string; height: string; dark: boolean; ratio: string; locale: string }
+const traitsOf = (s: Screen): Omit<ScreenSize, 'width' | 'height'> => ({
+  ...(s.dark ? { colorScheme: 'dark' as const } : {}), ...(Number(s.ratio) !== 1 ? { pixelRatio: Number(s.ratio) } : {}), ...(s.locale.trim() ? { locale: s.locale.trim() } : {}),
+});
 const LIMITS = { frames: [2, 10], settleMs: [0, 5000], maxAttempts: [1, 10], timeoutS: [1, 900] } as const;
 const inRange = (value: string, [min, max]: readonly [number, number], what: string) => {
   const n = Number(value);
@@ -61,7 +64,7 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
   const stored = JSON.stringify([v0, tz0, l0, s0, t0, e0, retentionDays, f0, randomSeed, comparison, project.settings.env, b0, carryOverApprovals, replaceOutdatedRuns, runningOf(project.settings)]);
   useEffect(() => {
     setEnvs(Object.entries(project.settings.environments).map(([name, e]) => ({ name, baseUrl: e.baseUrl, anyCertificate: e.ignoreCertificateErrors ?? false })));
-    setScreens(Object.entries(v0).map(([name, v]) => ({ name, width: String(v.width), height: String(v.height) })));
+    setScreens(Object.entries(v0).map(([name, v]) => ({ name, width: String(v.width), height: String(v.height), dark: v.colorScheme === 'dark', ratio: String(v.pixelRatio ?? 1), locale: v.locale ?? '' })));
     setTimezone(tz0);
     setLocale(l0);
     setSteady({ frames: String(s0.frames), settleMs: String(s0.settleMs), maxAttempts: String(s0.maxAttempts), timeoutS: String(Math.round(t0 / 1000)) });
@@ -97,7 +100,7 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
         if (!name && !v.width.trim() && !v.height.trim()) continue;
         if (!name) throw new Error('give each screen size a name');
         if (viewports[name]) throw new Error(`screen size "${name}" appears twice`);
-        viewports[name] = { width: inRange(v.width, [160, 7680], `the width of "${name}"`), height: inRange(v.height, [160, 4320], `the height of "${name}"`) };
+        viewports[name] = { width: inRange(v.width, [160, 7680], `the width of "${name}"`), height: inRange(v.height, [160, 4320], `the height of "${name}"`), ...traitsOf(v) };
       }
       if (!Object.keys(viewports).length) throw new Error('keep at least one screen size');
       const stability = {
@@ -193,21 +196,30 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
           <Textarea name="previewHosts" rows={2} className="mono" value={running.previews} onChange={(e) => change({ previews: e.target.value })} spellCheck={false} />
         </Field>
       </Part>
-      <Part title="Screen sizes" hint="Scenarios are captured at the sizes they list. Existing references belong to a size's name.">
+      <Part title="Screen sizes" hint="Scenarios are captured at the sizes they list. For dark mode or another language, add a size such as “desktop dark”. References belong to a size's name.">
         {screens.map((v, i) => {
           const set = (change: Partial<Screen>) => setScreens(screens.map((x, j) => (j === i ? { ...x, ...change } : x)));
           return (
-            <div key={i} className="flex items-center gap-2">
+            <div key={i} className="flex flex-wrap items-center gap-2">
               <Input aria-label={`Name of screen size ${i + 1}`} value={v.name} onChange={(e) => set({ name: e.target.value })} placeholder="laptop" className="w-28 min-w-0 sm:w-36" />
               <Input aria-label={`Width of ${v.name || 'the new size'}`} value={v.width} onChange={(e) => set({ width: e.target.value })} inputMode="numeric" placeholder="1280" className="w-20" />
               <span aria-hidden className="text-muted">×</span>
               <Input aria-label={`Height of ${v.name || 'the new size'}`} value={v.height} onChange={(e) => set({ height: e.target.value })} inputMode="numeric" placeholder="800" className="w-20" />
+              <Popover label={`Colours, density and language of ${v.name || 'the new size'}`} panel={() => (
+                <div className="w-64 space-y-3 p-2">
+                  <Field label="Colours"><Select value={v.dark ? 'dark' : 'light'} onChange={(e) => set({ dark: e.target.value === 'dark' })}><option value="light">Light</option><option value="dark">Dark</option></Select></Field>
+                  <Field label="Pixel density" hint={Number(v.ratio) === 1 ? undefined : 'Pictures have more pixels, so they take longer and more space.'}>
+                    <Select value={v.ratio} onChange={(e) => set({ ratio: e.target.value })}>{[...new Set(['1', '1.5', '2', '3', v.ratio])].map((r) => <option key={r} value={r}>{r}×</option>)}</Select>
+                  </Field>
+                  <Field label="Language" hint="Blank for the project's."><Input value={v.locale} onChange={(e) => set({ locale: e.target.value })} placeholder={locale} /></Field>
+                </div>
+              )}>{screenTraits(traitsOf(v)) || 'light · 1×'}</Popover>
               <IconButton icon="trash" label={`Remove ${v.name || 'screen size'}`} onClick={() => setScreens(screens.filter((_, j) => j !== i))} />
             </div>
           );
         })}
-        <Button size="sm" icon="plus" onClick={() => setScreens([...screens, { name: '', width: '', height: '' }])}>Add screen size</Button>
-        <p className="text-sm text-muted">Changing the width or height of a size makes its next captures differ from their references.</p>
+        <Button size="sm" icon="plus" onClick={() => setScreens([...screens, { name: '', width: '', height: '', dark: false, ratio: '1', locale: '' }])}>Add screen size</Button>
+        <p className="text-sm text-muted">Changing a size makes its next captures differ from their references. Scenarios have to list a new size before they use it.</p>
       </Part>
       <Part title="Repeatable runs" hint="Fixed values make a page look the same on every run. Leave one blank to use the real clock or real randomness.">
         <div className="flex flex-wrap gap-4">

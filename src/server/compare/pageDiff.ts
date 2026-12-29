@@ -261,12 +261,15 @@ function toCanvas(box: Area, side: 'reference' | 'current', al: Alignment | null
   return box.y + box.height > al.y ? { ...box, height: box.height + al.height } : box;
 }
 
-/** The smallest element that lies under the middle of an area. */
-function elementAt(t: Tree, r: Area, side: 'reference' | 'current', al: Alignment | null): number {
+/** A box of the page as one of its image. The sizes named in words stay those of the page, which are the ones in its styles. */
+const onImage = (a: Area, { ratio = 1 }: PageSnapshot): Area => (ratio === 1 ? a : { x: a.x * ratio, y: a.y * ratio, width: a.width * ratio, height: a.height * ratio });
+
+/** The smallest element that lies under the middle of an area of the image. */
+function elementAt(t: Tree, r: Area, side: 'reference' | 'current', al: Alignment | null, s: PageSnapshot): number {
   const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
   let best = 0, bestSize = Infinity;
   t.nodes.forEach((n, i) => {
-    const b = toCanvas(area(n), side, al);
+    const b = toCanvas(onImage(area(n), s), side, al);
     if (cx < b.x || cx > b.x + b.width || cy < b.y || cy > b.y + b.height || !n.w || !n.h) return;
     // Later elements lie on top of earlier ones of the same size.
     if (n.w * n.h <= bestSize) { best = i; bestSize = n.w * n.h; }
@@ -277,7 +280,7 @@ function elementAt(t: Tree, r: Area, side: 'reference' | 'current', al: Alignmen
 export function explain(reference: PageSnapshot, current: PageSnapshot, facts: PixelFacts): { explanation: Explanation; severity: Severity; component: string | null } {
   const a = treeOf(reference), b = treeOf(current);
   const found = compareTrees(a, b).map((f) => {
-    const boxes = [f.before && toCanvas(f.before, 'reference', facts.alignment), f.after && toCanvas(f.after, 'current', facts.alignment)].filter((x): x is Area => !!x && x.width > 0 && x.height > 0);
+    const boxes = [f.before && toCanvas(onImage(f.before, reference), 'reference', facts.alignment), f.after && toCanvas(onImage(f.after, current), 'current', facts.alignment)].filter((x): x is Area => !!x && x.width > 0 && x.height > 0);
     return { f, boxes };
   });
   const complete = facts.regions.length < REGION_LIMIT;
@@ -291,7 +294,7 @@ export function explain(reference: PageSnapshot, current: PageSnapshot, facts: P
   // Pixels that changed where the page says nothing did.
   for (const r of facts.regions) {
     if (visible.some(({ boxes }) => boxes.some((box) => overlaps(box, r)))) continue;
-    const i = elementAt(b, r, 'current', facts.alignment);
+    const i = elementAt(b, r, 'current', facts.alignment, current);
     const n = b.nodes[i];
     if (!n || changes.some((c) => c.kind === 'rendering' && c.element === nameOf(n) && overlaps(c.box, r))) continue;
     changes.push({ kind: 'rendering', element: nameOf(n), component: componentOf(b, i), box: { ...r },
@@ -365,9 +368,9 @@ export function explainUnstable(first: PageSnapshot, second: PageSnapshot, areas
   const add = (i: number, cause: string) => {
     named.push(i);
     const selector = selectorOf(second, i);
-    if (!out.has(selector)) out.set(selector, { element: nameOf(b.nodes[i]), selector, cause, box: area(b.nodes[i]) });
+    if (!out.has(selector)) out.set(selector, { element: nameOf(b.nodes[i]), selector, cause, box: onImage(area(b.nodes[i]), second) });
   };
-  const changed = compareTrees(a, b).filter((f) => f.kind !== 'moved' && f.after && areas.some((r) => overlaps(r, f.after!)));
+  const changed = compareTrees(a, b).filter((f) => f.kind !== 'moved' && f.after && areas.some((r) => overlaps(r, onImage(f.after!, second))));
   for (const f of changed) {
     const i = b.nodes.findIndex((n) => nameOf(n) === f.element && n.x === f.after!.x && n.y === f.after!.y && n.w === f.after!.width && n.h === f.after!.height);
     if (i > 0) add(i, f.kind === 'added' ? 'it appeared while the page was being captured' : f.kind === 'text' ? `its ${f.detail}` : f.kind === 'resized' ? `it was ${f.detail}` : `its appearance keeps changing: ${f.detail}`);
@@ -375,7 +378,7 @@ export function explainUnstable(first: PageSnapshot, second: PageSnapshot, areas
   const covered = [...out.values()].map((u) => u.box);
   for (const r of areas) {
     if (covered.some((c) => overlaps(c, r))) continue;
-    const i = elementAt(b, r, 'current', null);
+    const i = elementAt(b, r, 'current', null, second);
     // Around an element already named, whose text can reach outside its box: masking this one would hide more than needed.
     if (i <= 0 || named.some((x) => isInside(b, x, i))) continue;
     const n = b.nodes[i];

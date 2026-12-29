@@ -585,7 +585,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     const res = await db.query(
       `SELECT c.status, c.viewport, c.width, c.height, c.reference_width, c.reference_height, c.mismatch_pct, c.mismatch_pixels, c.regions, c.mask_regions, c.comparison->'alignment' AS alignment,
               c.current_sha256, c.reference_sha256, c.diff_sha256, c.review_comment,
-              cd.key, s.name AS scenario_name, p.name AS project_name, r.environment, r.base_url
+              cd.key, s.name AS scenario_name, p.name AS project_name, r.environment, r.base_url, c.environment AS screen
          FROM captures c
          JOIN runs r ON r.id = c.run_id
          JOIN capture_definitions cd ON cd.id = c.capture_definition_id

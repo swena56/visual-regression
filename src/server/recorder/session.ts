@@ -357,7 +357,8 @@ export class RecorderSession {
   }
 
   async configure(timezone: string, locale: string) {
-    await configurePage(this.page, { viewport: this.viewport, timezone, locale });
+    // One pixel per pixel of the page: clicks on the picture and its size over the network depend on it, selectors do not.
+    await configurePage(this.page, { viewport: { ...this.viewport, pixelRatio: 1 }, timezone, locale: this.viewport.locale ?? locale });
   }
 }
 

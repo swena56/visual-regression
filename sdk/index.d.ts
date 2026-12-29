@@ -13,7 +13,7 @@ export interface CaptureOptions {
   fullPage?: boolean;
   /** Capture a single element. */
   element?: string;
-  /** Image rectangles excluded from comparison. */
+  /** Rectangles excluded from comparison, in pixels of the image: at pixel ratio 2, twice those of the page. */
   ignoreRegions?: { x: number; y: number; width: number; height: number }[];
   timeoutMs?: number;
 }
@@ -47,7 +47,7 @@ export interface ScenarioContext {
   /** The values of the row this run is for, by column, when the scenario has a table. Asking for a column that is not there fails. */
   row: Record<string, string>;
   baseUrl: string;
-  viewport: { name: string; width: number; height: number };
+  viewport: { name: string; width: number; height: number; colorScheme?: 'light' | 'dark'; locale?: string; pixelRatio?: number };
   log(message: string): void;
 }
 

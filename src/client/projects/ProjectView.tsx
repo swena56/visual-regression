@@ -15,7 +15,7 @@ import { TableDialog } from './TableDialog';
 import { ProjectInsights } from './ProjectInsights';
 import { SetupChecklist } from './SetupChecklist';
 import { ProjectSettings } from './ProjectSettings';
-import type { ProjectDetail } from './types';
+import { screenTraits, type ProjectDetail } from './types';
 import { useLastResults } from './lastResults';
 
 // The studio is large; load it only when a scenario is opened.
@@ -158,7 +158,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
                 <div className="space-y-2 p-3">
                   {allViewports.map((v) => (
                     <Check key={v} checked={viewports.includes(v)} onChange={(e) => setViewports((cur) => (e.target.checked ? [...cur, v] : cur.filter((x) => x !== v)))}
-                      label={<>{v} <span className="text-muted">{project.settings.viewports[v].width}×{project.settings.viewports[v].height}</span></>} />
+                      label={<>{v} <span className="text-muted">{[`${project.settings.viewports[v].width}×${project.settings.viewports[v].height}`, screenTraits(project.settings.viewports[v])].filter(Boolean).join(' · ')}</span></>} />
                   ))}
                 </div>
               )}>{viewports.length === allViewports.length ? 'All viewports' : viewports.length ? viewports.join(', ') : 'No viewport'}</Popover>

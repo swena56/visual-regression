@@ -14,7 +14,6 @@ import type { Config } from '../config.js';
 import { withTx, type Db } from '../db/index.js';
 import { carryOver, resolveBaseline, type Baseline, type Checkpoint } from '../services/baselines.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
-import { DEVICE_SCALE_FACTOR } from '../capture/engine.js';
 import type { PageSnapshot } from '../capture/snapshot.js';
 import { explain, explainUnstable } from '../compare/pageDiff.js';
 import { DEFAULT_STABILITY } from '../capture/stability.js';
@@ -125,7 +124,7 @@ export async function executeRunItem(deps: Deps, item: RunItemRow, signal: Abort
     setup: {
       viewport: { name: item.viewport, ...viewportSize },
       timezone: settings.timezone,
-      locale: settings.locale,
+      locale: viewportSize.locale ?? settings.locale,
       frozenTime: settings.frozenTime,
       randomSeed: settings.randomSeed,
       seedCrypto: settings.seedCrypto,
@@ -420,7 +419,7 @@ class CheckpointRecorder {
           attempts: r.report.attempts,
           policy: r.report.policy,
           reason: r.report.reason ? this.redact(r.report.reason) : null,
-          deviceScaleFactor: DEVICE_SCALE_FACTOR,
+          deviceScaleFactor: r.environment.pixelRatio,
           pairs: r.report.pairs.map((x) => ({ attempt: x.attempt, pair: x.pair, mismatchPct: x.mismatchPct, dimensionsMatch: x.dimensionsMatch })),
           changingRegions: r.report.changingRegions,
           elements: unstable,

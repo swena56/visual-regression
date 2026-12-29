@@ -51,6 +51,8 @@ export interface CaptureDetail {
   diagnostics: { browserVersion?: string; consoleErrors?: string[]; pageErrors?: string[]; failedRequests?: string[]; events?: TraceEvent[] };
   comparison: { maxMismatchPct?: number; colorThreshold?: number; limits?: { by: string; reason: string } } | null;
   environment_changes: string[]; run_item_id: string;
+  /** How the page was drawn. Older captures lack it, or parts of it. */
+  capture_environment: { colorScheme?: 'light' | 'dark'; locale?: string } | null;
   stability: { advice?: Advice[]; scriptRevision?: string; attempts?: number; reason?: string; deviceScaleFactor?: number; elements?: UnstableElement[] };
 }
 

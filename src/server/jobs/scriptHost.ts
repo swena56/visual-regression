@@ -13,7 +13,7 @@ import { strictRow } from '../../shared/table.js';
 import type { CaptureEnvironment } from '../capture/environment.js';
 import { compareImages } from '../compare/compare.js';
 import {
-  ignoreCertificateErrors, applyMasks, applyStabilizingStyles, configurePage, DEVICE_SCALE_FACTOR, launchBrowser, layoutShifts, networkPolicyArgs, paintMasks, proxyArgs, takeScreenshot, waitForReady, watchLayout,
+  ignoreCertificateErrors, applyMasks, applyStabilizingStyles, configurePage, launchBrowser, layoutShifts, networkPolicyArgs, onImage, paintMasks, proxyArgs, takeScreenshot, waitForReady, watchLayout,
   type CaptureOptions, type MaskRect, type Readiness, type ReadinessReport,
 } from '../capture/engine.js';
 import { signedOut, signInWithProfile } from '../capture/login.js';
@@ -335,11 +335,16 @@ async function run(job: ScenarioJob): Promise<void> {
 /** What the browser really uses, asked for rather than assumed: a size that did not take effect would change every image. */
 async function environmentOf(page: Page, job: ScenarioJob, version: string): Promise<CaptureEnvironment> {
   const { viewport, timezone, locale, frozenTime, randomSeed } = job.setup;
-  const real = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight, pixelRatio: window.devicePixelRatio }));
-  if (real.width !== viewport.width || real.height !== viewport.height || real.pixelRatio !== DEVICE_SCALE_FACTOR) {
-    throw new InfraError(`the browser opened at ${real.width}×${real.height} with pixel ratio ${real.pixelRatio} instead of ${viewport.width}×${viewport.height} with ${DEVICE_SCALE_FACTOR}`);
+  const wanted = { width: viewport.width, height: viewport.height, pixelRatio: viewport.pixelRatio ?? 1, colorScheme: viewport.colorScheme ?? 'light' };
+  const real = await page.evaluate(() => ({
+    width: window.innerWidth, height: window.innerHeight, pixelRatio: window.devicePixelRatio, colorScheme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' as const : 'light' as const,
+  }));
+  const inWords = (e: typeof real) => `${e.width}×${e.height} with pixel ratio ${e.pixelRatio} in ${e.colorScheme} colours`;
+  // The browser may keep a ratio such as 1.1 with less precision.
+  if (real.width !== wanted.width || real.height !== wanted.height || Math.abs(real.pixelRatio - wanted.pixelRatio) > 0.001 || real.colorScheme !== wanted.colorScheme) {
+    throw new InfraError(`the browser opened at ${inWords(real)} instead of ${inWords(wanted)}`);
   }
-  return { browser: version, platform: `${process.platform}-${process.arch}`, fonts: await installedFonts(), ...real, timezone, locale, frozenTime: frozenTime ?? null, randomSeed: randomSeed ?? null };
+  return { browser: version, platform: `${process.platform}-${process.arch}`, fonts: await installedFonts(), ...wanted, timezone, locale, frozenTime: frozenTime ?? null, randomSeed: randomSeed ?? null };
 }
 
 async function resetTestData({ url, method, headers }: NonNullable<ScenarioJob['testData']>, anyCertificate: boolean): Promise<void> {
@@ -423,6 +428,7 @@ let signedInWith: string | undefined;
 /** One named checkpoint: stabilise, compare with the reference the server provides, hand the result over. */
 async function checkpoint(page: Page, job: ScenarioJob, key: string, opts: CaptureOptions, masks: string[], started: number): Promise<void> {
   await assertPageOpen(page, key);
+  const { pixelRatio = 1 } = job.setup.viewport;
   let maskRects: MaskRect[] = [];
   let readiness: ReadinessReport = { fontsFailed: [], ms: 0 };
   enter('stabilizing');
@@ -432,7 +438,7 @@ async function checkpoint(page: Page, job: ScenarioJob, key: string, opts: Captu
       readiness = await waitForReady(page, readinessOf(job, opts));
       await applyStabilizingStyles(page);
       const painted = await paintMasks(page, masks);
-      maskRects = opts.element ? await toElementRelative(page, opts.element, painted) : painted;
+      maskRects = onImage(opts.element ? await toElementRelative(page, opts.element, painted) : painted, pixelRatio);
       await watchLayout(page);
     },
     () => takeScreenshot(page, opts),
@@ -444,7 +450,7 @@ async function checkpoint(page: Page, job: ScenarioJob, key: string, opts: Captu
   if (signedInWith && await signedOut(page, job.authProfiles[signedInWith])) {
     throw new ScriptError(`cannot capture "${key}": signed out. The scenario signed in with "${signedInWith}", but the page asks to sign in`);
   }
-  const look = () => takeSnapshot(page, { element: opts.element, fullPage: opts.fullPage, masks });
+  const look = () => takeSnapshot(page, { element: opts.element, fullPage: opts.fullPage, masks, pixelRatio });
   const snapshot = await look();
   let later: typeof snapshot = null;
   const shifts = report.stable ? [] : await layoutShifts(page);
@@ -465,7 +471,7 @@ async function checkpoint(page: Page, job: ScenarioJob, key: string, opts: Captu
       ignoreRegions,
     })
     : null;
-  // Rectangles are in image coordinates: page coordinates for full-page captures, element-relative for element captures.
+  // Rectangles are in pixels of the image, which starts at the top of the page, or at the element for an element capture.
   await call('record', { token: reference.token, frame, report, comparison, ignoreRegions, maskSelectors: masks, maskRects, durationMs: Date.now() - started, snapshot: cleanAll(snapshot), later: cleanAll(later),
     environment: diagnostics.environment!, readiness, shifts: cleanAll(shifts), dom: dom && clean(dom) });
 }
@@ -503,7 +509,7 @@ async function toElementRelative(page: Page, selector: string, rects: MaskRect[]
     const x0 = Math.max(0, m.x - origin.x), y0 = Math.max(0, m.y - origin.y);
     const x1 = Math.min(origin.width, m.x + m.width - origin.x), y1 = Math.min(origin.height, m.y + m.height - origin.y);
     if (x1 <= x0 || y1 <= y0) continue;
-    out.push({ selector: m.selector, x: Math.round(x0), y: Math.round(y0), width: Math.round(x1 - x0), height: Math.round(y1 - y0) });
+    out.push({ selector: m.selector, x: x0, y: y0, width: x1 - x0, height: y1 - y0 });
   }
   return out;
 }

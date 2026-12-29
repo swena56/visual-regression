@@ -24,7 +24,7 @@ export interface SnapNode {
   nth: number;
   /** Index into `styles`. */
   s: number;
-  /** Position in the image, in image pixels. */
+  /** Position in the image, in pixels of the page. `ratio` of the snapshot turns them into pixels of the image. */
   x: number; y: number; w: number; h: number;
   /** The element's own text, without that of its children. */
   text?: string;
@@ -32,7 +32,14 @@ export interface SnapNode {
   src?: string;
 }
 
-export interface PageSnapshot { nodes: SnapNode[]; styles: string[][]; /** The page had more elements than are recorded. */ truncated: boolean }
+export interface PageSnapshot {
+  nodes: SnapNode[];
+  styles: string[][];
+  /** The page had more elements than are recorded. */
+  truncated: boolean;
+  /** Pixels of the image per pixel of the page. Left out when 1. */
+  ratio?: number;
+}
 
 const MAX_NODES = 3000;
 
@@ -104,13 +111,14 @@ const COLLECT = String.raw`((opts) => {
  * Records the visible elements of the page, positioned as in the screenshot that was just taken. Returns null when
  * the page cannot be read: a missing snapshot only means a change cannot be explained, so it never fails a capture.
  */
-export async function takeSnapshot(page: Page, opts: { element?: string; fullPage?: boolean; masks: string[] }): Promise<PageSnapshot | null> {
+export async function takeSnapshot(page: Page, opts: { element?: string; fullPage?: boolean; masks: string[]; pixelRatio?: number }): Promise<PageSnapshot | null> {
   let timer: NodeJS.Timeout | undefined;
   try {
     const arg = JSON.stringify({ element: opts.element ?? null, fullPage: opts.fullPage ?? false, masks: opts.masks, max: MAX_NODES, props: STYLE_PROPS });
     const read = page.evaluate(`${COLLECT}(${arg})`) as Promise<PageSnapshot | null>;
     read.catch(() => undefined);
-    return await Promise.race([read, new Promise<null>((r) => { timer = setTimeout(() => r(null), 10_000); })]);
+    const found = await Promise.race([read, new Promise<null>((r) => { timer = setTimeout(() => r(null), 10_000); })]);
+    return found && (opts.pixelRatio ?? 1) !== 1 ? { ...found, ratio: opts.pixelRatio } : found;
   } catch {
     return null;
   } finally {

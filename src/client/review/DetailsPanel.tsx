@@ -52,6 +52,8 @@ export function DetailsPanel({ c, detail, onShow, onEditScript, onMask }: { c: C
         ['Browser', c.browser_key],
         ['Version', later(detail?.browser_version ?? detail?.diagnostics.browserVersion)],
         ['Pixel ratio', later(detail?.stability.deviceScaleFactor)],
+        ['Colours', later(detail ? detail.capture_environment?.colorScheme ?? 'light' : undefined)],
+        ['Language', later(detail ? detail.capture_environment?.locale ?? 'not recorded' : undefined)],
         ['Duration', c.duration_ms !== null ? `${c.duration_ms} ms` : '–'],
         ['Stability', c.status === 'unstable' ? c.unstable_reason ?? 'unstable' : later(detail?.stability.reason ?? 'stable')],
         ['Attempts', later(detail?.stability.attempts)],
