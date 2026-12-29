@@ -16,7 +16,7 @@ interface Capture {
 }
 interface Diagnostics {
   events?: TraceEvent[]; failedAt?: { step?: string; line?: number; source?: string }; console?: ConsoleEntry[]; network?: NetworkEntry[]; pageErrors?: string[];
-  consoleErrors?: string[]; failedRequests?: string[]; logs?: string[]; environment?: Record<string, string | number | null>; browserVersion?: string; phases?: Record<string, number>; partial?: boolean;
+  consoleErrors?: string[]; failedRequests?: string[]; logs?: string[]; environment?: Record<string, string | number | null>; browserVersion?: string; phases?: Record<string, number>; start?: Record<string, number>; partial?: boolean;
 }
 interface Item {
   id: string; run_id: string; scenario_id: string; project_id: string; project_name: string; scenario_name: string; viewport: string; state: string; failed: boolean; error: string | null; attempts: number;
@@ -30,6 +30,7 @@ const Section = ({ title, hint, children }: { title: string; hint?: ReactNode; c
   <section aria-label={title} className="space-y-2"><h2 className="text-lg font-semibold">{title}</h2>{hint && <p className="max-w-3xl text-sm text-muted">{hint}</p>}{children}</section>
 );
 const PHASES: Record<string, string> = { preparing: 'preparing', executing: 'running the script', stabilizing: 'waiting for a steady page', comparing: 'comparing', finalizing: 'saving' };
+const START: Record<string, string> = { turn: 'waiting for another scenario to start', process: 'process', script: 'script', browser: 'browser', page: 'page', testData: 'test data' };
 const FRAMES: [File['kind'], string][] = [['frame_before', 'Earlier frame'], ['frame_after', 'Later frame'], ['frame_diff', 'What differs']];
 const ENVIRONMENT: Record<string, string> = { browser: 'Browser', platform: 'System', fonts: 'Fonts (fingerprint)', width: 'Width', height: 'Height', pixelRatio: 'Pixel ratio', timezone: 'Time zone', locale: 'Locale', frozenTime: 'Fixed clock', randomSeed: 'Random seed' };
 
@@ -61,6 +62,7 @@ export function DiagnosticsPage({ itemId, navigate }: { itemId: string; navigate
   const requests = (d.network ?? []).filter((n) => !problemsOnly || bad(n));
   const messages = (d.console ?? []).filter((c) => !problemsOnly || ['error', 'warn', 'warning'].includes(c.type));
   const phases = Object.entries(d.phases ?? {});
+  const start = Object.entries(d.start ?? {});
   const expires = item.files.map((f) => f.expires_at).sort()[0];
   const seconds = item.started_at && item.finished_at ? (Date.parse(item.finished_at) - Date.parse(item.started_at)) / 1000 : null;
 
@@ -148,6 +150,7 @@ export function DiagnosticsPage({ itemId, navigate }: { itemId: string; navigate
         <Section title="Attempts and states">
           <ol className="space-y-1 text-sm">{item.history.map((h) => <li key={h.seq} className="grid gap-x-3 sm:grid-cols-[5rem_5rem_minmax(0,1fr)]"><span className="tabular text-muted">{new Date(h.at).toLocaleTimeString()}</span><span className="text-muted">{h.attempt ? `attempt ${h.attempt}` : ''}</span><span className={cx('break-words', h.kind === 'retry' && 'text-warn')}>{h.text}</span></li>)}</ol>
           {phases.length > 0 && <p className="text-sm text-muted">Time spent: {phases.map(([p, ms]) => `${PHASES[p] ?? p} ${(ms / 1000).toFixed(1)} s`).join(' · ')}</p>}
+          {start.length > 0 && <p className="text-sm text-muted">Of preparing: {start.map(([p, ms]) => `${START[p] ?? p} ${(ms / 1000).toFixed(1)} s`).join(' · ')}</p>}
         </Section>
 
         <Section title="Environment">

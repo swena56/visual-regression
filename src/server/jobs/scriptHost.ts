@@ -24,7 +24,7 @@ import { readDom } from '../capture/dom.js';
 import { hostAllowed } from '../services/executionPolicy.js';
 import { startForwarding } from './netForward.js';
 import { PROXY_PORT } from './netProxy.js';
-import { errorOf, InfraError, kindOf, ScriptError, TimeoutError, type Diagnostics, type FromHost, type Rpc, type ScenarioJob, type ToHost, IDLE_EXIT } from './protocol.js';
+import { errorOf, InfraError, kindOf, ScriptError, TimeoutError, type Diagnostics, type FromHost, type Rpc, type ScenarioJob, type StartTimes, type ToHost, IDLE_EXIT } from './protocol.js';
 
 const network: NetworkEntry[] = [];
 const consoleLog: NonNullable<Diagnostics['console']> = [];
@@ -164,12 +164,16 @@ function openBrowser(chromiumPath: string | undefined, args: string[]): Promise<
 }
 /** Whether a scenario came. */
 let started = false;
+const startTimes: StartTimes = {};
+let lap = 0;
+/** The time since the last call belongs to this part of the start. */
+const spentOn = (part: keyof StartTimes) => { startTimes[part] = Date.now() - lap; lap = Date.now(); };
 process.on('message', (m: ToHost) => {
   if (m.type === 'prepare') {
     openBrowser(m.chromiumPath, []).then((b) => b.on('disconnected', () => { if (!started) process.exit(IDLE_EXIT); }), () => { if (!started) process.exit(IDLE_EXIT); });
     return;
   }
-  if (m.type === 'start') { started = true; void run(m.job).then(() => finish(), finish); return; }
+  if (m.type === 'start') { started = true; startTimes.process = Date.now() - m.at; lap = Date.now(); void run(m.job).then(() => finish(), finish); return; }
   const w = waiting.get(m.id);
   waiting.delete(m.id);
   if (m.ok) w?.resolve(m.value); else w?.reject(errorOf(m.kind, m.message));
@@ -230,6 +234,7 @@ async function run(job: ScenarioJob): Promise<void> {
   }
   const scenario = mod.default as { run?: (ctx: unknown) => Promise<void> } | undefined;
   if (typeof scenario?.run !== 'function') throw new ScriptError('script must default-export defineScenario({ ..., run }) ');
+  spentOn('script');
 
   try {
     browser = await openBrowser(job.chromiumPath, job.allowedHosts ? networkPolicyArgs(job.allowedHosts) : []);
@@ -243,6 +248,7 @@ async function run(job: ScenarioJob): Promise<void> {
   crashed.catch(() => undefined);
   diagnostics.browserVersion = await browser.version();
   await send({ type: 'browser', pid: browser.process()?.pid, version: diagnostics.browserVersion });
+  spentOn('browser');
 
   if (job.ignoreCertificateErrors) await ignoreCertificateErrors(browser);
   const context = await browser.createBrowserContext();
@@ -292,9 +298,10 @@ async function run(job: ScenarioJob): Promise<void> {
     throw new ScriptError((err as Error).message);
   }
   diagnostics.environment = await environmentOf(page, job, diagnostics.browserVersion);
-  if (job.testData) await resetTestData(job.testData, job.ignoreCertificateErrors);
+  spentOn('page');
+  if (job.testData) { await resetTestData(job.testData, job.ignoreCertificateErrors); spentOn('testData'); }
 
-  await send({ type: 'running' });
+  await send({ type: 'running', start: startTimes });
   scriptStarted = Date.now();
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {

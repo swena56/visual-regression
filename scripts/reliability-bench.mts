@@ -4,7 +4,8 @@
 //
 // Uses only what version 1.0 has too, so the same script can measure an older checkout next to this one:
 //   git archive <commit> | tar x -C /tmp/old && ln -s "$PWD/node_modules" /tmp/old/node_modules
-// Parts: faults, recovery, repeat, cost, spaced (like cost, with a pause before each run). Each takes about a minute. Run them one at a time on an idle machine.
+// Parts: faults, recovery, repeat, cost, spaced (like cost, with a pause before each run), slots (one run of eight scenarios, with
+// WORKER_CONCURRENCY at once). Each takes about a minute. Run them one at a time on an idle machine.
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -34,7 +35,7 @@ await new Promise<void>((r) => site.listen(0, '127.0.0.1', r));
 const baseUrl = `http://127.0.0.1:${(site.address() as { port: number }).port}`;
 const t = await startTestDatabase();
 const dataDir = await mkdtemp(path.join(os.tmpdir(), 'vr-measure-'));
-const config = { ...base, dataDir, scriptsDir: path.join(dataDir, 'scripts'), browserKey: 'bench', workerConcurrency: 1 };
+const config = { ...base, dataDir, scriptsDir: path.join(dataDir, 'scripts'), browserKey: 'bench', workerConcurrency: part === 'slots' ? base.workerConcurrency : 1 };
 await mkdir(config.scriptsDir, { recursive: true });
 const store = new ArtifactStore(dataDir);
 await store.init();
@@ -49,6 +50,7 @@ const SCRIPTS: Record<string, string> = {
   exits: `await page.goto(baseUrl); process.exit(0);`,
   animated: `await page.goto(baseUrl + '/animated'); await capture('x');`,
   svg: `await page.goto(baseUrl + '/svg'); await capture('x');`,
+  ...(part === 'slots' ? Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`slot${i}`, `await page.goto(baseUrl); await capture('x');`])) : {}),
 };
 const ids: Record<string, string> = {};
 for (const [name, body] of Object.entries(SCRIPTS)) {
@@ -99,6 +101,7 @@ function tree(): { cpu: number; mb: number } {
 }
 let dirs: string[] = [];
 
+const mid = (a: number[]) => Number([...a].sort((x, y) => x - y)[Math.floor(a.length / 2)].toFixed(2));
 const out: Record<string, unknown> = { version: JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version, part };
 if (part === 'faults') {
   for (const name of ['crashOnce', 'hang', 'freeze', 'exits']) {
@@ -143,6 +146,16 @@ if (part === 'faults') {
     const caps = results.flatMap((r) => r.captures);
     out[name] = { runs: 5, stable: caps.filter((c) => c.status !== 'unstable').length, differentImages: new Set(caps.filter((c) => c.status !== 'unstable').map((c) => c.current_sha256)).size, errors: [...new Set(results.map((r) => r.item.error).filter(Boolean))] };
   }
+} else if (part === 'slots') {
+  const began = Date.now();
+  const { id } = await start('slot0', { scenarioIds: Object.keys(ids).filter((n) => n.startsWith('slot')).map((n) => ids[n]) });
+  while ((await t.db.query('SELECT status FROM runs WHERE id = $1', [id])).rows[0].status !== 'completed' && Date.now() - began < 180_000) await new Promise((r) => setTimeout(r, 50));
+  const items = (await t.db.query(`SELECT status, diagnostics, extract(epoch FROM finished_at - started_at)::float8 AS seconds FROM run_items WHERE run_id = $1 ORDER BY started_at`, [id])).rows;
+  Object.assign(out, {
+    slots: config.workerConcurrency, processors: os.availableParallelism(), seconds: Number(((Date.now() - began) / 1000).toFixed(1)), done: items.filter((i: { status: string }) => i.status === 'done').length,
+    medianSeconds: mid(items.map((i: { seconds: number }) => i.seconds)), preparingSeconds: items.map((i: { diagnostics: { phases?: { preparing?: number } } }) => Number(((i.diagnostics?.phases?.preparing ?? 0) / 1000).toFixed(1))),
+    start: items.map((i: { diagnostics: { start?: object } }) => i.diagnostics?.start),
+  });
 } else {
   await run('plain');
   const seconds: number[] = [], cpu: number[] = [], mb: number[] = [];
@@ -157,7 +170,6 @@ if (part === 'faults') {
     await sampling;
     seconds.push(r.item.seconds); cpu.push(last / 1000); mb.push(peak);
   }
-  const mid = (a: number[]) => Number([...a].sort((x, y) => x - y)[Math.floor(a.length / 2)].toFixed(2));
   Object.assign(out, { runs: 8, medianSeconds: mid(seconds), slowest: Number(Math.max(...seconds).toFixed(2)), medianCpuSeconds: mid(cpu), medianPeakMb: Math.round(mid(mb)) });
 }
 console.log(JSON.stringify(out, null, 1));

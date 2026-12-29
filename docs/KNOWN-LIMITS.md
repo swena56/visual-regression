@@ -51,7 +51,7 @@ What the system does on purpose, and where those choices stop working. Read this
 - The network list of a project covers a script's own requests only in a sandbox, and in the recorder and step debugger only pages.
 - With a network list, the worker's own `HTTP_PROXY` is not used, so it does not work behind a company proxy.
 - Grouping by cause compares texts. Two different problems with the same message end up together.
-- A browser is kept ready per worker, not per slot. With several slots, only one of the scenarios that start together gains from it.
+- A browser is kept ready per worker, not per slot. With several slots, only one of the scenarios that start together gains from it. With more slots than processors, scenarios open their browsers one after another, because side by side each takes longer than both in turn.
 - `RUN_MEMORY_MB` and `RUN_CPU_SECONDS` are checked once a second and only on Linux. The script's own memory limit works everywhere.
 - Killed workers are noticed after `ORPHAN_TIMEOUT_MS` (60 s). Until then their scenarios show as running.
 - A scenario that already took a screenshot is not repeated by itself when its worker is lost. Use **Retry failed**.

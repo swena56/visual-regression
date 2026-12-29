@@ -27,7 +27,7 @@ import { comparisonFor, ownSettings, SETTINGS_COLUMNS, type Aside, type OwnLimit
 import { pngSize } from '../services/dimensions.js';
 import { startProblem } from '../services/startGroup.js';
 import {
-  errorOf, InfraError, ScriptError, TimeoutError, type CheckpointResult, type Diagnostics, type FromHost, type ReferenceAnswer, type ScenarioJob, type ToHost, IDLE_EXIT,
+  errorOf, InfraError, ScriptError, TimeoutError, type CheckpointResult, type Diagnostics, type FromHost, type ReferenceAnswer, type ScenarioJob, type StartTimes, type ToHost, IDLE_EXIT,
 } from './protocol.js';
 import { networkMode, ScriptProcess, type HostPool } from './hostPool.js';
 
@@ -200,8 +200,14 @@ const MAX_SHOTS = 30;
 async function runInProcess(
   { config, hosts }: Deps, job: ScenarioJob, signal: AbortSignal, progress: Progress, files: DiagnosticFile[], onUsage: (u: Usage | null) => void, handlers: Handlers, onBrowser: (version: string) => void,
 ): Promise<Diagnostics> {
-  if (signal.aborted) throw new InfraError('cancelled before start');
-  const host = hosts ? hosts.take(job.network) : new ScriptProcess(config, job.network);
+  const asked = Date.now();
+  const passTurn = await hosts?.turn(signal);
+  const turn = Date.now() - asked;
+  let host: ScriptProcess;
+  try {
+    if (signal.aborted) throw new InfraError('cancelled before start');
+    host = hosts ? hosts.take(job.network) : new ScriptProcess(config, job.network);
+  } catch (err) { passTurn?.(); throw err; }
   const { child, sandboxed } = host;
   let watchdog: NodeJS.Timeout | undefined;
   let onAbort: (() => void) | undefined;
@@ -212,13 +218,14 @@ async function runInProcess(
   let started = Date.now();
   let version: string | undefined;
   const phases: Partial<Record<Phase, number>> = {};
-  let current: { phase: Phase; since: number } = { phase: 'preparing', since: Date.now() };
+  let start: StartTimes | undefined;
+  let current: { phase: Phase; since: number } = { phase: 'preparing', since: asked };
   const enter = (phase: Phase) => {
     phases[current.phase] = (phases[current.phase] ?? 0) + Date.now() - current.since;
     current = { phase, since: Date.now() };
     progress.phase(phase);
   };
-  const withPhases = (d: Diagnostics): Diagnostics => { enter('finalizing'); return { ...d, phases }; };
+  const withPhases = (d: Diagnostics): Diagnostics => { enter('finalizing'); return { ...d, phases, ...(start ? { start } : {}) }; };
   const partial = (): Diagnostics => withPhases({ consoleErrors: [], failedRequests: [], pageErrors: [], logs: printed, events: seen, browserVersion: version, partial: true });
   child.stdout?.on('data', (b: Buffer) => { if (printed.length < 200) printed.push(...b.toString().split('\n').filter(Boolean)); });
   child.stderr?.on('data', (b: Buffer) => { lastError = (lastError + b.toString()).slice(-4000); });
@@ -248,7 +255,7 @@ async function runInProcess(
       child.on('message', (m: FromHost) => {
         heard = true;
         if (m.type === 'browser') { version = m.version; onBrowser(m.version); }
-        else if (m.type === 'running') { started = Date.now(); enter('executing'); limit(job.timeoutMs + STUCK_MARGIN_MS, `scenario exceeded ${job.timeoutMs} ms`); }
+        else if (m.type === 'running') { passTurn?.(); start = { ...(turn > 50 ? { turn } : {}), ...m.start }; started = Date.now(); enter('executing'); limit(job.timeoutMs + STUCK_MARGIN_MS, `scenario exceeded ${job.timeoutMs} ms`); }
         else if (m.type === 'failing') limit(LAST_LOOK_MS, m.message, m.kind);
         else if (m.type === 'phase') enter(m.phase);
         else if (m.type === 'event') { if (seen.length < 1000) seen.push({ at: Date.now() - started, kind: m.kind as TraceEvent['kind'], text: m.text }); progress.event(m.kind, m.text); }
@@ -285,10 +292,11 @@ async function runInProcess(
         else if (sandboxed && /^bwrap: /m.test(lastError)) reject(new InfraError(`the sandbox could not be started: ${lastError.trim().slice(0, 500)}`, partial()));
         else reject(new ScriptError(sig ? `the script process crashed (${sig})` : `the script ended its own process (exit code ${code})`, partial()));
       });
-      answer({ type: 'start', job });
+      answer({ type: 'start', job, at: Date.now() });
     });
   } finally {
     clearTimeout(watchdog);
+    passTurn?.();
     onUsage(resources?.stop() ?? null);
     if (onAbort) signal.removeEventListener('abort', onAbort);
     // A finished host exits by itself; anything else is killed. Browser profiles are in its folder, so they go with it.

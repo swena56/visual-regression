@@ -32,11 +32,19 @@ export interface Diagnostics {
   networkLimit?: 'everything' | 'browser';
   /** Time spent in each phase, in milliseconds. */
   phases?: Partial<Record<Phase, number>>;
+  /** What `preparing` was spent on, in milliseconds, in this order. */
+  start?: StartTimes;
   /** What the scenario reported before its process was stopped, when it could not report in full. */
   partial?: boolean;
   /** The line of the script that failed, and the step when the visual builder wrote it. */
   failedAt?: { step?: string; line?: number; source?: string };
 }
+
+/**
+ * `turn`: waiting until another scenario had started. `process`: until the script's process was there. `script`: loading it.
+ * `browser`: until it was open. `page`: a page with the project's settings. `testData`: resetting it.
+ */
+export type StartTimes = Partial<Record<'turn' | 'process' | 'script' | 'browser' | 'page' | 'testData', number>>;
 
 /** Infrastructure problem: the browser died or the worker lost its environment. Retryable. */
 export class InfraError extends Error {
@@ -120,7 +128,7 @@ export const IDLE_EXIT = 75;
 export type ToHost =
   /** Open the browser already; the scenario follows later. */
   | { type: 'prepare'; chromiumPath?: string }
-  | { type: 'start'; job: ScenarioJob }
+  | { type: 'start'; job: ScenarioJob; /** When it was sent. The process may still have to come up. */ at: number }
   | { type: 'reply'; id: number; ok: true; value: unknown }
   | { type: 'reply'; id: number; ok: false; kind: ErrorKind; message: string };
 
@@ -128,7 +136,7 @@ export type FromHost =
   /** Sent when it opens, and again when a scenario starts in it. */
   | { type: 'browser'; pid: number | undefined; version: string }
   /** The script is about to run; its time limit starts now. */
-  | { type: 'running' }
+  | { type: 'running'; start: StartTimes }
   | { type: 'phase'; phase: Phase }
   /** Something for the live log, sent as it happens. */
   | { type: 'event'; kind: RunEventKind; text: string }

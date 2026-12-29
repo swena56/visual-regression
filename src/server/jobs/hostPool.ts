@@ -78,10 +78,26 @@ export class HostPool {
   private readonly keepMs: number;
   /** With a processor to spare the next one starts while a scenario runs. Otherwise that would slow the scenario down. */
   private readonly early: boolean;
+  /** Fewer processors than scenarios at once: starting two browsers side by side takes both longer than one after the other. */
+  private readonly inTurn: boolean;
+  private lastTurn: Promise<void> = Promise.resolve();
 
   constructor(private readonly config: HostConfig) {
     this.keepMs = config.warmBrowserMinutes * 60_000;
     this.early = os.availableParallelism() > config.workerConcurrency;
+    this.inTurn = os.availableParallelism() < config.workerConcurrency;
+  }
+
+  /** Waits until this scenario may start its process and browser. Call the result once they run, or when they never will. */
+  async turn(signal: AbortSignal): Promise<() => void> {
+    if (!this.inTurn) return () => undefined;
+    const before = this.lastTurn;
+    let pass!: () => void;
+    const mine = new Promise<void>((r) => { pass = r; });
+    this.lastTurn = before.then(() => mine);
+    const cancelled = new Promise<void>((r) => { signal.addEventListener('abort', () => r(), { once: true }); });
+    await Promise.race([before, cancelled]);
+    return pass;
   }
 
   take(mode: NetworkMode): ScriptProcess {

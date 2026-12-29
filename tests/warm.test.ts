@@ -140,6 +140,45 @@ describe('scenarios with a browser kept ready', () => {
     expect((await seen()).r).toEqual(open.r);
   });
 
+  it('starts one after another where there are fewer processors than slots, and says what the start took', async () => {
+    const usual = live.config.workerConcurrency;
+    await live.pause();
+    live.config.workerConcurrency = os.availableParallelism() + 2;
+    await live.resume();
+    try {
+      await Promise.all([1, 2, 3].map(() => live.run('plain')));
+      const items = (await live.db.query(`SELECT status, diagnostics, extract(epoch FROM started_at)::float8 * 1000 AS claimed FROM run_items ORDER BY started_at DESC LIMIT 3`)).rows
+        .map((i) => ({ ...i, begins: i.claimed + (i.diagnostics.start.turn ?? 0), ready: i.claimed + i.diagnostics.phases.preparing })).sort((a, b) => a.ready - b.ready);
+      expect(items.map((i) => i.status)).toEqual(['done', 'done', 'done']);
+      for (const i of items) expect(Object.keys(i.diagnostics.start)).toEqual(expect.arrayContaining(['process', 'script', 'browser', 'page']));
+      // Within the time it takes to pass a message on.
+      for (const k of [1, 2]) expect(items[k].begins).toBeGreaterThan(items[k - 1].ready - 100);
+      expect(items[2].diagnostics.start.turn).toBeGreaterThan(50);
+    } finally {
+      await live.pause();
+      live.config.workerConcurrency = usual;
+      await live.resume();
+    }
+  });
+
+  it('passes the turn on when a waiting scenario is cancelled', async () => {
+    const pool = new HostPool({ ...live.config, workerConcurrency: 64 });
+    const never = new AbortController().signal, stop = new AbortController();
+    const order: string[] = [];
+    const pass = await pool.turn(never);
+    const second = pool.turn(stop.signal).then((p) => { order.push('cancelled'); p(); });
+    const third = pool.turn(never).then((p) => { order.push('third'); p(); });
+    stop.abort();
+    await second;
+    // The first is still starting, so the third goes on waiting.
+    await new Promise((r) => setTimeout(r, 30));
+    expect(order).toEqual(['cancelled']);
+    pass();
+    await third;
+    expect(order).toEqual(['cancelled', 'third']);
+    await pool.close();
+  });
+
   it('leaves nothing behind when the worker stops', async () => {
     await live.run('plain');
     await until(() => mine('vr-run-').length === 1);
