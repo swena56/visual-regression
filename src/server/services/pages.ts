@@ -5,6 +5,7 @@ import type { Config } from '../config.js';
 import { withTx, type Db } from '../db/index.js';
 import { checkPages, type CheckedPage, type PageEntry } from '../../shared/pages.js';
 import type { Step } from '../../shared/steps.js';
+import { fillRow, rowNames, rowValues, type ScenarioTable } from '../../shared/table.js';
 import { resolveScriptPath } from '../routes/scenarios.js';
 import { withDefaults } from '../routes/schemas.js';
 import { compileSteps, readScript } from '../scripts/builder.js';
@@ -47,8 +48,8 @@ const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(
  * anything else there. Hand-written scripts are not analysed, so their pages are not listed.
  */
 export async function coveredPages(q: Queryable, config: Config, projectId: string): Promise<{ path: string; scenario: string }[]> {
-  const scenarios = (await q.query('SELECT name, script_path FROM scenarios WHERE project_id = $1 AND archived_at IS NULL ORDER BY name, id', [projectId])).rows as
-    { name: string; script_path: string }[];
+  const scenarios = (await q.query('SELECT name, script_path, data FROM scenarios WHERE project_id = $1 AND archived_at IS NULL ORDER BY name, id', [projectId])).rows as
+    { name: string; script_path: string; data: ScenarioTable | null }[];
   const out = new Map<string, string>();
   for (const s of scenarios) {
     const content = await readFile(resolveScriptPath(config.scriptsDir, s.script_path), 'utf8').catch(() => '');
@@ -59,7 +60,7 @@ export async function coveredPages(q: Queryable, config: Config, projectId: stri
       if (step.type === 'navigate') open = step.url.replace(/^\{\{baseUrl\}\}/, '') || '/';
       else if (step.type === 'capture') {
         // An element capture shows part of the page, so the page itself still counts as missing.
-        if (open && !step.element && !out.has(open)) out.set(open, s.name);
+        for (const at of open && !step.element ? (s.data ? rowNames(s.data).map((r) => fillRow(open!, rowValues(s.data!, r)!)) : [open]) : []) if (!out.has(at)) out.set(at, s.name);
       } else if (!['wait', 'waitForReady', 'waitForSelector', 'waitForState', 'mask', 'assertVisible', 'assertText', 'assertUrl'].includes(step.type)) open = null;
     }
   }

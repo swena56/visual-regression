@@ -1,5 +1,6 @@
 import { FAILED_STATUSES } from '../../shared/execution.js';
 import type { Db, Tx } from '../db/index.js';
+import { rowNames, rowsTagged, type ScenarioTable } from '../../shared/table.js';
 import type { ProjectSettingsT } from '../routes/schemas.js';
 import { appendEvents } from './events.js';
 import { hostAllowed, testDataRequest } from './executionPolicy.js';
@@ -8,11 +9,15 @@ import { audit, ConflictError, ValidationError } from './references.js';
 /** Any query-capable handle: the pool or a transaction client. */
 export type Queryable = { query: (...args: any[]) => any };
 
+/** SQL for what a scenario run is called: the scenario `s`, and the row of its table that the item `i` ran. */
+export const ITEM_NAME = `s.name || CASE WHEN i.row_key = '' THEN '' ELSE ' / ' || i.row_key END`;
+
 export interface RunRequest {
   projectId: string;
   settings: ProjectSettingsT;
   environment: string;
   scenarioIds?: string[];
+  /** Scenarios with one of these tags, and of other scenarios the rows of their table that have one. */
   tags?: string[];
   viewports?: string[];
   priority: number;
@@ -44,7 +49,7 @@ function previewAddress(settings: Pick<ProjectSettingsT, 'previewHosts'>, addres
 }
 
 /**
- * Creates a queued run with one item per scenario x viewport. Shared by the API and the scheduler.
+ * Creates a queued run with one item per scenario x viewport, and per row where the scenario has a table. Shared by the API and the scheduler.
  * Call inside a transaction so the run and its items appear together.
  */
 export async function createRun(q: Queryable, r: RunRequest): Promise<{ id: string; items: number; existing?: boolean }> {
@@ -73,19 +78,22 @@ export async function createRun(q: Queryable, r: RunRequest): Promise<{ id: stri
   if (project?.archived_at) throw new ValidationError('this project is archived; restore it to run it again');
 
   const scenarios = (await q.query(
-    'SELECT id, viewports, tags FROM scenarios WHERE project_id = $1 AND archived_at IS NULL ORDER BY name, id', [r.projectId])).rows as
-    { id: string; viewports: string[]; tags: string[] }[];
-  const selected = scenarios
-    .filter((s) => !r.scenarioIds || r.scenarioIds.includes(s.id))
-    .filter((s) => !r.tags?.length || r.tags.some((t) => s.tags.includes(t)));
+    'SELECT id, viewports, tags, data FROM scenarios WHERE project_id = $1 AND archived_at IS NULL ORDER BY name, id', [r.projectId])).rows as
+    { id: string; viewports: string[]; tags: string[]; data: ScenarioTable | null }[];
+  const selected = scenarios.filter((s) => !r.scenarioIds || r.scenarioIds.includes(s.id)).flatMap((s) => {
+    const all = s.data ? rowNames(s.data) : [''];
+    if (!r.tags?.length || r.tags.some((t) => s.tags.includes(t))) return [{ ...s, rows: all, partial: false }];
+    const rows = s.data ? rowsTagged(s.data, r.tags) : [];
+    return rows.length ? [{ ...s, rows, partial: rows.length < all.length }] : [];
+  });
   if (selected.length === 0) throw new ValidationError('no scenarios match this run');
 
-  const items: { scenarioId: string; viewport: string }[] = [];
+  const items: { scenarioId: string; viewport: string; row: string }[] = [];
   for (const s of selected) {
     for (const v of s.viewports) {
       if (r.viewports && !r.viewports.includes(v)) continue;
       if (!r.settings.viewports[v]) throw new ValidationError(`viewport "${v}" is not defined for this project`);
-      items.push({ scenarioId: s.id, viewport: v });
+      for (const row of s.rows) items.push({ scenarioId: s.id, viewport: v, row });
     }
   }
   if (items.length === 0) throw new ValidationError('no scenario/viewport combinations match this run');
@@ -93,22 +101,21 @@ export async function createRun(q: Queryable, r: RunRequest): Promise<{ id: stri
   // Fails here with the reason, rather than in every scenario.
   testDataRequest(r.settings, baseUrl, {});
   const sideBranch = r.git?.branch && r.git.branch !== r.settings.defaultBranch ? r.git.branch : '';
+  const partial = selected.filter((s) => s.partial).map((s) => s.id);
   const run = await q.query(
     `INSERT INTO runs (project_id, environment, base_url, status, requested_by, priority, requested_viewports, repository, commit_sha, branch, build_url,
-                       baseline_branch, base_commits, selection, idempotency_key, pull_request)
-     VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id`,
+                       baseline_branch, base_commits, selection, idempotency_key, pull_request, partial_scenarios)
+     VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id`,
     [r.projectId, r.environment, baseUrl, r.requestedBy, r.priority, r.viewports ?? null,
       r.git?.repository ?? null, r.git?.commit ?? null, r.git?.branch ?? null, r.git?.buildUrl ?? null,
-      sideBranch, r.git?.baseCommits ?? null, selection, r.idempotencyKey ?? null, r.git?.pullRequest ? JSON.stringify(r.git.pullRequest) : null],
+      sideBranch, r.git?.baseCommits ?? null, selection, r.idempotencyKey ?? null, r.git?.pullRequest ? JSON.stringify(r.git.pullRequest) : null, partial.length ? partial : null],
   );
   const runId = run.rows[0].id as string;
-  for (const it of items) {
-    await q.query(
-      `INSERT INTO run_items (run_id, scenario_id, viewport, browser_key, priority, status)
-       VALUES ($1, $2, $3, $4, $5, 'queued')`,
-      [runId, it.scenarioId, it.viewport, r.browserKey, r.priority],
-    );
-  }
+  await q.query(
+    `INSERT INTO run_items (run_id, scenario_id, viewport, row_key, browser_key, priority, status)
+     SELECT $1, x.scenario, x.viewport, x.row_key, $2, $3, 'queued' FROM unnest($4::uuid[], $5::text[], $6::text[]) AS x (scenario, viewport, row_key)`,
+    [runId, r.browserKey, r.priority, items.map((i) => i.scenarioId), items.map((i) => i.viewport), items.map((i) => i.row)],
+  );
   await appendEvents(q, runId, {}, [{ kind: 'state', text: 'queued' }]);
   await audit(q as Tx | Db, r.requestedBy, 'run.create', runId, { environment: r.environment, items: items.length, ...(preview === null ? {} : { baseUrl }) });
   // On the default branch every commit keeps its own result.
@@ -162,8 +169,8 @@ export async function retryRun(tx: Tx, runId: string, actor: string): Promise<{ 
   const ids = again.filter((i) => i.retry < MAX_RETRIES).map((i) => i.id);
   if (!ids.length) throw new ValidationError(`this was repeated ${MAX_RETRIES} times already; look at why it fails`);
   await tx.query(
-    `INSERT INTO run_items (run_id, scenario_id, viewport, browser_key, priority, status, retry)
-     SELECT run_id, scenario_id, viewport, browser_key, priority, 'queued', retry + 1 FROM run_items WHERE id = ANY($1)`, [ids]);
+    `INSERT INTO run_items (run_id, scenario_id, viewport, row_key, browser_key, priority, status, retry)
+     SELECT run_id, scenario_id, viewport, row_key, browser_key, priority, 'queued', retry + 1 FROM run_items WHERE id = ANY($1)`, [ids]);
   await tx.query('UPDATE run_items SET superseded = true WHERE id = ANY($1)', [ids]);
   await tx.query('UPDATE captures SET superseded = true WHERE run_item_id = ANY($1)', [ids]);
   // Whoever was told about the first result is told about the new one.

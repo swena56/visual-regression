@@ -20,6 +20,7 @@ import { explain, explainUnstable } from '../compare/pageDiff.js';
 import { DEFAULT_STABILITY } from '../capture/stability.js';
 import { withDefaults, type ProjectSettingsT } from '../routes/schemas.js';
 import { compileStart, revisionOf } from '../scripts/builder.js';
+import { rowValues, type ScenarioTable } from '../../shared/table.js';
 import { ensureSdkPackage } from '../scripts/sdkPackage.js';
 import { mapStrings, redactor, scrubText } from '../security/redact.js';
 import { decryptSecret } from '../security/secrets.js';
@@ -39,6 +40,8 @@ export interface RunItemRow {
   run_id: string;
   scenario_id: string;
   viewport: string;
+  /** The row of the scenario's table. Empty when it has none. */
+  row_key: string;
   browser_key: string;
   worker_id: string;
   /** The claim this execution works under. Results are refused once the item was claimed again, by whichever worker. */
@@ -71,15 +74,15 @@ const SNAPSHOT_MIME = 'application/vnd.visual-regression.page+gzip';
 
 
 /**
- * Executes one run item (scenario x viewport) in its own process and browser. Every capture is persisted before the
+ * Executes one run item (scenario x viewport, and row if it has a table) in its own process and browser. Every capture is persisted before the
  * next checkpoint starts, so an aborted run keeps the results it already produced.
  *
  * Abort: the script process and its browser are killed at once. The caller treats the resulting error as a cancellation.
  */
 export async function executeRunItem(deps: Deps, item: RunItemRow, signal: AbortSignal, progress: Progress = NO_PROGRESS): Promise<ExecutionResult> {
   const { db, config } = deps;
-  const row = (await db.query<{ base_url: string; environment: string; settings: unknown; script_path: string; baseline_branch: string; base_commits: string[] | null; start_group: string | null }>(
-    `SELECT s.start_group, r.baseline_branch, r.base_commits, r.base_url, r.environment, p.settings, s.script_path
+  const row = (await db.query<{ base_url: string; environment: string; settings: unknown; script_path: string; baseline_branch: string; base_commits: string[] | null; start_group: string | null; data: ScenarioTable | null }>(
+    `SELECT s.start_group, s.data, r.baseline_branch, r.base_commits, r.base_url, r.environment, p.settings, s.script_path
        FROM run_items i
        JOIN runs r ON r.id = i.run_id
        JOIN projects p ON p.id = r.project_id
@@ -91,6 +94,8 @@ export async function executeRunItem(deps: Deps, item: RunItemRow, signal: Abort
   const settings = withDefaults(row.settings);
   const viewportSize = settings.viewports[item.viewport];
   if (!viewportSize) throw new ScriptError(`viewport "${item.viewport}" is not defined for this project`);
+  const values = item.row_key && row.data ? rowValues(row.data, item.row_key) : null;
+  if (item.row_key && !values) throw new ScriptError(`the scenario's table no longer has the row "${item.row_key}"`);
 
   const scriptFile = path.join(config.scriptsDir, row.script_path);
   // Content hash identifies the exact script revision that produced a capture.
@@ -127,6 +132,7 @@ export async function executeRunItem(deps: Deps, item: RunItemRow, signal: Abort
     },
     baseUrl: row.base_url,
     ignoreCertificateErrors: settings.environments[row.environment]?.ignoreCertificateErrors ?? false,
+    row: values,
     env: { ...settings.env, ...secrets, BASE_URL: row.base_url, ENVIRONMENT: row.environment, VIEWPORT: item.viewport },
     timeoutMs: settings.scriptTimeoutMs,
     policy: { ...DEFAULT_STABILITY, ...settings.stability },
@@ -322,11 +328,13 @@ class CheckpointRecorder {
   async reference(rawKey: unknown): Promise<ReferenceAnswer> {
     const { db, store } = this.deps;
     if (typeof rawKey !== 'string' || !rawKey.trim() || rawKey.length > 200) throw new ScriptError('capture() needs a checkpoint name of 1 to 200 characters');
+    // Rows have checkpoints of their own. Names of rows have no dots.
+    const key = this.item.row_key ? `${this.item.row_key}.${rawKey}` : rawKey;
     // Created on first use, then reused by key.
     const definition = (await db.query<SettingsRow & { id: string }>(
       `INSERT INTO capture_definitions (scenario_id, key) VALUES ($1, $2)
        ON CONFLICT (scenario_id, key) DO UPDATE SET key = EXCLUDED.key RETURNING id, ${SETTINGS_COLUMNS}`,
-      [this.item.scenario_id, rawKey])).rows[0];
+      [this.item.scenario_id, key])).rows[0];
     const captureDefinitionId = definition.id;
     const { limits, aside } = ownSettings(definition);
     const comparison = comparisonFor(this.settings, limits);
@@ -342,7 +350,7 @@ class CheckpointRecorder {
     this.pending.set(token, { checkpoint, base, comparison, limits, aside });
     const image = base?.sha256 ? await store.read(base.sha256).catch((err: Error) => {
       // Never treated as "no reference yet": approving the new image would then replace one nobody has seen fail.
-      throw new InfraError(`the reference image of "${rawKey}" (r${base.revision}) cannot be used: ${err.message}. Restore it from a backup, or roll the reference back`);
+      throw new InfraError(`the reference image of "${key}" (r${base.revision}) cannot be used: ${err.message}. Restore it from a backup, or roll the reference back`);
     }) : null;
     return { token, comparison, image, ignoreRegions: ignored.map(({ x, y, width, height }) => ({ x, y, width, height })) };
   }

@@ -13,6 +13,8 @@ export interface SnippetJob {
   baseUrl: string;
   env: Record<string, string>;
   viewport: { name: string; width: number; height: number } | null;
+  /** The row of the scenario's table that is used, if the code uses one. */
+  row: Record<string, string> | null;
 }
 export type SnippetToHost = { type: 'start'; job: SnippetJob } | { type: 'reply'; id: number; error?: string };
 type FromSnippet =
@@ -28,7 +30,7 @@ const START_MS = 60_000;
  * session itself, so they are carried out here. Listeners and timers the code sets up end with the step.
  */
 export async function runSnippet(
-  page: Page, input: Pick<SnippetJob, 'code' | 'baseUrl' | 'env' | 'viewport'>,
+  page: Page, input: Pick<SnippetJob, 'code' | 'baseUrl' | 'env' | 'viewport' | 'row'>,
   opts: { timeoutMs: number; memoryMb: number; sandbox?: SandboxMode; mock: (m: any) => void; login: (name: string) => Promise<void> },
 ): Promise<{ logs: string[]; captures: string[] }> {
   const cdp = await page.createCDPSession();

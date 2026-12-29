@@ -11,6 +11,7 @@ import { Button, Cell, Check, EmptyState, Field, Input, Loading, Menu, Notice, P
 import { NewScenarioDialog } from './NewScenarioDialog';
 import { AfterDeployDialog } from './AfterDeployDialog';
 import { StartWithDialog } from './StartWithDialog';
+import { TableDialog } from './TableDialog';
 import { ProjectInsights } from './ProjectInsights';
 import { SetupChecklist } from './SetupChecklist';
 import { ProjectSettings } from './ProjectSettings';
@@ -34,6 +35,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
   const results = useLastResults(projectId);
   const [editing, setEditing] = useState<ScenarioRef | null>(null);
   const [starting, setStarting] = useState<ScenarioRef | null>(null);
+  const [tabling, setTabling] = useState<ScenarioRef | null>(null);
   const [adding, setAdding] = useState(false);
   const [deploying, setDeploying] = useState(false);
   /** Null until the user opens or closes the form: an empty project shows it from the start. */
@@ -121,12 +123,12 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
   }
   const showPages = pagesOpen ?? project.scenarios.length === 0;
 
-  const startRun = async (scenarioIds?: string[]) => {
+  const startRun = async (scenarioIds?: string[], tag?: string) => {
     setBusy(true);
     onError(null);
     try {
       const r = await api<{ id: string; items: number }>(`/api/projects/${projectId}/runs`, {
-        body: { environment: env, viewports, scenarioIds, priority: 0, ...(preview.trim() ? { baseUrl: preview.trim() } : {}) },
+        body: { environment: env, viewports, scenarioIds, ...(tag ? { tags: [tag] } : {}), priority: 0, ...(preview.trim() ? { baseUrl: preview.trim() } : {}) },
       });
       navigate(`/runs?id=${r.id}`);
     } catch (err) {
@@ -198,7 +200,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
           <Table head={['Name', 'Last run', 'Tags', 'Viewports', <span key="a" className="sr-only">Actions</span>]}>
             {project.scenarios.map((s) => (
               <Row key={s.id}>
-                <Cell><button onClick={() => setEditing(s)} className="ctl text-left font-medium hover:underline" title={s.script_path}>{s.name}</button>{s.start_group && <span className="block text-sm text-muted">starts with {s.start_group}</span>}</Cell>
+                <Cell><button onClick={() => setEditing(s)} className="ctl text-left font-medium hover:underline" title={s.script_path}>{s.name}</button>{s.rows !== null && <span className="block text-sm text-muted">{plural(s.rows, 'row')}</span>}{s.start_group && <span className="block text-sm text-muted">starts with {s.start_group}</span>}</Cell>
                 <Cell label="Last run">{results && (results.of.has(s.id)
                   ? <button onClick={() => navigate(`/runs?id=${results.runId}`)} title="Open the last run" className="ctl inline-flex items-center"><StatusBadge status={results.of.get(s.id)!} /></button>
                   : <span className="text-sm text-muted" title="The last run of this project did not include it">not included</span>)}</Cell>
@@ -208,7 +210,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
                   <span className="-ml-2 flex items-center gap-1 md:-my-1 md:ml-0 md:justify-end">
                     <Button size="sm" variant="ghost" onClick={() => setEditing(s)}>Open<span className="sr-only"> {s.name}</span></Button>
                     <Button size="sm" variant="ghost" disabled={busy || !env || !viewports.length} onClick={() => startRun([s.id])}>Run<span className="sr-only"> {s.name}</span></Button>
-                    <Menu size="sm" iconOnly="more" label={`More actions for ${s.name}`} items={[{ label: 'Start with…', onSelect: () => setStarting(s) }, { label: 'Archive', onSelect: () => void setScenarioArchived(s, true) }, { label: 'Delete', danger: true, onSelect: () => void deleteScenario(s) }]} />
+                    <Menu size="sm" iconOnly="more" label={`More actions for ${s.name}`} items={[...(env && viewports.length && !s.tags.length ? s.row_tags.map((t) => ({ label: `Run rows tagged “${t}”`, onSelect: () => void startRun([s.id], t) })) : []), { label: 'Table…', onSelect: () => setTabling(s) }, { label: 'Start with…', onSelect: () => setStarting(s) }, { label: 'Archive', onSelect: () => void setScenarioArchived(s, true) }, { label: 'Delete', danger: true, onSelect: () => void deleteScenario(s) }]} />
                   </span>
                 </Cell>
               </Row>
@@ -241,6 +243,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
       {deploying && env && <AfterDeployDialog project={project} environment={env} onClose={() => setDeploying(false)} />}
       {adding && <NewScenarioDialog projectId={projectId} viewportNames={allViewports} onClose={() => setAdding(false)} onAdded={() => { setAdding(false); void load(); }} />}
       {starting && <StartWithDialog scenario={starting} groups={startGroups} onClose={() => setStarting(null)} onSaved={() => { setStarting(null); void load(); }} />}
+      {tabling && <TableDialog scenario={tabling} onClose={() => setTabling(null)} onSaved={(m) => { setTabling(null); setNotice(m); void load(); }} />}
       {editing && (
         <Suspense fallback={null}><ScenarioStudio
           scenario={editing}

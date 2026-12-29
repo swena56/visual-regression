@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
-import { plural } from '../lib/format';
+import { itemName, plural } from '../lib/format';
 import { Button, Cell, EmptyState, Loading, Notice, PageHeader, Row, StatusBadge, Table } from '../ui';
 
 interface Worker { id: string; host: string; slots: number; sandbox: string; problem: string | null; started_at: string; heartbeat_at: string; alive: boolean; busy: number }
-interface Running { id: string; run_id: string; state: string; current_step: string | null; attempts: number; viewport: string; seconds: number; worker_id: string | null; scenario_name: string; project_name: string }
+interface Running { id: string; run_id: string; state: string; current_step: string | null; attempts: number; viewport: string; seconds: number; worker_id: string | null; scenario_name: string; row_key: string; project_name: string }
 interface Monitor { workers: Worker[]; queue: { waiting: number; delayed: number; oldestSeconds: number | null }; running: Running[] }
 
 export const duration = (s: number) => (s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);
@@ -37,7 +37,7 @@ export function MonitorPage({ navigate }: { navigate: (to: string) => void }) {
             <Table head={['Scenario', 'State', 'Step', 'Time', <span key="a" className="sr-only">Actions</span>]}>
               {m.running.map((i) => (
                 <Row key={i.id}>
-                  <Cell className="font-medium">{i.scenario_name} <span className="font-normal text-muted">{i.project_name} · {i.viewport}</span></Cell>
+                  <Cell className="font-medium">{itemName(i)} <span className="font-normal text-muted">{i.project_name} · {i.viewport}</span></Cell>
                   <Cell label="State"><StatusBadge status={i.state} />{i.attempts > 1 && <span className="block text-sm text-muted">attempt {i.attempts}</span>}</Cell>
                   <Cell label="Step" className="break-words text-muted">{i.current_step ?? '–'}</Cell>
                   <Cell label="Time" className="tabular">{duration(i.seconds)}</Cell>

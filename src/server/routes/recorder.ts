@@ -8,6 +8,7 @@ import { allowedHosts } from '../services/executionPolicy.js';
 import { RecorderManager, RecorderSession } from '../recorder/session.js';
 import { adviceFor } from '../../shared/advice.js';
 import { StepSchema } from '../../shared/steps.js';
+import { fillRow } from '../../shared/table.js';
 import { decryptSecret } from '../security/secrets.js';
 import { withDefaults } from './schemas.js';
 import { ValidationError } from '../services/references.js';
@@ -64,6 +65,8 @@ export function registerRecorderRoutes(app: FastifyInstance, deps: { db: Db; con
       steps: z.array(z.unknown()).max(100).optional(),
       /** The step group the scenario starts with. It runs before the session is handed over. */
       startGroup: z.string().min(1).max(80).optional(),
+      /** The values of one row, for a scenario with a table. The table may not be saved yet, so they come from the editor. */
+      row: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,39}$/), z.string().max(2000)).optional(),
     }).parse(req.body);
     const proj = await db.query('SELECT settings FROM projects WHERE id = $1', [body.projectId]);
     if (!proj.rows[0]) throw Object.assign(new Error('not found'), { statusCode: 404 });
@@ -97,6 +100,7 @@ export function registerRecorderRoutes(app: FastifyInstance, deps: { db: Db; con
         page,
         baseUrl: env.baseUrl,
         env: { ...settings.env, ...secrets, BASE_URL: env.baseUrl, ENVIRONMENT: body.environment, VIEWPORT: body.viewport },
+        row: body.row,
         viewport: { name: body.viewport, ...vp },
         authProfiles: settings.authProfiles,
         stepGroups: settings.stepGroups,
@@ -108,9 +112,10 @@ export function registerRecorderRoutes(app: FastifyInstance, deps: { db: Db; con
       await session.configure(settings.timezone, settings.locale);
       await session.guardNavigation();
       // As in a run, loaded steps continue on the page the start script leaves open.
-      if (body.steps) await session.open(body.startPath, false);
+      const startPath = body.row ? fillRow(body.startPath, body.row) : body.startPath;
+      if (body.steps) await session.open(startPath, false);
       if (body.startGroup) await session.runStart(body.startGroup);
-      if (!body.steps) await session.open(body.startPath, true);
+      if (!body.steps) await session.open(startPath, true);
       recorder.add(session);
       reply.code(201);
       return present(session);

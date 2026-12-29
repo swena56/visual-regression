@@ -2,6 +2,7 @@
 // already open session. Started by snippet.ts. An endless loop or a crash here ends the step, not the server.
 import puppeteer, { type Page } from 'puppeteer';
 import { waitForReady } from '../capture/engine.js';
+import { strictRow } from '../../shared/table.js';
 import type { SnippetJob, SnippetToHost } from './snippet.js';
 
 // Custom code runs as the body of an async function, exactly like the inside of a scenario's run().
@@ -37,7 +38,8 @@ process.on('message', (m: SnippetToHost) => {
 async function run(job: SnippetJob): Promise<void> {
   let fn: (...a: unknown[]) => Promise<unknown>;
   try {
-    fn = new AsyncFunction('page', 'capture', 'actions', 'baseUrl', 'env', 'viewport', 'log', job.code);
+    // Named only when the code uses it, as in a run: it may use the name for something else.
+    fn = new AsyncFunction('page', 'capture', 'actions', 'baseUrl', 'env', 'viewport', 'log', ...(job.row ? ['row'] : []), job.code);
   } catch (err) {
     throw new Error(`custom code does not compile: ${(err as Error).message}`);
   }
@@ -55,6 +57,7 @@ async function run(job: SnippetJob): Promise<void> {
       login: (name: string) => call('login', name),
     },
     job.baseUrl, job.env, job.viewport, (m: unknown) => logs.push(String(m).slice(0, 4000)),
+    ...(job.row ? [strictRow(job.row)] : []),
   );
 }
 

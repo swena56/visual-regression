@@ -5,7 +5,7 @@ import { WhatToDo } from '../components/FailureAdvice';
 import { AdviceList } from '../components/AdviceList';
 import { Timeline } from '../components/Timeline';
 import { api, artifactUrl, thumbUrl } from '../lib/api';
-import { plural } from '../lib/format';
+import { itemName, plural } from '../lib/format';
 import { useTitle } from '../lib/prefs';
 import { Button, Cell, Check, cx, Loading, Notice, PageHeader, Row, StatusBadge, Table } from '../ui';
 
@@ -19,7 +19,7 @@ interface Diagnostics {
   consoleErrors?: string[]; failedRequests?: string[]; logs?: string[]; environment?: Record<string, string | number | null>; browserVersion?: string; phases?: Record<string, number>; start?: Record<string, number>; partial?: boolean;
 }
 interface Item {
-  id: string; run_id: string; scenario_id: string; project_id: string; project_name: string; scenario_name: string; viewport: string; state: string; failed: boolean; error: string | null; attempts: number;
+  id: string; run_id: string; scenario_id: string; project_id: string; project_name: string; scenario_name: string; row_key: string; viewport: string; state: string; failed: boolean; error: string | null; attempts: number;
   environment: string; base_url: string; repository: string | null; branch: string | null; commit_sha: string | null; build_url: string | null; pull_request: { number: number; url?: string } | null;
   started_at: string | null; finished_at: string | null; failure_sha256: string | null; resources: { peakMemoryMb: number; cpuMs: number } | null;
   diagnostics: Diagnostics; files: File[]; history: RunEvent[]; captures: Capture[];
@@ -51,7 +51,7 @@ export function DiagnosticsPage({ itemId, navigate }: { itemId: string; navigate
     api<Item>(`/api/run-items/${itemId}/diagnostics`).then((r) => alive && setItem(r)).catch((e: Error) => alive && setError(e.message));
     return () => { alive = false; };
   }, [itemId]);
-  useTitle(1, item && `${item.scenario_name}, ${item.viewport}`);
+  useTitle(1, item && `${itemName(item)}, ${item.viewport}`);
   if (!item) return error ? <Notice tone="bad" className="m-4">These diagnostics could not be loaded: {error}</Notice> : <Loading what="the diagnostics" />;
 
   const d = item.diagnostics ?? {};
@@ -69,7 +69,7 @@ export function DiagnosticsPage({ itemId, navigate }: { itemId: string; navigate
   return (
     <div className="h-full overflow-auto p-4 md:p-6">
       <div className="mx-auto max-w-5xl space-y-8">
-        <PageHeader title={<>{item.scenario_name} <span className="font-normal text-muted">{item.viewport}</span></>}
+        <PageHeader title={<>{itemName(item)} <span className="font-normal text-muted">{item.viewport}</span></>}
           meta={<>{item.project_name} · <span className="break-all">{item.environment} ({item.base_url})</span>
             <span className="block">{[item.repository, item.branch, item.commit_sha?.slice(0, 8)].filter(Boolean).join(' · ')}
               {item.pull_request && <> · {item.pull_request.url ? <a href={item.pull_request.url} target="_blank" rel="noreferrer" className="text-link hover:underline">pull request {item.pull_request.number}</a> : `pull request ${item.pull_request.number}`}</>}

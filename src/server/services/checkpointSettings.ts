@@ -3,6 +3,7 @@ import type { Config } from '../config.js';
 import { withTx, type Db, type Tx } from '../db/index.js';
 import { groupsUsed, type ScenarioSteps, type Step } from '../../shared/steps.js';
 import type { UnstableElement } from '../../shared/explanation.js';
+import { splitKey, type ScenarioTable } from '../../shared/table.js';
 import { resolveScriptPath, saveScript } from '../routes/scenarios.js';
 import { withDefaults, type ProjectSettingsT } from '../routes/schemas.js';
 import { compileSteps, readScript } from '../scripts/builder.js';
@@ -107,23 +108,24 @@ const codeFor = (key: string, selector: string) => `await capture(${JSON.stringi
  * scenario is locked, so an edit saved at the same moment is kept. Code written by hand is never changed.
  */
 export async function maskUnstable(db: Db, config: Config, captureId: string, selector: string, actor: string): Promise<{ added: true; revision: number } | MaskByHand | null> {
-  const c = (await db.query<{ key: string; elements: UnstableElement[] | null; id: string; script_path: string; settings: unknown }>(
-    `SELECT d.key, c.stability->'elements' AS elements, s.id, s.script_path, p.settings
+  const c = (await db.query<{ key: string; elements: UnstableElement[] | null; id: string; script_path: string; settings: unknown; data: ScenarioTable | null }>(
+    `SELECT d.key, s.data, c.stability->'elements' AS elements, s.id, s.script_path, p.settings
        FROM captures c JOIN capture_definitions d ON d.id = c.capture_definition_id JOIN scenarios s ON s.id = d.scenario_id JOIN projects p ON p.id = s.project_id
       WHERE c.id = $1`, [captureId])).rows[0];
   if (!c) return null;
   if (!c.elements?.some((e) => e.selector === selector)) throw new ValidationError('only an element that kept this page from settling can be masked here');
   const { stepGroups } = withDefaults(c.settings);
+  const { key } = splitKey(c.key, c.data);
   let byHand: MaskByHand | undefined;
   class ByHand extends Error {}
   try {
     const saved = await saveScript(db, config, c, async () => {
       const script = readScript(await readFile(resolveScriptPath(config.scriptsDir, c.script_path), 'utf8'));
-      const next = script.mode === 'visual' ? maskInSteps(script.spec, stepGroups, c.key, selector)
-        : { added: false as const, where: `the script ${c.script_path}, where it captures "${c.key}"`, line: codeFor(c.key, selector) };
+      const next = script.mode === 'visual' ? maskInSteps(script.spec, stepGroups, key, selector)
+        : { added: false as const, where: `the script ${c.script_path}, where it captures "${key}"`, line: codeFor(key, selector) };
       if ('added' in next) { byHand = next; throw new ByHand(); }
-      return compileSteps(next, SDK_PACKAGE, stepGroups);
-    }, actor, `masked ${selector} in "${c.key}"`);
+      return compileSteps(next, SDK_PACKAGE, stepGroups, c.data?.columns ?? null);
+    }, actor, `masked ${selector} in "${key}"`);
     return { added: true, revision: saved.revision };
   } catch (err) {
     if (err instanceof ByHand) return byHand!;

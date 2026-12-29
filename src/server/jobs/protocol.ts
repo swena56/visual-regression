@@ -72,6 +72,8 @@ export interface ScenarioJob {
   /** Accept any certificate, in the browser and for the test data request. */
   ignoreCertificateErrors: boolean;
   env: Record<string, string>;
+  /** The row of the scenario's table that this run is for. */
+  row: Record<string, string> | null;
   timeoutMs: number;
   policy: StabilityPolicy;
   /** Sign-in profiles without their passwords; the password is requested when a profile is used. */

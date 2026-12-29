@@ -1,5 +1,6 @@
 import type { Page } from 'puppeteer';
 import type { Step } from '../../shared/steps.js';
+import { codeUsesRow, fillRow, rowProblems } from '../../shared/table.js';
 import { waitForReady } from '../capture/engine.js';
 import { signInWithProfile } from '../capture/login.js';
 import { decryptSecret } from '../security/secrets.js';
@@ -12,6 +13,8 @@ export interface NetworkMock { urlIncludes: string; status: number; contentType:
 export interface StepContext {
   baseUrl: string;
   env: Record<string, string>;
+  /** The row of the scenario's table that is used, for a scenario with a table. */
+  row?: Record<string, string>;
   authProfiles?: Record<string, AuthProfile>;
   stepGroups?: Record<string, Step[]>;
   viewport?: { name: string; width: number; height: number };
@@ -25,12 +28,22 @@ export interface StepContext {
   beforeGroupStep?: (group: string, position: number, step: Step) => Promise<void>;
 }
 
+/** The step with the values of a row in it. A column that is not there is an error, as it is when the scenario is saved. */
+export function withRow(step: Step, row: Record<string, string> | undefined): Step {
+  const problem = rowProblems(step, row ? Object.keys(row) : null)[0];
+  if (problem) throw new Error(problem.message);
+  if (!row) return step;
+  const fill = (v: unknown): unknown => (Array.isArray(v) ? v.map(fill) : typeof v === 'string' ? fillRow(v, row) : v);
+  return Object.fromEntries(Object.entries(step).map(([k, v]) => [k, fill(v)])) as Step;
+}
+
 /**
  * Executes a single visual step against a live page. Used by the recorder's "test this step" action and the
  * step debugger. Mirrors the compiled behaviour of the builder for the step types that act on the page.
  * `capture` and `mask` are acknowledged without producing images (images come from real runs).
  */
-export async function runStep(page: Page, step: Step, ctx: StepContext): Promise<string> {
+export async function runStep(page: Page, given: Step, ctx: StepContext): Promise<string> {
+  const step = given.type === 'useGroup' || given.type === 'customJs' ? given : withRow(given, ctx.row);
   const interpolate = (s: string) => s
     .replace(/\{\{baseUrl\}\}/g, ctx.baseUrl)
     .replace(/\{\{env\.([A-Za-z_][A-Za-z0-9_]*)\}\}/g, (_m, k: string) => ctx.env[k] ?? '');
@@ -84,7 +97,7 @@ export async function runStep(page: Page, step: Step, ctx: StepContext): Promise
     }
     case 'customJs': {
       const { logs, captures } = await runSnippet(page, {
-        code: step.code, baseUrl: ctx.baseUrl, viewport: ctx.viewport ?? null,
+        code: step.code, baseUrl: ctx.baseUrl, viewport: ctx.viewport ?? null, row: ctx.row && codeUsesRow(step.code) ? ctx.row : null,
         env: { ...ctx.env, BASE_URL: ctx.baseUrl, VIEWPORT: ctx.viewport?.name ?? '' },
       }, {
         timeoutMs: ctx.scriptTimeoutMs ?? 120_000, memoryMb: ctx.scriptMemoryMb ?? 1024, sandbox: ctx.scriptSandbox,

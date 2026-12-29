@@ -1,7 +1,10 @@
 import { STEP_CATALOG, type Step, type StepType } from '../../shared/steps';
+import type { ScenarioTable } from '../../shared/table';
 
 /** Types and tables of the scenario studio. */
-export interface ScenarioRef { id: string; name: string; script_path: string; tags: string[]; viewports: string[]; start_group: string | null }
+export interface ScenarioRef { id: string; name: string; script_path: string; tags: string[]; viewports: string[]; start_group: string | null;
+  /** How many rows its table has, null without one, and the tags of those rows. */
+  rows: number | null; row_tags: string[] }
 export interface ProjectContext {
   projectId: string;
   stepGroups: Record<string, Step[]>;
@@ -15,7 +18,7 @@ export interface Spec { name: string; tags: string[]; viewports: string[]; steps
 export type Tab = 'builder' | 'code' | 'revisions';
 export interface Revision { revision: number; mode: string; sha256: string; actor: string; comment: string; created_at: string }
 export interface RefHead { id: string; key: string; viewport: string; current_revision: number; current_sha256: string | null }
-export interface ScriptResponse { scriptPath: string; content: string; mode: 'visual' | 'code'; reason?: string; spec?: Spec }
+export interface ScriptResponse { scriptPath: string; content: string; mode: 'visual' | 'code'; reason?: string; spec?: Spec; table: ScenarioTable | null }
 
 type FieldKind = 'text' | 'number' | 'textarea' | 'list' | 'bool' | 'profile' | 'choice' | 'group';
 export interface Field {

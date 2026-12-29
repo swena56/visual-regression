@@ -2,6 +2,7 @@ import { groupFailures, type CauseKind, type Evidence } from '../../shared/cause
 import { FAILED_STATUSES, isFailed, isTerminal } from '../../shared/execution.js';
 import type { Severity } from '../../shared/explanation.js';
 import type { Db } from '../db/index.js';
+import { ITEM_NAME } from './runs.js';
 
 /**
  * - `pending`:    the run is still queued or running.
@@ -46,7 +47,7 @@ export interface MissingReference { headId: string; scenario: string; key: strin
  * Approved references of the scenarios in each run that it did not capture, for example because a capture step or a
  * screen size was removed. Left out: retired references, viewports the run was not asked for, other browsers,
  * references first approved after the run was created, and scenario runs that failed or never finished, which are
- * reported on their own. A run of a branch expects that branch's own references, and the default branch's for
+ * reported on their own. Of a scenario that ran for some rows of its table only, just those rows are expected. A run of a branch expects that branch's own references, and the default branch's for
  * everything the branch has neither approved nor retired itself.
  */
 async function missingReferences(db: Db, runIds: string[]): Promise<(MissingReference & { runId: string })[]> {
@@ -66,7 +67,9 @@ async function missingReferences(db: Db, runIds: string[]): Promise<(MissingRefe
         AND NOT EXISTS (SELECT 1 FROM captures c WHERE c.run_id = r.id AND c.capture_definition_id = d.id
                            AND c.viewport = h.viewport AND c.browser_key = h.browser_key AND NOT c.superseded)
         AND NOT EXISTS (SELECT 1 FROM run_items i WHERE i.run_id = r.id AND i.scenario_id = s.id
-                           AND i.viewport = h.viewport AND i.status <> 'done' AND NOT i.superseded)
+                           AND i.viewport = h.viewport AND i.status <> 'done' AND NOT i.superseded AND i.row_key IN ('', split_part(d.key, '.', 1)))
+        AND (r.partial_scenarios IS NULL OR s.id <> ALL(r.partial_scenarios)
+             OR EXISTS (SELECT 1 FROM run_items i WHERE i.run_id = r.id AND i.scenario_id = s.id AND i.row_key = split_part(d.key, '.', 1)))
       ORDER BY s.name, d.key, h.viewport`, [runIds])).rows;
 }
 
@@ -97,10 +100,10 @@ export async function runVerdict(db: Db, runId: string): Promise<RunVerdict | nu
   const captures = (await db.query<{ status: string; n: number; px: string; counted: number }>(
     'SELECT status, count(*)::int AS n, count(*) FILTER (WHERE aside IS NULL)::int AS counted, COALESCE(sum(mismatch_pixels), 0) AS px FROM captures WHERE run_id = $1 AND NOT superseded GROUP BY status ORDER BY status', [runId])).rows;
   const items = (await db.query<{ id: string; scenario: string; viewport: string; status: string; error: string | null; retry: number; clean: boolean; diagnostics: Evidence['diagnostics'] }>(
-    `SELECT i.id, ${CLUES} AS diagnostics, s.name AS scenario, i.viewport, i.status, i.error, i.retry,
+    `SELECT i.id, ${CLUES} AS diagnostics, ${ITEM_NAME} AS scenario, i.viewport, i.status, i.error, i.retry,
             NOT EXISTS (SELECT 1 FROM captures c WHERE c.run_item_id = i.id AND c.status <> 'passed') AS clean
        FROM run_items i JOIN scenarios s ON s.id = i.scenario_id
-      WHERE i.run_id = $1 AND NOT i.superseded ORDER BY s.name, i.viewport`, [runId])).rows;
+      WHERE i.run_id = $1 AND NOT i.superseded ORDER BY s.name, i.row_key, i.viewport`, [runId])).rows;
 
   const changes = (await db.query<ChangedCapture>(
     `SELECT c.id AS "captureId", s.name AS scenario, d.key, c.viewport, c.mismatch_pct AS "mismatchPct", c.severity, c.component,

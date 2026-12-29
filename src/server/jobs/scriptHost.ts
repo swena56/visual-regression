@@ -9,6 +9,7 @@ import type { Browser, Page } from 'puppeteer';
 import sharp from 'sharp';
 import type { NetworkEntry, TraceEvent } from '../../shared/explanation.js';
 import type { Phase } from '../../shared/execution.js';
+import { strictRow } from '../../shared/table.js';
 import type { CaptureEnvironment } from '../capture/environment.js';
 import { compareImages } from '../compare/compare.js';
 import {
@@ -374,6 +375,7 @@ function scriptContext(page: Page, job: ScenarioJob) {
   return {
     page,
     env: job.env,
+    row: strictRow(job.row),
     baseUrl: job.baseUrl,
     viewport: { ...job.setup.viewport },
     log: (m: unknown) => { note(diagnostics.logs, String(m)); trace('log', String(m)); },

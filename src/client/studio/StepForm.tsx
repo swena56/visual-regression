@@ -4,6 +4,7 @@ import { thumbUrl } from '../lib/api';
 import { plural } from '../lib/format';
 import { Button, Check, fieldClass, Input, Notice, Select, Textarea } from '../ui';
 import { supportsOptional, type Step } from '../../shared/steps';
+import { splitKey, type ScenarioTable } from '../../shared/table';
 import { catalogFor, FIELDS, summary, type RefHead } from './model';
 
 export function FieldErrors({ messages }: { messages: string[] }) {
@@ -25,27 +26,32 @@ function SelectorChecks({ values, checks }: { values: string[]; checks: Record<s
   );
 }
 
+const MAX_THUMBS = 6;
+
 /** Current references for a checkpoint key, and a warning when renaming a key that has references. */
-function CheckpointReferences({ stepKey, savedKey, heads }: { stepKey: string; savedKey?: string; heads: RefHead[] }) {
-  const mine = heads.filter((h) => h.key === stepKey && h.current_sha256);
-  const renamedFrom = savedKey && savedKey !== stepKey ? heads.filter((h) => h.key === savedKey && h.current_sha256) : [];
+function CheckpointReferences({ stepKey, savedKey, heads, table }: { stepKey: string; savedKey?: string; heads: RefHead[]; table: ScenarioTable | null }) {
+  // With a table, every row has a reference of its own.
+  const of = (key: string) => heads.filter((h) => splitKey(h.key, table).key === key && h.current_sha256);
+  const mine = of(stepKey);
+  const renamedFrom = savedKey && savedKey !== stepKey ? of(savedKey) : [];
   return (
     <section className="space-y-2">
       <h3 className="text-sm text-muted">Current reference</h3>
       {renamedFrom.length > 0 && (
         <Notice tone="info">
-          Renamed from <code>{savedKey}</code>, which has references ({renamedFrom.map((h) => `${h.viewport} r${h.current_revision}`).join(', ')}).
+          Renamed from <code>{savedKey}</code>, which has references ({table ? renamedFrom.length : renamedFrom.map((h) => `${h.viewport} r${h.current_revision}`).join(', ')}).
           They move to the new key when you save.
         </Notice>
       )}
       {mine.length > 0 ? (
         <div className="flex flex-wrap gap-3">
-          {mine.map((h) => (
+          {mine.slice(0, MAX_THUMBS).map((h) => (
             <a key={h.id} href={`/api/artifacts/${h.current_sha256}`} target="_blank" rel="noreferrer" title="Open the full image" className="block">
-              <img src={thumbUrl(h.current_sha256, 192)!} alt={`${stepKey} ${h.viewport} reference`} loading="lazy" className="max-h-28 w-auto rounded border border-line" />
-              <span className="block text-sm text-muted">{h.viewport} · r{h.current_revision}</span>
+              <img src={thumbUrl(h.current_sha256, 192)!} alt={`${h.key} ${h.viewport} reference`} loading="lazy" className="max-h-28 w-auto rounded border border-line" />
+              <span className="block text-sm text-muted">{table && `${splitKey(h.key, table).row} · `}{h.viewport} · r{h.current_revision}</span>
             </a>
           ))}
+          {mine.length > MAX_THUMBS && <span className="self-center text-sm text-muted">and {mine.length - MAX_THUMBS} more</span>}
         </div>
       ) : (
         <p className="text-sm text-muted">None yet for <code>{stepKey}</code>. The first run's capture goes to review.</p>
@@ -65,7 +71,7 @@ function Labelled({ id, label, action, children }: { id: string; label: string; 
 }
 
 /** The settings of one step. */
-export function StepForm({ step, index, profiles, problems, onChange, live, checks, onCheck, onPick, refHeads, savedKey, onDebugTo, groups, onUnlink }: {
+export function StepForm({ step, index, profiles, problems, onChange, live, checks, onCheck, onPick, refHeads, savedKey, onDebugTo, groups, onUnlink, table }: {
   step: Step; index: number; profiles: string[]; problems?: Record<string, string[]>; onChange: (key: string, value: unknown) => void;
   /** Whether a live page session is open (selectors are checked against it). */
   live: boolean;
@@ -79,6 +85,7 @@ export function StepForm({ step, index, profiles, problems, onChange, live, chec
   onDebugTo?: () => void;
   groups: Record<string, Step[]>;
   onUnlink: () => void;
+  table: ScenarioTable | null;
 }) {
   const fields = FIELDS[step.type] ?? [];
   const get = (k: string) => (step as unknown as Record<string, unknown>)[k];
@@ -146,7 +153,7 @@ export function StepForm({ step, index, profiles, problems, onChange, live, chec
           </Labelled>
         );
       })}
-      {step.type === 'capture' && <CheckpointReferences stepKey={step.key} savedKey={savedKey} heads={refHeads} />}
+      {step.type === 'capture' && <CheckpointReferences stepKey={step.key} savedKey={savedKey} heads={refHeads} table={table} />}
       {step.type === 'useGroup' && groups[step.group] && (
         <section className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">

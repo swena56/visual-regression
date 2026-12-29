@@ -8,6 +8,7 @@ import { withTx } from '../db/index.js';
 import { parseNewSettings, withDefaults } from '../routes/schemas.js';
 import { resolveScriptPath } from '../routes/scenarios.js';
 import { compileStart, revisionOf } from '../scripts/builder.js';
+import { ScenarioTableSchema } from '../../shared/table.js';
 import { SDK_PACKAGE } from '../scripts/sdkPackage.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
 import { ValidationError } from './references.js';
@@ -27,21 +28,23 @@ const Bundle = z.object({
     viewports: z.array(z.string().min(1)).min(1).max(20),
     script: z.string().max(2_000_000),
     startGroup: z.string().min(1).max(80).nullish(),
-    captures: z.array(z.string().min(1).max(80)).max(500).default([]),
+    /** The scenario's table. An older server ignores it, and then runs the scenario once. */
+    data: ScenarioTableSchema.nullish(),
+    captures: z.array(z.string().min(1).max(200)).max(20_000).default([]),
     ignoredAreas: z.array(z.object({
-      key: z.string().min(1).max(80), viewport: z.string().min(1), reason: z.string().max(300).default(''),
+      key: z.string().min(1).max(200), viewport: z.string().min(1), reason: z.string().max(300).default(''),
       x: z.number().int().min(0), y: z.number().int().min(0), width: z.number().int().min(1), height: z.number().int().min(1),
     })).max(5000).default([]),
     limits: z.array(z.object({
-      key: z.string().min(1).max(80), maxMismatchPct: z.number().min(0).max(100).nullable(), colorThreshold: z.number().min(0).max(1).nullable(), reason: z.string().max(300).default(''),
-    })).max(500).default([]),
+      key: z.string().min(1).max(200), maxMismatchPct: z.number().min(0).max(100).nullable(), colorThreshold: z.number().min(0).max(1).nullable(), reason: z.string().max(300).default(''),
+    })).max(20_000).default([]),
     references: z.array(z.object({
-      key: z.string().min(1).max(80),
+      key: z.string().min(1).max(200),
       viewport: z.string().min(1),
       browserKey: z.string().min(1),
       imageBase64: z.string().min(1),
       sha256: z.string().regex(/^[0-9a-f]{64}$/),
-    })).max(5000).default([]),
+    })).max(20_000).default([]),
   })).max(500),
 });
 export type ProjectBundle = z.infer<typeof Bundle>;
@@ -61,7 +64,7 @@ export async function exportProject(
   if (!p.rows[0]) return null;
   const settings = withDefaults(p.rows[0].settings);
   const scenarios = (await db.query(
-    'SELECT id, name, script_path, tags, viewports, start_group FROM scenarios WHERE project_id = $1 AND archived_at IS NULL ORDER BY name, id', [projectId])).rows;
+    'SELECT id, name, script_path, tags, viewports, start_group, data FROM scenarios WHERE project_id = $1 AND archived_at IS NULL ORDER BY name, id', [projectId])).rows;
   const out: ProjectBundle['scenarios'] = [];
   for (const s of scenarios) {
     const file = resolveScriptPath(config.scriptsDir, s.script_path);
@@ -84,7 +87,7 @@ export async function exportProject(
       `SELECT key, max_mismatch_pct AS "maxMismatchPct", color_threshold AS "colorThreshold", COALESCE(limits_reason, '') AS reason FROM capture_definitions
         WHERE scenario_id = $1 AND (max_mismatch_pct IS NOT NULL OR color_threshold IS NOT NULL) ORDER BY key`, [s.id])).rows;
     out.push({
-      name: s.name, scriptPath: s.script_path, tags: s.tags, viewports: s.viewports, script, startGroup: s.start_group,
+      name: s.name, scriptPath: s.script_path, tags: s.tags, viewports: s.viewports, script, startGroup: s.start_group, ...(s.data ? { data: s.data } : {}),
       captures: [...new Set(caps.map((c) => c.key))], ignoredAreas, limits, references,
     });
   }
@@ -150,8 +153,8 @@ export async function importProject(
         // Same identity the executor uses: the hash of the script bytes that actually run.
         const scriptRevision = revisionOf(await readFile(file), s.startGroup ? compileStart(settings.stepGroups[s.startGroup]) : undefined);
         const sc = await tx.query(
-          'INSERT INTO scenarios (project_id, name, script_path, tags, viewports, start_group) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
-          [projectId, s.name, s.scriptPath, s.tags, s.viewports, s.startGroup ?? null]);
+          'INSERT INTO scenarios (project_id, name, script_path, tags, viewports, start_group, data) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id',
+          [projectId, s.name, s.scriptPath, s.tags, s.viewports, s.startGroup ?? null, s.data ? JSON.stringify(s.data) : null]);
         const defs = new Map<string, string>();
         for (const key of s.captures) {
           const d = await tx.query('INSERT INTO capture_definitions (scenario_id, key) VALUES ($1, $2) RETURNING id', [sc.rows[0].id, key]);

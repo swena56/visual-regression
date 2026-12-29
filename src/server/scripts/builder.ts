@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { ZodError } from 'zod';
 import { expandGroups, ScenarioStepsSchema, type ScenarioSteps, type Step } from '../../shared/steps.js';
+import { codeUsesRow, usesRow } from '../../shared/table.js';
 
 /**
  * Compiles visual steps into a plain ES module and reads them back.
@@ -15,16 +16,16 @@ export const BUILDER_HEADER = '// @vr-builder v1';
 
 const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
 
-/** Resolves `{{baseUrl}}` and `{{env.NAME}}` placeholders into a JavaScript template literal. */
-export function toExpr(value: string): string {
-  const re = /\{\{(baseUrl|env\.[A-Za-z_][A-Za-z0-9_]*)\}\}/g;
+/** Resolves `{{baseUrl}}`, `{{env.NAME}}` and `{{row.column}}` placeholders into a JavaScript template literal. */
+export function toExpr(value: string, placeholders = /\{\{(baseUrl|(?:env|row)\.[A-Za-z_][A-Za-z0-9_]*)\}\}/g): string {
+  const re = new RegExp(placeholders);
   let out = '`';
   let last = 0;
   let m: RegExpExecArray | null;
   const escape = (s: string) => s.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
   while ((m = re.exec(value))) {
     out += escape(value.slice(last, m.index));
-    out += m[1] === 'baseUrl' ? '${baseUrl}' : `\${env[${JSON.stringify(m[1].slice(4))}]}`;
+    out += m[1] === 'baseUrl' ? '${baseUrl}' : `\${${m[1].slice(0, 3)}[${JSON.stringify(m[1].slice(4))}]}`;
     last = m.index + m[0].length;
   }
   out += escape(value.slice(last));
@@ -32,6 +33,11 @@ export function toExpr(value: string): string {
 }
 
 const j = (v: unknown) => JSON.stringify(v);
+/** A selector or text that is taken as it is, except for values of the scenario's table. */
+const q = (v: string) => (usesRow(v) ? toExpr(v, /\{\{(row\.[A-Za-z_][A-Za-z0-9_]*)\}\}/g) : j(v));
+const list = (v: string[]) => (v.some(usesRow) ? `[${v.map(q).join(', ')}]` : j(v));
+
+const stepUsesRow = (step: Step) => step.type !== 'customJs' && Object.entries(step).some(([k, v]) => k !== 'note' && (Array.isArray(v) ? v.some(usesRow) : typeof v === 'string' && usesRow(v)));
 
 /** Whether a step runs (and so needs `log` when optional). Disabled steps are written as comments. */
 const runs = (step: Step) => !step.disabled;
@@ -46,34 +52,34 @@ function compileStep(step: Step, label: string): string {
       body = `await page.goto(${toExpr(url)}, { waitUntil: 'domcontentloaded' });`;
       break;
     }
-    case 'click': body = `await page.locator(${j(step.selector)}).click();`; break;
-    case 'type': body = `await page.locator(${j(step.selector)}).fill(${toExpr(step.text)});`; break;
-    case 'select': body = `await page.select(${j(step.selector)}, ${toExpr(step.value)});`; break;
-    case 'hover': body = `await page.locator(${j(step.selector)}).hover();`; break;
+    case 'click': body = `await page.locator(${q(step.selector)}).click();`; break;
+    case 'type': body = `await page.locator(${q(step.selector)}).fill(${toExpr(step.text)});`; break;
+    case 'select': body = `await page.select(${q(step.selector)}, ${toExpr(step.value)});`; break;
+    case 'hover': body = `await page.locator(${q(step.selector)}).hover();`; break;
     case 'press': body = `await page.keyboard.press(${j(step.key)});`; break;
     case 'scroll':
       body = step.selector
-        ? `await page.$eval(${j(step.selector)}, (el) => el.scrollIntoView({ block: 'center' }));`
+        ? `await page.$eval(${q(step.selector)}, (el) => el.scrollIntoView({ block: 'center' }));`
         : `await page.evaluate((x, y) => window.scrollTo(x, y), ${step.x}, ${step.y});`;
       break;
-    case 'waitForSelector': body = `await page.waitForSelector(${j(step.selector)}, { visible: true, timeout: ${step.timeoutMs} });`; break;
-    case 'waitForState': body = `await page.waitForFunction(${j(step.expression)}, { timeout: ${step.timeoutMs} });`; break;
-    case 'waitForReady': body = `await actions.waitForReady({ waitFor: ${j(step.waitFor)} });`; break;
+    case 'waitForSelector': body = `await page.waitForSelector(${q(step.selector)}, { visible: true, timeout: ${step.timeoutMs} });`; break;
+    case 'waitForState': body = `await page.waitForFunction(${q(step.expression)}, { timeout: ${step.timeoutMs} });`; break;
+    case 'waitForReady': body = `await actions.waitForReady({ waitFor: ${list(step.waitFor)} });`; break;
     case 'authenticate': body = `await actions.login(${j(step.profile)});`; break;
     case 'mockResponse':
-      body = `await actions.mockResponse({ urlIncludes: ${j(step.urlIncludes)}, status: ${step.status}, contentType: ${j(step.contentType)}, body: ${j(step.body)} });`;
+      body = `await actions.mockResponse({ urlIncludes: ${q(step.urlIncludes)}, status: ${step.status}, contentType: ${j(step.contentType)}, body: ${q(step.body)} });`;
       break;
-    case 'mask': body = `await actions.mask(${j(step.selectors)});`; break;
-    case 'assertVisible': body = `await page.waitForSelector(${j(step.selector)}, { visible: true, timeout: 15000 });`; break;
+    case 'mask': body = `await actions.mask(${list(step.selectors)});`; break;
+    case 'assertVisible': body = `await page.waitForSelector(${q(step.selector)}, { visible: true, timeout: 15000 });`; break;
     case 'assertText':
-      body = `{\n      const text = await page.$eval(${j(step.selector)}, (el) => el.textContent ?? '');\n`
-        + `      if (!text.includes(${j(step.text)})) throw new Error(${j(`assertText failed for ${step.selector}: expected to contain `)} + ${j(step.text)});\n    }`;
+      body = `{\n      const text = await page.$eval(${q(step.selector)}, (el) => el.textContent ?? '');\n`
+        + `      if (!text.includes(${q(step.text)})) throw new Error(${q(`assertText failed for ${step.selector}: expected to contain `)} + ${q(step.text)});\n    }`;
       break;
     case 'capture': {
       const opts: string[] = [];
       if (step.fullPage) opts.push('fullPage: true');
-      if (step.element) opts.push(`element: ${j(step.element)}`);
-      if (step.mask.length) opts.push(`mask: ${j(step.mask)}`);
+      if (step.element) opts.push(`element: ${q(step.element)}`);
+      if (step.mask.length) opts.push(`mask: ${list(step.mask)}`);
       body = `await capture(${j(step.key)}${opts.length ? `, { ${opts.join(', ')} }` : ''});`;
       break;
     }
@@ -84,7 +90,7 @@ function compileStep(step: Step, label: string): string {
     }
     case 'check':
       // Clicks only when the state differs, so running it twice leaves the box as asked.
-      body = `{\n      const box = await page.waitForSelector(${j(step.selector)}, { visible: true, timeout: 15000 });\n`
+      body = `{\n      const box = await page.waitForSelector(${q(step.selector)}, { visible: true, timeout: 15000 });\n`
         + `      if ((await box.evaluate((el) => el.checked === true)) !== ${step.checked}) await box.click();\n    }`;
       break;
     case 'wait': body = `await new Promise((resolve) => setTimeout(resolve, ${step.ms}));`; break;
@@ -117,10 +123,11 @@ function compileStep(step: Step, label: string): string {
 
 /**
  * Builds the module body (everything after the header lines). Linked groups (useGroup steps) are
- * written out with the group's current steps; the header's step model keeps only the link.
+ * written out with the group's current steps; the header's step model keeps only the link. `columns` are those of the
+ * scenario's table, null when it has none. Without them, the steps' use of a table is not checked.
  */
-export function compileBody(spec: ScenarioSteps, importPath: string, groups: Record<string, readonly Step[]> = {}): string {
-  const { steps: expanded, problems } = expandGroups(spec.steps, groups);
+export function compileBody(spec: ScenarioSteps, importPath: string, groups: Record<string, readonly Step[]> = {}, columns?: readonly string[] | null): string {
+  const { steps: expanded, problems } = expandGroups(spec.steps, groups, columns);
   if (problems.length) {
     throw new ZodError(problems.map((p) => ({ code: 'custom' as const, path: ['steps', p.index, p.field], message: p.message })));
   }
@@ -141,6 +148,8 @@ export function compileBody(spec: ScenarioSteps, importPath: string, groups: Rec
   const custom = running.some((st) => st.type === 'customJs');
   if (custom) extras.push('viewport');
   if (custom || running.some((st) => 'optional' in st && st.optional)) extras.push('log');
+  // Custom code only gets it when there is a table: without one, it uses the name for something of its own.
+  if (running.some((st) => stepUsesRow(st) || (columns && st.type === 'customJs' && codeUsesRow(st.code)))) extras.push('row');
   const steps = parts.join('\n\n');
   return [
     `import { defineScenario } from ${j(importPath)};`,
@@ -158,9 +167,9 @@ export function compileBody(spec: ScenarioSteps, importPath: string, groups: Rec
   ].join('\n');
 }
 
-export function compileSteps(spec: ScenarioSteps, importPath: string, groups: Record<string, readonly Step[]> = {}): string {
+export function compileSteps(spec: ScenarioSteps, importPath: string, groups: Record<string, readonly Step[]> = {}, columns?: readonly string[] | null): string {
   const parsed = ScenarioStepsSchema.parse(spec);
-  const body = compileBody(parsed, importPath, groups);
+  const body = compileBody(parsed, importPath, groups, columns);
   const model = Buffer.from(j(parsed), 'utf8').toString('base64');
   return `${BUILDER_HEADER}\n// @vr-steps ${model}\n// @vr-body-sha256 ${sha(body)}\n${body}`;
 }
@@ -169,7 +178,7 @@ export function compileSteps(spec: ScenarioSteps, importPath: string, groups: Re
 export function compileStart(steps: readonly Step[]): string {
   return [
     '// Written from a step group. Runs before the scenario, in the same page.',
-    'export default async function start({ page, capture, actions, baseUrl, env, viewport, log }) {',
+    `export default async function start({ page, capture, actions, baseUrl, env, viewport, log${steps.filter(runs).some((s) => stepUsesRow(s)) ? ', row' : ''} }) {`,
     steps.map((s, i) => compileStep(s, String(i + 1))).join('\n\n'),
     '}',
     '',
@@ -226,7 +235,7 @@ export function markLines(content: string, marker: string, prefix = ''): string 
 // ---------- Keeping hand-written code in the builder ----------
 
 /** Names a script's run() receives, all of which a custom JavaScript step can use. */
-const CONTEXT_NAMES = ['page', 'capture', 'actions', 'baseUrl', 'env', 'viewport', 'log'];
+const CONTEXT_NAMES = ['page', 'capture', 'actions', 'baseUrl', 'env', 'viewport', 'log', 'row'];
 
 function skipQuoted(src: string, i: number): number {
   const q = src[i];
@@ -341,7 +350,9 @@ export function extractRunBody(content: string): { code: string } | { error: str
     && params.slice(1, -1).split(',').map((x) => x.trim()).filter(Boolean).every((x) => CONTEXT_NAMES.includes(x));
   if (params && !plain) {
     // run(ctx) or a destructuring with renames or defaults: rebuild it from the names the step receives.
-    code = `const __vrContext = { ${CONTEXT_NAMES.join(', ')} };\n{\n  const ${params} = __vrContext;\n${code.split('\n').map((l) => `  ${l}`).join('\n')}\n}`;
+    // `row` only for a script that mentions it, and without failing where the scenario has no table.
+    const names = [...CONTEXT_NAMES.filter((n) => n !== 'row'), ...(/\brow\b/.test(params + code) ? ["row: typeof row === 'undefined' ? undefined : row"] : [])];
+    code = `const __vrContext = { ${names.join(', ')} };\n{\n  const ${params} = __vrContext;\n${code.split('\n').map((l) => `  ${l}`).join('\n')}\n}`;
   }
   if (code.length > 20_000) return { error: 'run() is longer than one custom JavaScript step allows (20,000 characters)' };
   return { code };

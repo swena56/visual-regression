@@ -1,9 +1,10 @@
 import { z } from 'zod';
+import { rowProblems } from './table.js';
 
 /**
  * Visual scenario steps. Shared by the server (validation and compilation to scripts) and the
- * client (builder UI). Values may reference `{{baseUrl}}` and `{{env.NAME}}`; they are resolved at
- * run time, never stored resolved.
+ * client (builder UI). Values may reference `{{baseUrl}}`, `{{env.NAME}}` and, in a scenario with a table, `{{row.column}}`;
+ * they are resolved at run time, never stored resolved.
  */
 const selector = z.string().trim().min(1).max(500);
 const timeout = z.number().int().min(100).max(120_000);
@@ -132,9 +133,10 @@ export interface ExpansionProblem { index: number; field: string; message: strin
 /**
  * Replaces enabled useGroup steps with the group's steps. Reports a missing group, a group that itself
  * uses a group (groups do not nest), and checkpoint keys that collide once groups are expanded.
- * Disabled useGroup steps stay as they are (they compile to a comment).
+ * Disabled useGroup steps stay as they are (they compile to a comment). With `columns` (null: the scenario has no table) it also
+ * reports steps that use a column which is not there.
  */
-export function expandGroups(steps: readonly Step[], groups: Record<string, readonly Step[]>): { steps: ExpandedStep[]; problems: ExpansionProblem[] } {
+export function expandGroups(steps: readonly Step[], groups: Record<string, readonly Step[]>, columns?: readonly string[] | null): { steps: ExpandedStep[]; problems: ExpansionProblem[] } {
   const out: ExpandedStep[] = [];
   const problems: ExpansionProblem[] = [];
   const keys = new Map<string, string>();
@@ -146,6 +148,7 @@ export function expandGroups(steps: readonly Step[], groups: Record<string, read
   steps.forEach((step, index) => {
     if (step.type !== 'useGroup' || step.disabled) {
       out.push({ step });
+      if (columns !== undefined && !step.disabled) problems.push(...rowProblems(step, columns).map((p) => ({ index, ...p })));
       if (step.type === 'capture') claim(step.key, `step ${index + 1}`, index, 'key');
       return;
     }
@@ -154,6 +157,7 @@ export function expandGroups(steps: readonly Step[], groups: Record<string, read
     if (group.some((g) => g.type === 'useGroup')) { problems.push({ index, field: 'group', message: `group "${step.group}" uses another group; groups cannot be nested` }); return; }
     for (const g of group) {
       out.push({ step: g, from: { index, group: step.group } });
+      if (columns !== undefined && !g.disabled) problems.push(...rowProblems(g, columns).map((p) => ({ index, field: 'group', message: `group "${step.group}": ${p.message}` })));
       if (g.type === 'capture') claim(g.key, `step ${index + 1} (group "${step.group}")`, index, 'group');
     }
   });
@@ -191,13 +195,13 @@ export interface SpecProblems {
 }
 
 /** Validates a builder spec and groups the problems by step and field, for inline display. */
-export function specProblems(spec: unknown, groups?: Record<string, readonly Step[]>): SpecProblems {
+export function specProblems(spec: unknown, groups?: Record<string, readonly Step[]>, columns?: readonly string[] | null): SpecProblems {
   const out: SpecProblems = { general: [], steps: {}, count: 0 };
   const r = ScenarioStepsSchema.safeParse(spec);
   if (r.success) {
     // Linked groups are checked only when the groups are known (in the builder, and when compiling).
     if (groups) {
-      for (const p of expandGroups(r.data.steps, groups).problems) {
+      for (const p of expandGroups(r.data.steps, groups, columns).problems) {
         out.count++;
         const perStep = (out.steps[p.index] ??= {});
         (perStep[p.field] ??= []).push(p.message);

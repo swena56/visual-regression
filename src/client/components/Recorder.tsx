@@ -5,6 +5,7 @@ import { useLiveFrame } from '../lib/liveFrame';
 import { confirmDialog } from './Dialogs';
 import { Button, Dialog, Field, IconButton, Input, Notice, Segmented, Select, Tag, cx } from '../ui';
 import type { Step } from '../../shared/steps';
+import { rowNames, rowValues, type ScenarioTable } from '../../shared/table';
 
 interface Candidate { selector: string; strategy: string; count: number; unique: boolean }
 interface ElementInfo { tag: string; text: string; selector: string; candidates: Candidate[] }
@@ -43,7 +44,7 @@ function describeStep(step: Step): string {
 /** Interactive recorder: a live screenshot of a headless browser the user drives. Steps are added to the scenario only on "Add to scenario". */
 interface SelectorCheck { index: number; type: string; field: string; selector: string; expect: 'one' | 'some'; count: number; visible: number; problem: string | null; group?: { name: string; position: number } }
 
-export function Recorder({ projectId, environments, viewports, onAppend, onClose, debugSteps, runTo, onApply, defaultViewport, startGroup }: {
+export function Recorder({ projectId, environments, viewports, onAppend, onClose, debugSteps, runTo, onApply, defaultViewport, startGroup, table }: {
   projectId: string; environments: string[]; viewports: string[];
   onAppend: (steps: Step[]) => void; onClose: () => void;
   /** When set, the panel opens in step-debugging mode with these steps loaded; nothing is added to the scenario. */
@@ -55,7 +56,10 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
   defaultViewport?: string;
   /** The step group the scenario starts with; it runs before anything else. */
   startGroup?: string | null;
+  /** The scenario's table: the page is opened for one of its rows. */
+  table?: ScenarioTable | null;
 }) {
+  const [row, setRow] = useState(table?.rows[0][0] ?? '');
   const [env, setEnv] = useState(environments[0] ?? '');
   const [viewport, setViewport] = useState(
     defaultViewport && viewports.includes(defaultViewport) ? defaultViewport : viewports.includes('desktop') ? 'desktop' : (viewports[0] ?? ''));
@@ -93,7 +97,7 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
     setBusy(true); setError(null);
     try {
       const s = await api<SessionState>('/api/recorder/sessions', {
-        body: { projectId, environment: env, viewport, startPath, ...(debugSteps ? { steps: debugSteps } : {}), ...(startGroup ? { startGroup } : {}) },
+        body: { projectId, environment: env, viewport, startPath, ...(debugSteps ? { steps: debugSteps } : {}), ...(startGroup ? { startGroup } : {}), ...(table ? { row: rowValues(table, row) } : {}) },
       });
       sessionRef.current = s.id;
       initialSteps.current = s.steps.map((x) => JSON.stringify(x));
@@ -282,6 +286,7 @@ export function Recorder({ projectId, environments, viewports, onAppend, onClose
         <div className="grid gap-3 sm:grid-cols-3">
           <Field label="Environment"><Select value={env} onChange={(e) => setEnv(e.target.value)}>{environments.map((n) => <option key={n}>{n}</option>)}</Select></Field>
           <Field label="Viewport"><Select value={viewport} onChange={(e) => setViewport(e.target.value)}>{viewports.map((n) => <option key={n}>{n}</option>)}</Select></Field>
+          {table && <Field label="Row of the table"><Select value={row} onChange={(e) => setRow(e.target.value)}>{rowNames(table).map((n) => <option key={n}>{n}</option>)}</Select></Field>}
           <Field label="Start path"><Input value={startPath} onChange={(e) => setStartPath(e.target.value)} /></Field>
         </div>
         {debugSteps && runTo !== undefined && runTo > 0 && <p className="mt-3 text-muted">Steps 1–{runTo} run automatically after the page opens, then the debugger stops at step {runTo + 1}.</p>}

@@ -10,6 +10,8 @@ interface Head {
   /** '' is the default branch. */
   branch: string;
   id: string; viewport: string; browser_key: string; current_revision: number; current_sha256: string | null;
+  /** The row of the scenario's table that this belongs to. Its name leads the key. */
+  row_key: string;
   updated_at: string; retired_at: string | null; retired_by: string | null; key: string; scenario_id: string; scenario_name: string; project_name: string; project_id: string;
 }
 interface CoverageRow {
@@ -143,16 +145,18 @@ export function ReferencesPage({ navigate }: { navigate: (to: string) => void })
   };
 
   const rename = async (h: Head) => {
+    // A row's checkpoint is that of every other row too, so only the part behind the row is asked for.
+    const own = h.row_key ? h.key.slice(h.row_key.length + 1) : h.key;
     const others = (heads ?? []).filter((x) => x.project_id === h.project_id && x.scenario_id === h.scenario_id && x.key === h.key).length - 1;
     const key = (await promptDialog({
-      title: `Rename ${checkpointLabel(h)}?`, label: 'New name', defaultValue: h.key, required: true, confirmLabel: 'Rename',
-      message: `The scenario's script is changed to match, so runs keep using this reference. Its history is kept.${others > 0 ? ` This also renames its ${plural(others, 'other reference')} (other viewports, browsers or branches).` : ''}`,
+      title: `Rename ${h.row_key ? `“${own}” in every row of ${h.scenario_name}` : checkpointLabel(h)}?`, label: 'New name', defaultValue: own, required: true, confirmLabel: 'Rename',
+      message: `The scenario's script is changed to match, so runs keep using this reference. Its history is kept.${h.row_key ? ' The references of all rows are renamed.' : others > 0 ? ` This also renames its ${plural(others, 'other reference')} (other viewports, browsers or branches).` : ''}`,
     }))?.trim();
-    if (!key || key === h.key) return;
+    if (!key || key === own) return;
     try {
-      const r = await api<{ revision: number | null }>(`/api/references/${h.id}/rename`, { body: { key } });
+      const r = await api<{ key: string; revision: number | null }>(`/api/references/${h.id}/rename`, { body: { key } });
       setError(null);
-      setNotice(`Renamed ${checkpointLabel(h)} to ${key}.${r.revision ? ` The script was saved as revision ${r.revision}.` : ''}`);
+      setNotice(`Renamed ${checkpointLabel(h)} to ${r.key}.${r.revision ? ` The script was saved as revision ${r.revision}.` : ''}`);
       load();
     } catch (e) {
       setError((e as Error).message);

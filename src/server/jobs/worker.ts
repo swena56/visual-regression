@@ -283,7 +283,7 @@ export async function claimItem(db: Db, workerId: string): Promise<Claimed | nul
               available_at = NULL, attempts = i.attempts + 1
          FROM next
         WHERE i.id = next.id
-       RETURNING i.id, i.run_id, i.scenario_id, i.viewport, i.browser_key, i.worker_id, i.lease_id, i.attempts`,
+       RETURNING i.id, i.run_id, i.scenario_id, i.viewport, i.row_key, i.browser_key, i.worker_id, i.lease_id, i.attempts`,
       [workerId],
     )).rows[0];
   });

@@ -1,5 +1,6 @@
 import type { Tx } from '../db/index.js';
 import { groupsUsed, type ScenarioSteps, type Step } from '../../shared/steps.js';
+import type { ScenarioTable } from '../../shared/table.js';
 import { audit, ConflictError, ValidationError } from './references.js';
 
 export interface Rename { from: string; to: string }
@@ -10,7 +11,8 @@ export interface Rename { from: string; to: string }
  *
  * If a run already captured something under the new key, but nothing was ever approved for it, that is the same checkpoint
  * after its script was edited: its captures are joined to this one. If it has references of its own, nothing is changed.
- * A checkpoint no run has captured yet has nothing to rename.
+ * A checkpoint no run has captured yet has nothing to rename. In a scenario with a table, the checkpoint of every row is
+ * renamed, also of rows that are no longer in it.
  */
 export async function renameCheckpoints(tx: Tx, scenarioId: string, renames: Rename[], actor: string): Promise<void> {
   const changes = renames.filter((r) => r.from !== r.to);
@@ -25,7 +27,9 @@ export async function renameCheckpoints(tx: Tx, scenarioId: string, renames: Ren
 
   const ids = new Map((await tx.query<{ id: string; key: string }>(
     'SELECT id, key FROM capture_definitions WHERE scenario_id = $1 FOR UPDATE', [scenarioId])).rows.map((d) => [d.key, d.id]));
-  const present = changes.filter((r) => ids.has(r.from));
+  const { data } = (await tx.query<{ data: ScenarioTable | null }>('SELECT data FROM scenarios WHERE id = $1', [scenarioId])).rows[0];
+  const rows = data ? [...new Set([...ids.keys()].filter((k) => k.includes('.')).map((k) => k.slice(0, k.indexOf('.') + 1)))] : [];
+  const present = changes.flatMap((r) => ['', ...rows].map((row) => ({ from: row + r.from, to: row + r.to }))).filter((r) => ids.has(r.from));
   const moving = new Set(present.map((r) => r.from));
   for (const { from, to } of present) {
     const target = ids.get(to);

@@ -7,7 +7,7 @@ import { WhatToDo } from '../components/FailureAdvice';
 import { RunLog } from '../components/RunLog';
 import { Timeline } from '../components/Timeline';
 import { api, artifactUrl, thumbUrl } from '../lib/api';
-import { ago, outcomeText, plural, type RunOutcome } from '../lib/format';
+import { ago, itemName, outcomeText, plural, type RunOutcome } from '../lib/format';
 import { useLiveRun, type LiveItem } from '../lib/liveRun';
 import { useIsPhone, useIsWide, useTitle } from '../lib/prefs';
 import { Button, Card, Cell, cx, EmptyState, Loading, Notice, PageHeader, ResultBar, Row, Select, StatusBadge, Table, statusLabel } from '../ui';
@@ -18,7 +18,7 @@ interface RunRow extends RunOutcome {
   branch: string | null; commit_sha: string | null; baseline_branch: string; replaced_by: string | null;
 }
 interface RunItem {
-  id: string; scenario_id: string; scenario_name: string; viewport: string; status: string; phase: string | null; current_step: string | null; attempts: number; error: string | null; retry: number; superseded: boolean;
+  id: string; scenario_id: string; scenario_name: string; row_key: string; viewport: string; status: string; phase: string | null; current_step: string | null; attempts: number; error: string | null; retry: number; superseded: boolean;
   capture_count: number; failure_sha256: string | null; diagnostics: { events?: TraceEvent[]; failedAt?: { step?: string; line?: number; source?: string }; consoleErrors?: string[]; failedRequests?: string[]; pageHttpErrors?: string[]; pageErrors?: string[]; browserVersion?: string };
 }
 interface AsideCapture { captureId: string; scenario: string; key: string; viewport: string; status: string; reason: string; until: string }
@@ -96,6 +96,7 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
   const [run, setRun] = useState<RunDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
+  const [every, setEvery] = useState(false);
   useEffect(() => {
     let alive = true;
     const tick = () => api<RunDetail>(`/api/runs/${runId}`).then((r) => alive && setRun(r)).catch((e) => alive && setError(e.message));
@@ -141,8 +142,9 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
   const finished = counted.filter((i) => isTerminal(i.status)).length;
   const total = counted.length;
   const pct = total ? Math.round((finished / total) * 100) : 0;
-  // What went wrong comes first.
-  const rank = (i: RunItem) => (isFailed(i.status) ? 0 : i.diagnostics?.pageHttpErrors?.length || (i.status === 'done' && i.capture_count === 0) ? 1 : 2);
+  // What went wrong comes first. In a long list, what is running would otherwise be out of sight.
+  const long = counted.length > LONG;
+  const rank = (i: RunItem) => (isFailed(i.status) ? 0 : i.diagnostics?.pageHttpErrors?.length || (i.status === 'done' && i.capture_count === 0) ? 1 : long && i.status === 'running' ? 2 : 3);
   const items = [...counted].sort((a, b) => rank(a) - rank(b));
   const cancel = async () => {
     if (!(await confirmDialog({ title: 'Cancel this run?', message: 'Running browsers are terminated. Captures already taken are kept.', confirmLabel: 'Cancel run', cancelLabel: 'Keep running', danger: true }))) return;
@@ -232,9 +234,10 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
 
       {/* Next to the list of runs a small tablet has no room for every column; the number of captures matters least. */}
       <Table head={['Scenario', 'Viewport', 'Status', 'Captures', 'Details']} className="md:max-lg:[&_:is(td,th):nth-child(4)]:hidden">
-        {items.map((i) => <ItemRow key={i.id} i={i} now={now.get(i.id)} projectId={run.project_id} advised={run.causes.some((c) => c.items.length > 1 && c.items.includes(i.id))} />)}
+        {(long && !every ? items.slice(0, LONG) : items).map((i) => <ItemRow key={i.id} i={i} now={now.get(i.id)} projectId={run.project_id} advised={run.causes.some((c) => c.items.length > 1 && c.items.includes(i.id))} />)}
       </Table>
-      <RunLog lines={live.lines} connection={active ? live.connection : null} names={new Map(run.items.map((i) => [i.id, `${i.scenario_name} ${i.viewport}`]))} />
+      {long && !every && <Button onClick={() => setEvery(true)}>Show all {items.length} scenario runs</Button>}
+      <RunLog lines={live.lines} connection={active ? live.connection : null} names={new Map(run.items.map((i) => [i.id, `${itemName(i)} ${i.viewport}`]))} />
       {earlier.length > 0 && (
         <details>
           <summary className="font-medium">Before the retry: {plural(earlier.length, 'scenario run')}</summary>
@@ -245,6 +248,9 @@ function RunDetailView({ runId, navigate }: { runId: string; navigate: (to: stri
     </div>
   );
 }
+
+/** Scenario runs shown at once, before the rest is asked for. */
+const LONG = 50;
 
 const RESULTS = ['script_failure', 'infra_failure', 'unstable', 'visual_change', 'missing_reference', 'passed'];
 
@@ -266,7 +272,7 @@ function Causes({ causes, items, projectId }: { causes: FailureCause[]; items: R
             <div className="mono break-words text-bad">{c.text}</div>
             <WhatToDo error={c.text} projectId={projectId} />
             <div className="flex flex-wrap gap-x-4 text-sm">
-              {c.items.slice(0, 12).map((id) => <a key={id} href={`#/diagnostics?item=${id}`} className="py-1 text-link hover:underline">{byId.get(id)?.scenario_name} · {byId.get(id)?.viewport}</a>)}
+              {c.items.slice(0, 12).map((id) => <a key={id} href={`#/diagnostics?item=${id}`} className="py-1 text-link hover:underline">{byId.has(id) && itemName(byId.get(id)!)} · {byId.get(id)?.viewport}</a>)}
               {c.items.length > 12 && <span className="py-1 text-muted">and {c.items.length - 12} more</span>}
             </div>
           </li>
@@ -285,7 +291,7 @@ function ItemRow({ i, now, projectId, advised }: { i: RunItem; /** Newer than `i
   ];
   return (
     <Row>
-      <Cell className="font-medium md:min-w-28">{i.scenario_name}</Cell>
+      <Cell className="font-medium md:min-w-28">{i.scenario_name}{i.row_key && <span className="block break-words font-normal text-muted">{i.row_key}</span>}</Cell>
       <Cell label="Viewport" className="text-muted">{i.viewport}</Cell>
       <Cell><StatusBadge status={at?.state ?? i.status} />{i.retry > 0 && !i.superseded && <span className="block text-sm text-muted">{i.status === 'done' ? `finished on retry ${i.retry}` : `retry ${i.retry}`}</span>}</Cell>
       <Cell label="Captures">{i.capture_count}</Cell>
@@ -302,7 +308,7 @@ function ItemRow({ i, now, projectId, advised }: { i: RunItem; /** Newer than `i
         )}
         {i.failure_sha256 && (
           <a href={artifactUrl(i.failure_sha256)!} target="_blank" rel="noreferrer" className="my-1 block w-fit text-link hover:underline">
-            <img src={thumbUrl(i.failure_sha256, 384)!} alt="" className="checker max-h-40 max-w-full rounded border border-line" />The page when it failed<span className="sr-only">, {i.scenario_name}, {i.viewport}</span>
+            <img src={thumbUrl(i.failure_sha256, 384)!} alt="" className="checker max-h-40 max-w-full rounded border border-line" />The page when it failed<span className="sr-only">, {itemName(i)}, {i.viewport}</span>
           </a>
         )}
         {i.status === 'done' && i.capture_count === 0 && <div className="text-warn">Finished without capturing anything. Add a checkpoint step to the scenario.</div>}
@@ -310,7 +316,7 @@ function ItemRow({ i, now, projectId, advised }: { i: RunItem; /** Newer than `i
         {i.attempts > 1 && <div className="text-muted">{i.attempts} attempts</div>}
         {/* One line while there is nothing to say; what is opened takes the full width under it. */}
         <div className="-my-1 flex flex-wrap items-center gap-x-4 [&>details[open]]:basis-full">
-        {isTerminal(i.status) && <a href={`#/diagnostics?item=${i.id}`} className="block w-fit py-1 text-link hover:underline">Diagnostics<span className="sr-only"> of {i.scenario_name}, {i.viewport}</span></a>}
+        {isTerminal(i.status) && <a href={`#/diagnostics?item=${i.id}`} className="block w-fit py-1 text-link hover:underline">Diagnostics<span className="sr-only"> of {itemName(i)}, {i.viewport}</span></a>}
         {!!d.events?.length && <details><summary className="text-muted">Timeline</summary><Timeline events={d.events} className="mt-1" /></details>}
         {log.length > 0 && (
           <details>

@@ -28,6 +28,7 @@ import { deleteProject, deleteScenario } from '../services/projects.js';
 import { registerPhase3Routes } from './phase3.js';
 import { registerMonitorRoutes } from './monitor.js';
 import { groupFailures } from '../../shared/causes.js';
+import { splitKey, tagsOf, type ScenarioTable } from '../../shared/table.js';
 import { executionState, isFailed, TERMINAL_STATUSES } from '../../shared/execution.js';
 import { environmentChanges } from '../capture/environment.js';
 import type { RecorderManager } from '../recorder/session.js';
@@ -117,11 +118,13 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     const p = await db.query('SELECT id, name, settings, created_at, archived_at FROM projects WHERE id = $1', [id]);
     if (!p.rows[0]) return notFound();
     const scenarios = await db.query(
-      `SELECT id, name, script_path, tags, viewports, start_group, updated_at, archived_at FROM scenarios WHERE project_id = $1 ORDER BY name`,
+      `SELECT id, name, script_path, tags, viewports, start_group, updated_at, archived_at, data FROM scenarios WHERE project_id = $1 ORDER BY name`,
       [id],
     );
+    // Of a table only what a list of scenarios shows. The scenario's own page loads the rest.
+    const listed = scenarios.rows.map(({ data, ...s }: { data: ScenarioTable | null; archived_at: Date | null }) => ({ ...s, rows: data?.rows.length ?? null, row_tags: data ? tagsOf(data) : [] }));
     return { ...p.rows[0], settings: publicSettings(withDefaults(p.rows[0].settings), req.role),
-      scenarios: scenarios.rows.filter((s) => !s.archived_at), archivedScenarios: scenarios.rows.filter((s) => s.archived_at),
+      scenarios: listed.filter((s) => !s.archived_at), archivedScenarios: listed.filter((s) => s.archived_at),
     };
   });
 
@@ -391,11 +394,11 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
     );
     if (!run.rows[0]) return notFound();
     const items = await db.query(
-      `SELECT i.id, i.scenario_id, s.name AS scenario_name, i.viewport, i.status, i.phase, i.current_step, i.attempts, i.error, i.retry, i.superseded, i.resources,
+      `SELECT i.id, i.scenario_id, s.name AS scenario_name, i.row_key, i.viewport, i.status, i.phase, i.current_step, i.attempts, i.error, i.retry, i.superseded, i.resources,
               i.diagnostics, i.failure_sha256, i.started_at, i.finished_at,
               (SELECT count(*)::int FROM captures c WHERE c.run_item_id = i.id) AS capture_count
          FROM run_items i JOIN scenarios s ON s.id = i.scenario_id
-        WHERE i.run_id = $1 ORDER BY s.name, i.viewport, i.retry DESC`,
+        WHERE i.run_id = $1 ORDER BY s.name, i.row_key, i.viewport, i.retry DESC`,
       [id],
     );
     const counts = await db.query(
@@ -672,7 +675,9 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         ORDER BY s.name, cd.key, h.viewport, h.branch`,
       [q.projectId ?? null, q.scenarioId ?? null, q.allBranches === 'true', req.projects],
     );
-    return res.rows;
+    const tables = new Map((await db.query<{ id: string; data: ScenarioTable }>(
+      'SELECT id, data FROM scenarios WHERE id = ANY($1) AND data IS NOT NULL', [[...new Set(res.rows.map((h) => h.scenario_id))]])).rows.map((s) => [s.id, s.data]));
+    return res.rows.map((h) => ({ ...h, row_key: splitKey(h.key, tables.get(h.scenario_id) ?? null).row }));
   });
 
   // Checkpoints that appear in runs, with whether any reference exists for them. Covers checkpoints that were never promoted.

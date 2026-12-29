@@ -3,6 +3,7 @@ import { api, ApiError } from '../lib/api';
 import { useLiveFrame } from '../lib/liveFrame';
 import { Button, Check, Dialog, Field, Input, Notice, Segmented, Select, Tag } from '../ui';
 import type { Step } from '../../shared/steps';
+import { rowNames, rowValues, type ScenarioTable } from '../../shared/table';
 
 /** A live browser session the studio keeps open for picking and checking selectors. */
 export interface LiveSession { id: string; environment: string; viewport: string; width: number; height: number }
@@ -33,7 +34,7 @@ export const CHECK_TONE = { ok: 'text-ok', warn: 'text-warn', bad: 'text-bad' } 
  * Picks a selector by clicking an element on the live page. The session is kept by the studio after
  * the picker closes, so the next pick is instant and selector fields can be checked against it.
  */
-export function SelectorPicker({ projectId, environments, viewports, defaultViewport, live, onLive, prepSteps, startPath, initial, title, onPick, onClose, startGroup }: {
+export function SelectorPicker({ projectId, environments, viewports, defaultViewport, live, onLive, prepSteps, startPath, initial, title, onPick, onClose, startGroup, table }: {
   projectId: string; environments: string[]; viewports: string[]; defaultViewport?: string;
   live: LiveSession | null; onLive: (s: LiveSession | null) => void;
   /** Steps before the one being edited; replaying them puts the page in the right state. */
@@ -41,8 +42,11 @@ export function SelectorPicker({ projectId, environments, viewports, defaultView
   startPath: string; initial: string; title: string;
   /** The step group the scenario starts with. */
   startGroup?: string | null;
+  /** The scenario's table: the page is opened for one of its rows. */
+  table?: ScenarioTable | null;
   onPick: (selector: string) => void; onClose: () => void;
 }) {
+  const [row, setRow] = useState(table?.rows[0][0] ?? '');
   const [env, setEnv] = useState(live?.environment ?? environments[0] ?? '');
   const [viewport, setViewport] = useState(live?.viewport ?? (defaultViewport && viewports.includes(defaultViewport) ? defaultViewport : viewports[0] ?? ''));
   const [path, setPath] = useState(startPath);
@@ -68,7 +72,7 @@ export function SelectorPicker({ projectId, environments, viewports, defaultView
     setBusy('Opening the page…'); setError(null); setReplayNote(null);
     try {
       const s = await api<SessionState>('/api/recorder/sessions', {
-        body: { projectId, environment: env, viewport, startPath: path, ...(replay && prepSteps.length ? { steps: prepSteps } : {}), ...(startGroup ? { startGroup } : {}) },
+        body: { projectId, environment: env, viewport, startPath: path, ...(replay && prepSteps.length ? { steps: prepSteps } : {}), ...(startGroup ? { startGroup } : {}), ...(table ? { row: rowValues(table, row) } : {}) },
       });
       await api(`/api/recorder/sessions/${s.id}/input`, { body: { type: 'mode', mode: 'inspect' } });
       setMode('inspect');
@@ -162,6 +166,7 @@ export function SelectorPicker({ projectId, environments, viewports, defaultView
         <div className="grid gap-3 sm:grid-cols-3">
           <Field label="Environment"><Select value={env} onChange={(e) => setEnv(e.target.value)}>{environments.map((n) => <option key={n}>{n}</option>)}</Select></Field>
           <Field label="Viewport"><Select value={viewport} onChange={(e) => setViewport(e.target.value)}>{viewports.map((n) => <option key={n}>{n}</option>)}</Select></Field>
+          {table && <Field label="Row of the table"><Select value={row} onChange={(e) => setRow(e.target.value)}>{rowNames(table).map((n) => <option key={n}>{n}</option>)}</Select></Field>}
           <Field label="Start path"><Input value={path} onChange={(e) => setPath(e.target.value)} /></Field>
         </div>
         {prepSteps.length > 0 && <Check className="mt-4" checked={replay} onChange={(e) => setReplay(e.target.checked)}

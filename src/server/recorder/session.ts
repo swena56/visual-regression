@@ -4,10 +4,11 @@ import type { SandboxMode } from '../jobs/sandbox.js';
 import { configurePage, type Viewport } from '../capture/engine.js';
 import { ScenarioStepsSchema, selectorTargets, StepSchema, type Step } from '../../shared/steps.js';
 import { focusedSelector, inspect, type ElementInfo } from './selectors.js';
-import { runStep, type NetworkMock, type StepContext } from './runner.js';
+import { runStep, withRow, type NetworkMock, type StepContext } from './runner.js';
 import { ValidationError } from '../services/references.js';
 import type { AuthProfile } from '../routes/schemas.js';
 import { openUrl, stepUrl } from '../../shared/urls.js';
+import { fillRow } from '../../shared/table.js';
 
 export type RecorderMode = 'act' | 'mask' | 'inspect';
 
@@ -23,6 +24,8 @@ export interface SessionOptions {
   page: Page;
   baseUrl: string;
   env: Record<string, string>;
+  /** The row of the scenario's table that the steps use. */
+  row?: Record<string, string>;
   viewport: Viewport;
   authProfiles?: Record<string, AuthProfile>;
   stepGroups?: Record<string, Step[]>;
@@ -238,7 +241,7 @@ export class RecorderSession {
     const results: SelectorCheck[] = [];
     // Called inside the page queue (from runNext), so it must not queue page work itself.
     const check = async (index: number, step: Step, group?: SelectorCheck['group']) => {
-      for (const t of selectorTargets(step)) {
+      for (const t of selectorTargets(withRow(step, this.o.row))) {
         await this.page.waitForSelector(t.selector, { timeout: waitMs }).catch(() => undefined);
         const c = await this.countSelectorNow(t.selector);
         const problem = 'error' in c ? c.error
@@ -312,7 +315,7 @@ export class RecorderSession {
 
   /** How many elements a selector matches on the live page right now, and how many of those have a size. */
   async countSelector(selector: string): Promise<{ count: number; visible: number } | { error: string }> {
-    return this.run(() => this.countSelectorNow(selector));
+    return this.run(() => this.countSelectorNow(fillRow(selector, this.o.row ?? {})));
   }
 
   private countSelectorNow(selector: string): Promise<{ count: number; visible: number } | { error: string }> {
@@ -337,7 +340,7 @@ export class RecorderSession {
   private stepContext(): StepContext {
     const v = this.o.viewport;
     return {
-      baseUrl: this.baseUrl, env: this.env, authProfiles: this.o.authProfiles, stepGroups: this.o.stepGroups,
+      baseUrl: this.baseUrl, env: this.env, row: this.o.row, authProfiles: this.o.authProfiles, stepGroups: this.o.stepGroups,
       scriptTimeoutMs: this.o.scriptTimeoutMs, scriptMemoryMb: this.o.scriptMemoryMb, scriptSandbox: this.o.scriptSandbox,
       viewport: { name: v.name, width: v.width, height: v.height },
       addMock: (m) => { this.mocks.push(m); },

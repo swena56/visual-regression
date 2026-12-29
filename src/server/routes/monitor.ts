@@ -5,6 +5,7 @@ import { executionState, type RunEvent } from '../../shared/execution.js';
 import type { TraceEvent, NetworkEntry } from '../../shared/explanation.js';
 import type { Db } from '../db/index.js';
 import { itemDiagnostics } from '../services/itemDiagnostics.js';
+import { ITEM_NAME } from '../services/runs.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
 
 const uuid = z.string().uuid();
@@ -30,7 +31,7 @@ export function registerMonitorRoutes(app: FastifyInstance, { db, store }: { db:
         `SELECT count(*)::int AS waiting, count(*) FILTER (WHERE i.available_at > now())::int AS delayed, extract(epoch FROM now() - min(i.created_at))::float8 AS "oldestSeconds"
            FROM run_items i JOIN runs r ON r.id = i.run_id WHERE i.status = 'queued' AND ($1::uuid[] IS NULL OR r.project_id = ANY($1))`, [only]),
       db.query(
-        `SELECT i.id, i.run_id, i.status, i.phase, i.current_step, i.attempts, i.viewport, i.started_at, i.worker_id, i.retry, s.name AS scenario_name, p.name AS project_name,
+        `SELECT i.id, i.run_id, i.status, i.phase, i.current_step, i.attempts, i.viewport, i.row_key, i.started_at, i.worker_id, i.retry, s.name AS scenario_name, p.name AS project_name,
                 extract(epoch FROM now() - i.started_at)::float8 AS seconds
            FROM run_items i JOIN runs r ON r.id = i.run_id JOIN scenarios s ON s.id = i.scenario_id JOIN projects p ON p.id = r.project_id
           WHERE i.status = 'running' AND ($1::uuid[] IS NULL OR p.id = ANY($1)) ORDER BY i.started_at`, [only]),
@@ -103,7 +104,7 @@ export function registerMonitorRoutes(app: FastifyInstance, { db, store }: { db:
   app.get('/api/run-items/:id/trace', async (req, reply) => {
     const id = idOf(req);
     const row = (await db.query<{ diagnostics: { events?: TraceEvent[]; network?: NetworkEntry[] }; name: string }>(
-      'SELECT i.diagnostics, s.name FROM run_items i JOIN scenarios s ON s.id = i.scenario_id WHERE i.id = $1', [id])).rows[0];
+      `SELECT i.diagnostics, ${ITEM_NAME} AS name FROM run_items i JOIN scenarios s ON s.id = i.scenario_id WHERE i.id = $1`, [id])).rows[0];
     if (!row) return notFound();
     const events = row.diagnostics.events ?? [];
     const steps = events.filter((e) => e.kind === 'step');

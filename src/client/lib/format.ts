@@ -3,6 +3,9 @@ export function plural(n: number, singular: string, pluralForm = `${singular}s`)
   return `${n.toLocaleString()} ${n === 1 ? singular : pluralForm}`;
 }
 
+/** What a scenario run is called: its scenario, and the row of the table it ran. */
+export const itemName = (i: { scenario_name: string; row_key: string }) => (i.row_key ? `${i.scenario_name} / ${i.row_key}` : i.scenario_name);
+
 /** "just now", "5 min ago", "2 d ago". Show the full time next to it or as its title. */
 export const ago = (s: string | null) => {
   if (!s) return '—';

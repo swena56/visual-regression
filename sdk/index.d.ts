@@ -44,6 +44,8 @@ export interface ScenarioContext {
   };
   /** Project environment variables, plus BASE_URL, ENVIRONMENT and VIEWPORT. */
   env: Record<string, string>;
+  /** The values of the row this run is for, by column, when the scenario has a table. Asking for a column that is not there fails. */
+  row: Record<string, string>;
   baseUrl: string;
   viewport: { name: string; width: number; height: number };
   log(message: string): void;

@@ -19,7 +19,7 @@ export function AfterDeployDialog({ project, environment, onClose }: { project: 
     Promise.all([api<AfterDeploy>('/api/ci'), api<Session>('/api/session')]).then(([a, session]) => setAbout({ ...a, session }), (e: Error) => setError(e.message));
   }, []);
 
-  const tags = [...new Set(project.scenarios.flatMap((s) => s.tags))].sort();
+  const tags = [...new Set(project.scenarios.flatMap((s) => [...s.tags, ...s.row_tags]))].sort();
   const url = about?.url ?? window.location.origin;
   const command = deployCommand({ url, project: project.name, environment: env, tag, certificate: !!about?.certificate });
   const signIn = `export VR_TOKEN=${token ?? '<token>'}`;

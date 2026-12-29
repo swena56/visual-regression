@@ -8,6 +8,7 @@ import type { Config } from '../config.js';
 import { withTx, type Db, type Tx } from '../db/index.js';
 import { audit, ValidationError } from '../services/references.js';
 import { compileSteps, extractRunBody, readScript } from '../scripts/builder.js';
+import { MAX_TABLE_CHARS, ScenarioTableSchema, splitKey, type ScenarioTable } from '../../shared/table.js';
 import { CheckpointKeySchema, expandGroups, groupsUsed, ScenarioStepsSchema, type Step } from '../../shared/steps.js';
 import { renameCheckpoints, renameInCode, renameInSteps } from '../services/checkpoints.js';
 import { withDefaults } from './schemas.js';
@@ -72,8 +73,8 @@ export function registerScenarioRoutes(app: FastifyInstance, deps: { db: Db; con
 
   const loadScenario = async (id: string) => {
     uuid.parse(id);
-    const res = await db.query<{ id: string; project_id: string; script_path: string; name: string }>(
-      'SELECT id, project_id, script_path, name FROM scenarios WHERE id = $1', [id]);
+    const res = await db.query<{ id: string; project_id: string; script_path: string; name: string; data: ScenarioTable | null }>(
+      'SELECT id, project_id, script_path, name, data FROM scenarios WHERE id = $1', [id]);
     if (!res.rows[0]) throw Object.assign(new Error('not found'), { statusCode: 404 });
     return res.rows[0];
   };
@@ -105,7 +106,7 @@ export function registerScenarioRoutes(app: FastifyInstance, deps: { db: Db; con
     const file = resolveScriptPath(config.scriptsDir, s.script_path);
     const content = await readFile(file, 'utf8');
     const reading = readScript(content);
-    return { scriptPath: s.script_path, content, ...reading };
+    return { scriptPath: s.script_path, content, table: s.data, ...reading };
   });
 
   // Hand-written save (code mode). The body becomes the new revision; a visual script saved here
@@ -130,7 +131,7 @@ export function registerScenarioRoutes(app: FastifyInstance, deps: { db: Db; con
     for (const v of body.spec.viewports) {
       if (!settings.viewports[v]) throw new ValidationError(`viewport "${v}" is not defined for this project`);
     }
-    const content = compileSteps(body.spec, SDK_PACKAGE, settings.stepGroups);
+    const content = compileSteps(body.spec, SDK_PACKAGE, settings.stepGroups, s.data?.columns ?? null);
     const keys = new Set(expandGroups(body.spec.steps, settings.stepGroups).steps.flatMap(({ step }) => (step.type === 'capture' ? [step.key] : [])));
     for (const r of body.renames) {
       if (!keys.has(r.to)) throw new ValidationError(`no step captures "${r.to}"`);
@@ -145,16 +146,48 @@ export function registerScenarioRoutes(app: FastifyInstance, deps: { db: Db; con
     return { ok: true, ...result };
   });
 
+  // The table of a scenario: it then runs once per row. Null removes it. Steps are compiled again, because custom code gets
+  // the row only when there is one.
+  app.put('/api/scenarios/:id/table', async (req) => {
+    const s = await loadScenario((req.params as { id: string }).id);
+    const { table } = z.object({ table: ScenarioTableSchema.nullable() }).parse(req.body);
+    if (table && JSON.stringify(table).length > MAX_TABLE_CHARS) throw new ValidationError(`the table is larger than ${MAX_TABLE_CHARS / 1000} KB`);
+    const project = await db.query('SELECT settings FROM projects WHERE id = $1', [s.project_id]);
+    const groups = withDefaults(project.rows[0]?.settings).stepGroups;
+    const save = async (tx: Tx) => {
+      await tx.query('UPDATE scenarios SET data = $2, updated_at = now() WHERE id = $1', [s.id, table && JSON.stringify(table)]);
+      await audit(tx, reviewer(req), 'scenario.table', s.id, table ? { rows: table.rows.length, columns: table.columns } : { rows: 0 });
+    };
+    // A script that is missing is reported by its runs. The table can be saved all the same.
+    const content = await readFile(resolveScriptPath(config.scriptsDir, s.script_path), 'utf8').catch(() => '');
+    const reading = readScript(content);
+    if (reading.mode === 'visual') {
+      const columns = table?.columns ?? null;
+      const problems = [...new Set(expandGroups(reading.spec.steps, groups, columns).problems.map((p) => `step ${p.index + 1}: ${p.message}`))];
+      if (problems.length) throw new ValidationError(`the saved steps do not fit this table. ${problems.slice(0, 5).join('; ')}`);
+      const next = compileSteps(reading.spec, SDK_PACKAGE, groups, columns);
+      if (next !== content) {
+        const saved = await saveScript(db, config, s, next, reviewer(req), table ? 'the table changed' : 'the table was removed', save);
+        return { table, revision: saved.revision };
+      }
+    }
+    await withTx(db, save);
+    return { table, revision: null };
+  });
+
   // Renames a checkpoint in the script and in the library together, so the next run finds its references. The reference
-  // only names the checkpoint: all of its viewports, browsers and branches are renamed.
+  // only names the checkpoint: all of its viewports, browsers and branches are renamed, and with a table all of its rows.
   app.post('/api/references/:headId/rename', async (req) => {
     const headId = uuid.parse((req.params as { headId: string }).headId);
-    const { key } = z.object({ key: CheckpointKeySchema }).parse(req.body);
-    const row = (await db.query<{ key: string; id: string; script_path: string; settings: unknown }>(
-      `SELECT d.key, s.id, s.script_path, p.settings FROM reference_heads h JOIN capture_definitions d ON d.id = h.capture_definition_id
+    const body = z.object({ key: CheckpointKeySchema }).parse(req.body);
+    const row = (await db.query<{ key: string; id: string; script_path: string; settings: unknown; data: ScenarioTable | null }>(
+      `SELECT d.key, s.id, s.data, s.script_path, p.settings FROM reference_heads h JOIN capture_definitions d ON d.id = h.capture_definition_id
          JOIN scenarios s ON s.id = d.scenario_id JOIN projects p ON p.id = s.project_id WHERE h.id = $1`, [headId])).rows[0];
     if (!row) throw Object.assign(new Error('not found'), { statusCode: 404 });
-    if (row.key === key) return { key, revision: null };
+    // The step has one name for all rows. The new name may be given with or without the row in front.
+    const old = splitKey(row.key, row.data);
+    const key = old.row && body.key.startsWith(`${old.row}.`) ? body.key.slice(old.row.length + 1) : body.key;
+    if (old.key === key) return { key: row.key, revision: null };
     const content = await readFile(resolveScriptPath(config.scriptsDir, row.script_path), 'utf8').catch(() => {
       throw new ValidationError(`the script ${row.script_path} cannot be read, so the checkpoint cannot be renamed`);
     });
@@ -162,16 +195,17 @@ export function registerScenarioRoutes(app: FastifyInstance, deps: { db: Db; con
     let next: string | null;
     if (reading.mode === 'visual') {
       const groups = withDefaults(row.settings).stepGroups;
-      const spec = renameInSteps(reading.spec, groups, row.key, key);
-      next = spec && compileSteps(ScenarioStepsSchema.parse(spec), SDK_PACKAGE, groups);
-    } else next = renameInCode(content, row.key, key);
-    const rename = (tx: Tx) => renameCheckpoints(tx, row.id, [{ from: row.key, to: key }], reviewer(req));
+      const spec = renameInSteps(reading.spec, groups, old.key, key);
+      next = spec && compileSteps(ScenarioStepsSchema.parse(spec), SDK_PACKAGE, groups, row.data?.columns ?? null);
+    } else next = renameInCode(content, old.key, key);
+    const rename = (tx: Tx) => renameCheckpoints(tx, row.id, [{ from: old.key, to: key }], reviewer(req));
+    const named = old.row ? `${old.row}.${key}` : key;
     if (next === null) {
       await withTx(db, rename);
-      return { key, revision: null };
+      return { key: named, revision: null };
     }
-    const saved = await saveScript(db, config, row, next, reviewer(req), `renamed checkpoint "${row.key}" to "${key}"`, rename);
-    return { key, revision: saved.revision };
+    const saved = await saveScript(db, config, row, next, reviewer(req), `renamed checkpoint "${old.key}" to "${key}"`, rename);
+    return { key: named, revision: saved.revision };
   });
 
   // Preview the generated code without saving anything.
@@ -180,7 +214,7 @@ export function registerScenarioRoutes(app: FastifyInstance, deps: { db: Db; con
     const body = z.object({ spec: ScenarioStepsSchema }).parse(req.body);
     const project = await db.query('SELECT settings FROM projects WHERE id = $1', [s.project_id]);
     const settings = withDefaults(project.rows[0]?.settings);
-    return { content: compileSteps(body.spec, SDK_PACKAGE, settings.stepGroups) };
+    return { content: compileSteps(body.spec, SDK_PACKAGE, settings.stepGroups, s.data?.columns ?? null) };
   });
 
   // Turns a custom-code script back into a builder spec with its run() body as one custom JavaScript
@@ -240,8 +274,8 @@ export function registerScenarioRoutes(app: FastifyInstance, deps: { db: Db; con
 export async function recompileGroupUsers(
   db: Db, config: Config, projectId: string, group: string, groups: Record<string, readonly Step[]>, actor: string,
 ): Promise<{ updated: string[]; failed: { scenario: string; message: string }[] }> {
-  const rows = await db.query<{ id: string; name: string; script_path: string }>(
-    'SELECT id, name, script_path FROM scenarios WHERE project_id = $1 ORDER BY name', [projectId]);
+  const rows = await db.query<{ id: string; name: string; script_path: string; data: ScenarioTable | null }>(
+    'SELECT id, name, script_path, data FROM scenarios WHERE project_id = $1 ORDER BY name', [projectId]);
   const updated: string[] = [];
   const failed: { scenario: string; message: string }[] = [];
   for (const row of rows.rows) {
@@ -254,7 +288,7 @@ export async function recompileGroupUsers(
     const reading = readScript(content);
     if (reading.mode !== 'visual' || !groupsUsed(reading.spec.steps).includes(group)) continue;
     try {
-      const next = compileSteps(reading.spec, SDK_PACKAGE, groups);
+      const next = compileSteps(reading.spec, SDK_PACKAGE, groups, row.data?.columns ?? null);
       if (next === content) continue;
       await saveScript(db, config, row, next, actor, `step group "${group}" updated`);
       updated.push(row.name);

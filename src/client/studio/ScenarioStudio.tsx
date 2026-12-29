@@ -5,6 +5,7 @@ import { Recorder } from '../components/Recorder';
 import { SelectorPicker, checkSelector, type LiveSession, type SelectorCheck } from '../components/SelectorPicker';
 import { api, ApiError } from '../lib/api';
 import { setEnvNames } from '../lib/editorEnv';
+import { TableDialog } from '../projects/TableDialog';
 import { plural } from '../lib/format';
 import { useModal } from '../lib/modal';
 import { useIsPhone, usePersisted, useTitle } from '../lib/prefs';
@@ -49,6 +50,7 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged }: {
   const [viewing, setViewing] = useState<{ revision: number; content: string } | null>(null);
   const [recording, setRecording] = useState(false);
   const [debugging, setDebugging] = useState(false);
+  const [tabling, setTabling] = useState(false);
   const [stepGroups, setStepGroups] = useState<Record<string, Step[]>>(project.stepGroups);
   const [detailsOpen, setDetailsOpen] = useState(false);
   /** Phone only: the settings of the chosen step cover the list. */
@@ -103,7 +105,8 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged }: {
   const focusIdx = focusId === null ? -1 : steps.findIndex((s) => idOf(s) === focusId);
 
   // Validated in the browser with the same schema the server uses, so problems show as you type.
-  const problems = useMemo(() => (spec ? specProblems(cleanSpec(spec), stepGroups) : null), [spec, stepGroups]);
+  const table = loaded?.table ?? null;
+  const problems = useMemo(() => (spec ? specProblems(cleanSpec(spec), stepGroups, table?.columns ?? null) : null), [spec, stepGroups, table]);
   const problemCount = problems?.count ?? 0;
 
   // Live generated code for the builder. Only compiled when the spec is valid and the panel is open.
@@ -119,7 +122,7 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged }: {
         .catch((e) => setCompiled(`// Could not generate code: ${(e as Error).message}`));
     }, 350);
     return () => clearTimeout(t);
-  }, [spec, problemCount, codeOpen, scenario.id]);
+  }, [spec, problemCount, codeOpen, scenario.id, table]);
 
   // ---------- Editing ----------
 
@@ -405,6 +408,16 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged }: {
     }
   };
 
+  /** The table is saved by itself, so edits of the steps that are not saved yet stay. */
+  const afterTable = async () => {
+    try {
+      const r = await api<ScriptResponse>(`/api/scenarios/${scenario.id}/script`);
+      setLoaded(r);
+      if (!codeDirty) setCode(r.content);
+      setRevisions(await api<Revision[]>(`/api/scenarios/${scenario.id}/revisions`));
+    } catch (e) { onError((e as Error).message); }
+  };
+
   const restore = async (rev: number) => {
     if (!(await confirmDialog({ title: `Restore revision ${rev}?`, message: 'It becomes a new revision; the current version stays in history.', confirmLabel: 'Restore' }))) return;
     try {
@@ -539,7 +552,7 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged }: {
         onChange={(key, value) => setField(idOf(current), key, value)}
         live={!!live} checks={checks} onCheck={runChecks} onPick={phone ? undefined : openPicker}
         refHeads={refHeads} savedKey={savedKeys.current.get(idOf(current))}
-        groups={stepGroups} onUnlink={() => unlinkGroup(idOf(current))}
+        table={table} groups={stepGroups} onUnlink={() => unlinkGroup(idOf(current))}
         onDebugTo={phone ? undefined : () => debug(focusIdx)} />
     </div>
   ) : null;
@@ -562,6 +575,10 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged }: {
         </div>
         {[...generalProblem('viewports'), ...otherGeneral.map((g) => `${g.field}: ${g.message}`)].map((m) => <p key={m} className="text-sm text-bad">{m}</p>)}
       </fieldset>
+      <div className="sm:max-md:col-span-2"><h3 className="mb-1 text-sm text-muted">Table</h3>
+        <p>{table ? <>Runs for {plural(table.rows.length, 'row')}, with {table.columns.map((c, i) => <span key={c}>{i > 0 && ', '}<code className="mono">{`{{row.${c}}}`}</code></span>)}.</> : 'Runs once. With a table, it runs for every row.'}</p>
+        <Button size="sm" onClick={() => setTabling(true)} className="mt-1.5">{table ? 'Change table' : 'Add a table'}</Button>
+      </div>
     </div>
   );
 
@@ -569,17 +586,18 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged }: {
     <div ref={rootRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={`Scenario ${scenario.name}`} className="fixed inset-0 z-40 flex flex-col bg-canvas outline-none">
       {debugging && spec && (
         <Recorder projectId={project.projectId} environments={Object.keys(project.environments)} viewports={Object.keys(project.viewports)}
-          debugSteps={steps.map(strip)} startGroup={scenario.start_group}
+          debugSteps={steps.map(strip)} startGroup={scenario.start_group} table={table}
           runTo={debugRunTo}
           defaultViewport={spec.viewports[0]}
           onApply={applyDebugChanges}
           onClose={() => { setDebugging(false); setDebugRunTo(undefined); }}
           onAppend={() => undefined} />
       )}
+      {tabling && <TableDialog scenario={{ id: scenario.id, name: spec?.name || scenario.name }} onClose={() => setTabling(false)} onSaved={(m) => { setTabling(false); setNotice(m); onChanged(); void afterTable(); }} />}
       {picker && pickerStep >= 0 && (
         <SelectorPicker projectId={project.projectId} environments={Object.keys(project.environments)} viewports={Object.keys(project.viewports)}
           defaultViewport={spec?.viewports[0]}
-          live={live} onLive={setLive} startGroup={scenario.start_group}
+          live={live} onLive={setLive} startGroup={scenario.start_group} table={table}
           prepSteps={steps.slice(0, pickerStep).map(strip)}
           startPath={startPathBefore(pickerStep)}
           initial={picker.list ? '' : String((steps[pickerStep] as unknown as Record<string, unknown>)[picker.key] ?? '')}
@@ -589,7 +607,7 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged }: {
       )}
       {recording && (
         <Recorder projectId={project.projectId} environments={Object.keys(project.environments)} viewports={Object.keys(project.viewports)}
-          startGroup={scenario.start_group}
+          startGroup={scenario.start_group} table={table}
           onClose={() => setRecording(false)}
           onAppend={(recorded) => { update((sp) => ({ ...sp, steps: [...sp.steps, ...recorded.map(tag)] })); setNotice(`Added ${plural(recorded.length, 'recorded step')}. Save to keep them.`); }} />
       )}
