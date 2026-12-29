@@ -13,7 +13,7 @@ export function DecisionBar({ phone, info, selected, eligible, isNew, blocked, o
   eligible: number; isNew: number; blocked: CaptureRow[];
   /** Selected captures that are not in the list shown now. */
   outside: number;
-  onClear: () => void; onReject: () => void; onDefer: () => void; onApprove: () => void; onPromote: (approveFirst: boolean) => void;
+  onClear: () => void; onReject: () => void; /** Left out where no capture is open. */ onDefer?: () => void; onApprove: () => void; onPromote: (approveFirst: boolean) => void;
 }) {
   const why = eligible === 0 && blocked.length ? `Cannot be promoted: ${ineligibleReason(blocked[0])}` : undefined;
   return (
@@ -35,7 +35,7 @@ export function DecisionBar({ phone, info, selected, eligible, isNew, blocked, o
       </div>
       <div className="flex flex-1 items-center justify-end gap-1.5 md:flex-none md:gap-2">
         <Button variant="danger-quiet" onClick={onReject} title="Reject change (r)">Reject</Button>
-        <Button variant="ghost" onClick={onDefer} title="Decide later: go to the next unreviewed capture (d)">Defer</Button>
+        {onDefer && <Button variant="ghost" onClick={onDefer} title="Decide later: go to the next unreviewed capture (d)">Defer</Button>}
         <Button onClick={onApprove} title="Approve change (a)">Approve</Button>
         <span className="flex gap-px">
           <Button variant="primary" onClick={() => onPromote(false)} disabled={!eligible} title={why ?? 'Promote to reference (p)'} className="rounded-r-none">{phone ? 'Promote' : 'Promote to reference'}</Button>

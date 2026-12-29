@@ -10,14 +10,14 @@ const MAIN_FILTERS = ['all', 'changed', 'missing', 'pending'];
 export interface Filters { quick: string; viewport: string; minPct: string; sort: SortKey; search: string }
 
 /** Search, filters and the grouped captures. Only the rows in view are rendered. */
-export function CaptureList({ filters, onFilter, viewports, searchRef, listRef, onScroll, windowed, height, rowsLoaded, visible, total, decided, toDecide, runId, onAllRuns, offset, onOffset, selected, activeId, collapsed, multiBrowser, onToggleCollapsed, onToggleGroup, onCheckbox, onOpen, onSelectAll }: {
+export function CaptureList({ filters, onFilter, viewports, searchRef, listRef, onScroll, windowed, height, rowsLoaded, visible, total, decided, toDecide, runId, onAllRuns, offset, onOffset, selected, activeId, collapsed, multiBrowser, onToggleCollapsed, onToggleGroup, onCheckbox, onOpen, onSelectAll, onGrid }: {
   filters: Filters; onFilter: (change: Partial<Filters>) => void; viewports: string[];
   searchRef: Ref<HTMLInputElement>; listRef: RefObject<HTMLDivElement | null>; onScroll: (top: number) => void;
   windowed: Entry[]; height: number; rowsLoaded: number | null; visible: CaptureRow[]; total: number; decided: number; toDecide: number;
   runId: string | null; onAllRuns: () => void; offset: number; onOffset: (o: number) => void;
   selected: Set<string>; activeId: string | null; collapsed: Set<string>; multiBrowser: boolean;
   onToggleCollapsed: (key: string) => void; onToggleGroup: (g: Group) => void;
-  onCheckbox: (r: CaptureRow, e: MouseEvent) => void; onOpen: (r: CaptureRow, e: MouseEvent) => void; onSelectAll: () => void;
+  onCheckbox: (r: CaptureRow, e: MouseEvent) => void; onOpen: (r: CaptureRow, e: MouseEvent) => void; onSelectAll: () => void; onGrid: () => void;
 }) {
   const { quick, viewport, minPct, sort, search } = filters;
   // Filters set in the menu are named here, so that a short list never has a hidden cause.
@@ -119,7 +119,8 @@ export function CaptureList({ filters, onFilter, viewports, searchRef, listRef, 
           })}
         </div>
       </div>
-      <div className="flex justify-end border-t border-line px-2 py-1">
+      <div className="flex justify-between border-t border-line px-2 py-1">
+        <Button size="sm" variant="link" onClick={onGrid} disabled={!visible.length} title="Large pictures next to each other">Show as a grid</Button>
         <Button size="sm" variant="link" onClick={onSelectAll} disabled={!visible.some((r) => !ineligibleReason(r))} title="Shift-click a checkbox to select a range">Select all eligible</Button>
       </div>
     </>

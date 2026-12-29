@@ -7,6 +7,7 @@ import { plural } from '../lib/format';
 import { modalOpen } from '../lib/modal';
 import { useIsPhone, useIsWide, usePersisted, useTitle, type Navigate } from '../lib/prefs';
 import { CheckpointDialog } from '../review/CheckpointDialog';
+import { CaptureGrid, gridOrder } from '../review/CaptureGrid';
 import { CaptureList, type Filters } from '../review/CaptureList';
 import { DecisionBar } from '../review/DecisionBar';
 import { DetailsPanel } from '../review/DetailsPanel';
@@ -50,6 +51,7 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeR
   const [total, setTotal] = useState(0);
   const [activeId, setActiveId] = useState<string | null>(captureId);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [grid, setGrid] = useState(selectNew);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -176,8 +178,10 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeR
     }
   }, [activeId]);
 
-  const showCapture = !phone || captureId !== null;
-  const showList = !fullscreen && (!phone || !showCapture);
+  // Opening a picture of the grid puts it into the address, so Back returns to the grid.
+  const showGrid = grid && captureId === null;
+  const showCapture = !showGrid && (!phone || captureId !== null);
+  const showList = !showGrid && !fullscreen && (!phone || !showCapture);
 
   // Track the list viewport height for windowing.
   useEffect(() => {
@@ -293,7 +297,7 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeR
   const selectAllEligible = () => setSelected(new Set([...selected, ...visible.filter((r) => !ineligibleReason(r)).map((r) => r.id)]));
 
   // What an action applies to: the selection when there is one, otherwise the active capture.
-  const targetIds = selected.size ? [...selected] : activeId ? [activeId] : [];
+  const targetIds = selected.size ? [...selected] : activeId && !showGrid ? [activeId] : [];
   const targetRows = targetIds.map((id) => byId.get(id)).filter((r): r is CaptureRow => !!r);
   const targetEligible = targetRows.filter((r) => !ineligibleReason(r));
   const targetBlocked = targetRows.filter((r) => ineligibleReason(r));
@@ -436,6 +440,8 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeR
       // Nothing is decided by accident while an area is being drawn.
       if (drawing) { if (k === 'Escape') draw(null); return; }
       if (!singleKeys && !['ArrowDown', 'ArrowUp', 'Escape'].includes(k)) return;
+      // In the grid no capture is open, so only what applies to the ticked ones works.
+      if (showGrid && !['a', 'r', 'p', 'P', '?'].includes(k)) return;
       // Keys that open a dialog with a focused text field must not also type themselves into it.
       if (['p', 'P', 'r', 'u', 'e', '?'].includes(k)) e.preventDefault();
       if (k === 'j' || k === 'ArrowDown') { e.preventDefault(); moveActive(1, e.shiftKey); }
@@ -496,7 +502,7 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeR
     <DecisionBar phone={phone} selected={selected.size} eligible={targetEligible.length} isNew={targetNew} blocked={targetBlocked} outside={Math.max(hiddenSelected, selectedOutside)}
       info={toPromote.length > 0 ? <><span>All decided, not yet promoted.</span><Button size="sm" variant="link" onClick={() => setPromote({ ids: toPromote.map((r) => r.id), approveFirst: false })}>Promote {toPromote.length} approved</Button></>
         : !phone && <span>{undecided ? `${undecided} left to decide` : 'Everything in this list is decided'}</span>}
-      onClear={() => setSelected(new Set())} onReject={() => void reject()} onDefer={deferNext} onApprove={() => void decide('approved')} onPromote={openPromote} />
+      onClear={() => setSelected(new Set())} onReject={() => void reject()} onDefer={showGrid ? undefined : deferNext} onApprove={() => void decide('approved')} onPromote={openPromote} />
   );
   const size = active && sizeChange(active);
   const facts = active && (
@@ -512,9 +518,16 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeR
     </>
   );
 
+  const gridView = showGrid && (
+    <CaptureGrid title={quick === 'missing' ? 'New screenshots' : QUICK.find((q) => q.id === quick)?.label ?? 'Captures'} rows={gridOrder(visible)} loaded={loaded} total={total} offset={offset} onOffset={setOffset}
+      selected={selected} onToggle={toggleOne} onSelect={(ids) => setSelected(new Set(ids))} onOpen={(id) => open(id, true)} onList={() => setGrid(false)} messages={messages}
+      decision={selected.size > 0 && decision} />
+  );
+
   return (
     <div className={`flex h-full min-h-0 ${fullscreen ? 'fixed inset-0 z-40 bg-canvas' : 'relative'}`}>
       <h1 className="sr-only">Review</h1>
+      {gridView}
       {showList && (
         <section aria-label="Captures" style={{ width: phone ? '100%' : listW }} className="flex shrink-0 flex-col bg-canvas">
           {phone && messages}
@@ -524,7 +537,7 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeR
             visible={visible} total={total} decided={toDecide.length - undecided} toDecide={toDecide.length} runId={runId} onAllRuns={() => { clearTimeout(urlTimer.current); setRunId(null); navigate('/review'); }}
             offset={offset} onOffset={setOffset} selected={selected} activeId={phone ? null : activeId} collapsed={collapsed} multiBrowser={multiBrowser}
             onToggleCollapsed={(key) => setCollapsed((c) => { const n = new Set(c); if (n.has(key)) n.delete(key); else n.add(key); return n; })}
-            onToggleGroup={toggleGroup} onCheckbox={onCheckbox} onOpen={onRowClick} onSelectAll={selectAllEligible} />
+            onToggleGroup={toggleGroup} onCheckbox={onCheckbox} onOpen={onRowClick} onSelectAll={selectAllEligible} onGrid={() => { clearTimeout(urlTimer.current); setGrid(true); navigate(`/review${runId ? `?runId=${runId}` : ''}`); }} />
           {phone && selected.size > 0 && decision}
         </section>
       )}
@@ -544,7 +557,7 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeR
             <>
               <header className="shrink-0 px-3 pb-1 pt-2">
                 <div className="flex items-center gap-x-3 gap-y-1">
-                  {phone && <IconButton icon="chevronLeft" label="Back to the list" onClick={() => navigate(`/review${runId ? `?runId=${runId}` : ''}`)} className="-ml-2" />}
+                  {(phone || grid) && <IconButton icon="chevronLeft" label={grid ? 'Back to the grid' : 'Back to the list'} onClick={() => navigate(`/review${runId ? `?runId=${runId}` : ''}`)} className="-ml-2" />}
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3">
                     {/* A line each, so a long scenario name never costs the checkpoint its room. */}
                     <h2 className={cx('min-w-0 max-w-full leading-tight', phone && 'flex-1')} title={`${active.scenario_name} / ${active.key}`}>
