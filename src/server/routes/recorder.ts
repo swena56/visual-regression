@@ -2,10 +2,11 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Config } from '../config.js';
 import type { Db } from '../db/index.js';
-import { networkPolicyArgs } from '../capture/engine.js';
+import { ignoreCertificateErrors, networkPolicyArgs } from '../capture/engine.js';
 import { launchRecorderBrowser } from '../recorder/browser.js';
 import { allowedHosts } from '../services/executionPolicy.js';
 import { RecorderManager, RecorderSession } from '../recorder/session.js';
+import { adviceFor } from '../../shared/advice.js';
 import { StepSchema } from '../../shared/steps.js';
 import { decryptSecret } from '../security/secrets.js';
 import { withDefaults } from './schemas.js';
@@ -25,6 +26,14 @@ const InputSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('checkpoint'), key: z.string().min(1).max(80) }),
   z.object({ type: z.literal('mode'), mode: z.enum(['act', 'mask', 'inspect']) }),
 ]);
+
+/** A page that does not open is a finding about the site, for the person to read. It is no error of this server. */
+function siteProblem(err: unknown): unknown {
+  const message = (err as Error)?.message?.split('\n')[0] ?? '';
+  if (err instanceof ValidationError || !/net::ERR_|Navigation timeout/.test(message)) return err;
+  const advice = adviceFor(message);
+  return new ValidationError(`the page could not be opened: ${message}${advice ? `. ${advice.text}` : ''}`);
+}
 
 function present(s: RecorderSession) {
   return {
@@ -81,6 +90,7 @@ export function registerRecorderRoutes(app: FastifyInstance, deps: { db: Db; con
       throw err.message.startsWith('refusing') ? new ValidationError(err.message) : err;
     });
     try {
+      if (env.ignoreCertificateErrors) await ignoreCertificateErrors(browser);
       const page = await browser.newPage();
       const session = new RecorderSession({
         browser,
@@ -106,7 +116,7 @@ export function registerRecorderRoutes(app: FastifyInstance, deps: { db: Db; con
       return present(session);
     } catch (err) {
       await browser.close().catch(() => browser.process()?.kill('SIGKILL'));
-      throw err;
+      throw siteProblem(err);
     }
   });
 
@@ -135,7 +145,7 @@ export function registerRecorderRoutes(app: FastifyInstance, deps: { db: Db; con
       case 'text': await s.type(input.text); return { ok: true, steps: s.steps };
       case 'key': await s.key(input.key); return { ok: true, steps: s.steps };
       case 'scroll': return { scrollY: await s.scroll(input.deltaY), steps: s.steps };
-      case 'navigate': return { path: await s.navigate(input.url), steps: s.steps, url: s.page.url() };
+      case 'navigate': return { path: await s.navigate(input.url).catch((err) => { throw siteProblem(err); }), steps: s.steps, url: s.page.url() };
       case 'checkpoint': return { step: await s.checkpoint(input.key), steps: s.steps };
       case 'mode': s.mode = input.mode; return { mode: s.mode };
     }

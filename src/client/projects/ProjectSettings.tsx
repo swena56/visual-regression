@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { confirmDialog } from '../components/Dialogs';
+import { CheckAddress } from '../components/CheckAddress';
 import { api, ApiError } from '../lib/api';
 import { plural } from '../lib/format';
 import { Button, Check, Field, IconButton, Input, Select, Textarea } from '../ui';
@@ -35,7 +36,7 @@ const inRange = (value: string, [min, max]: readonly [number, number], what: str
 /** Environments, screen sizes, what makes runs repeatable, branches, retention and step groups. */
 export function ProjectSettings({ project, onSaved, onError }: { project: ProjectDetail; onSaved: () => void; onError: (m: string | null) => void }) {
   const [saved, setSaved] = useState(false);
-  const [envs, setEnvs] = useState<{ name: string; baseUrl: string }[]>([]);
+  const [envs, setEnvs] = useState<{ name: string; baseUrl: string; anyCertificate: boolean }[]>([]);
   const [screens, setScreens] = useState<Screen[]>([]);
   const [timezone, setTimezone] = useState('UTC');
   const [locale, setLocale] = useState('en-US');
@@ -59,7 +60,7 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
   const { viewports: v0, timezone: tz0, locale: l0, stability: s0, scriptTimeoutMs: t0 } = project.settings;
   const stored = JSON.stringify([v0, tz0, l0, s0, t0, e0, retentionDays, f0, randomSeed, comparison, project.settings.env, b0, carryOverApprovals, replaceOutdatedRuns, runningOf(project.settings)]);
   useEffect(() => {
-    setEnvs(Object.entries(project.settings.environments).map(([name, e]) => ({ name, baseUrl: e.baseUrl })));
+    setEnvs(Object.entries(project.settings.environments).map(([name, e]) => ({ name, baseUrl: e.baseUrl, anyCertificate: e.ignoreCertificateErrors ?? false })));
     setScreens(Object.entries(v0).map(([name, v]) => ({ name, width: String(v.width), height: String(v.height) })));
     setTimezone(tz0);
     setLocale(l0);
@@ -84,11 +85,11 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
     setSaved(false);
     onError(null);
     try {
-      const environments: Record<string, { baseUrl: string }> = {};
+      const environments: Settings['environments'] = {};
       for (const e of envs) {
         if (!e.name.trim()) continue;
         if (environments[e.name.trim()]) throw new Error(`environment "${e.name}" appears twice`);
-        environments[e.name.trim()] = { baseUrl: e.baseUrl.trim() };
+        environments[e.name.trim()] = { baseUrl: e.baseUrl.trim(), ...(e.anyCertificate ? { ignoreCertificateErrors: true } : {}) };
       }
       const viewports: Settings['viewports'] = {};
       for (const v of screens) {
@@ -172,13 +173,22 @@ export function ProjectSettings({ project, onSaved, onError }: { project: Projec
     <div className="max-w-4xl" onChange={() => setSaved(false)} onClickCapture={() => setSaved(false)}>
       <Part title="Environments" hint="Where the site runs. Each run uses one of them.">
         {envs.map((e, i) => (
-          <div key={i} className="flex gap-2">
-            <Input aria-label={`Name of environment ${i + 1}`} value={e.name} onChange={(ev) => setEnvs(envs.map((x, j) => (j === i ? { ...x, name: ev.target.value } : x)))} placeholder="staging" className="w-28 shrink-0 sm:w-36" />
-            <Input aria-label={`Address of ${e.name || 'the new environment'}`} value={e.baseUrl} onChange={(ev) => setEnvs(envs.map((x, j) => (j === i ? { ...x, baseUrl: ev.target.value } : x)))} placeholder="https://staging.example.com" className="flex-1" />
-            <IconButton icon="trash" label={`Remove ${e.name || 'environment'}`} onClick={() => setEnvs(envs.filter((_, j) => j !== i))} />
+          <div key={i} className="space-y-2">
+            <div className="flex gap-2">
+              <Input aria-label={`Name of environment ${i + 1}`} value={e.name} onChange={(ev) => setEnvs(envs.map((x, j) => (j === i ? { ...x, name: ev.target.value } : x)))} placeholder="staging" className="w-28 shrink-0 sm:w-36" />
+              <Input aria-label={`Address of ${e.name || 'the new environment'}`} value={e.baseUrl} onChange={(ev) => setEnvs(envs.map((x, j) => (j === i ? { ...x, baseUrl: ev.target.value } : x)))} placeholder="https://staging.example.com" className="flex-1" />
+              <IconButton icon="trash" label={`Remove ${e.name || 'environment'}`} onClick={() => setEnvs(envs.filter((_, j) => j !== i))} />
+            </div>
+            {(e.anyCertificate || /^https:/i.test(e.baseUrl.trim())) && (
+              <Check name={`anyCertificate-${i}`} checked={e.anyCertificate} onChange={(ev) => setEnvs(envs.map((x, j) => (j === i ? { ...x, anyCertificate: ev.target.checked } : x)))}
+                label={`Ignore certificate errors${e.name ? ` in ${e.name}` : ''}`} hint="For a site with a self-signed certificate (ERR_CERT_AUTHORITY_INVALID). Only for a network you trust: nothing proves that it is the real site." />
+            )}
+            {/^https?:\/\/./i.test(e.baseUrl.trim()) && (
+              <CheckAddress name={e.name} address={e.baseUrl} anyCertificate={e.anyCertificate} onAnyCertificate={() => setEnvs(envs.map((x, j) => (j === i ? { ...x, anyCertificate: true } : x)))} />
+            )}
           </div>
         ))}
-        <Button size="sm" icon="plus" onClick={() => setEnvs([...envs, { name: '', baseUrl: '' }])}>Add environment</Button>
+        <Button size="sm" icon="plus" onClick={() => setEnvs([...envs, { name: '', baseUrl: '', anyCertificate: false }])}>Add environment</Button>
         <Field label="Hosts for previews (optional)" hint="One per line, such as *.preview.example.com. A run may then test an address on them instead of the environment's own, from CI with --base-url. It sends sign-in details and secret variables there, so list only hosts of your own.">
           <Textarea name="previewHosts" rows={2} className="mono" value={running.previews} onChange={(e) => change({ previews: e.target.value })} spellCheck={false} />
         </Field>

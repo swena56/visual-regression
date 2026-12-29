@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { Advice, ConsoleEntry, NetworkEntry, TraceEvent } from '../../shared/explanation';
 import type { RunEvent } from '../../shared/execution';
+import { WhatToDo } from '../components/FailureAdvice';
 import { AdviceList } from '../components/AdviceList';
 import { Timeline } from '../components/Timeline';
 import { api, artifactUrl, thumbUrl } from '../lib/api';
@@ -81,6 +82,7 @@ export function DiagnosticsPage({ itemId, navigate }: { itemId: string; navigate
             <span className="text-muted">{[seconds !== null && `${seconds.toFixed(1)} s`, plural(item.attempts, 'attempt'), item.resources && `${item.resources.peakMemoryMb} MB of memory at most`, item.resources && `${(item.resources.cpuMs / 1000).toFixed(1)} s of processor time`].filter(Boolean).join(' · ')}</span></div>
           {item.error && <Notice tone="bad">{item.error}
             {d.failedAt && <span className="block">{d.failedAt.step && <>In step {d.failedAt.step}. </>}{d.failedAt.line && <>Line {d.failedAt.line}{d.failedAt.source && <>: <code className="mono">{d.failedAt.source}</code></>}</>}</span>}</Notice>}
+          {item.failed && <WhatToDo error={item.error} projectId={item.project_id} scenarioId={item.scenario_id} />}
           {d.partial && <Notice tone="info">The script process was stopped before it could report. This is what it sent until then.</Notice>}
         </div>
 

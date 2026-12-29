@@ -25,6 +25,21 @@ export async function signInWithProfile(page: Page, profile: AuthProfile, passwo
 }
 
 /**
+ * Whether the page shows what only people without a sign-in see. Without a selector of its own a form profile goes by its two
+ * fields together, because a user name field alone also appears on other pages.
+ */
+export async function signedOut(page: Page, profile: AuthProfile): Promise<boolean> {
+  const signs = profile.signedOutSelector ? [profile.signedOutSelector] : profile.kind === 'form' ? [profile.usernameSelector, profile.passwordSelector] : [];
+  if (!signs.length) return false;
+  for (const selector of signs) {
+    let visible = false;
+    for (const el of await page.$$(selector)) { visible ||= await el.isVisible(); await el.dispose(); }
+    if (!visible) return false;
+  }
+  return true;
+}
+
+/**
  * The profile for a run on another address than its environment's. What it says about the environment's own site then holds
  * for the other address; what it says about other hosts, such as an identity provider, stays.
  */

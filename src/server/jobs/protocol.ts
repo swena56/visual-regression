@@ -61,6 +61,8 @@ export interface ScenarioJob {
   start?: { group: string; source: string };
   setup: PageSetup;
   baseUrl: string;
+  /** Accept any certificate, in the browser and for the test data request. */
+  ignoreCertificateErrors: boolean;
   env: Record<string, string>;
   timeoutMs: number;
   policy: StabilityPolicy;

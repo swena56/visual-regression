@@ -29,7 +29,8 @@ const ENDS: ExecutionState[] = ['failed', 'cancelled', 'timed_out'];
  * which the database enforces as well (migration 022).
  */
 export const TRANSITIONS: Record<ExecutionState, readonly ExecutionState[]> = {
-  queued: ['preparing', 'cancelled'],
+  // Failed without having run: the site could not be reached, as others of the run found out.
+  queued: ['preparing', 'cancelled', 'failed'],
   preparing: ['executing', 'finalizing', 'queued', ...ENDS],
   executing: ['stabilizing', 'finalizing', 'queued', ...ENDS],
   stabilizing: ['comparing', 'executing', 'finalizing', 'queued', ...ENDS],

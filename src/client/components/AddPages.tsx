@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { checkPages, MAX_PAGES, parsePageLines } from '../../shared/pages';
+import type { FailureAdvice } from '../../shared/advice';
 import { api, ApiError } from '../lib/api';
 import { plural } from '../lib/format';
 import { Button, Check, Field, Input, Notice, Select, Textarea } from '../ui';
@@ -27,6 +28,22 @@ export function AddPages({ projectId, environments, viewports, profiles, startGr
   const [covered, setCovered] = useState<Map<string, string>>(new Map());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [finding, setFinding] = useState(false);
+  const [found, setFound] = useState<string | null>(null);
+
+  /** Adds what the site links to and lists in its sitemap to the pages typed so far. */
+  const find = async () => {
+    setFinding(true); setFound(null); setError(null);
+    try {
+      const r = await api<{ ok: true; pages: string[]; more: boolean } | { ok: false; message: string; advice: FailureAdvice | null }>(`/api/projects/${projectId}/find-pages`, { body: { environment: env, ...(profile ? { profile } : {}) } });
+      if (!r.ok) { setError([r.message, r.advice?.text].filter(Boolean).join('. ')); return; }
+      const have = new Set([...parsePageLines(text).map((p) => p.path), ...covered.keys()]);
+      const fresh = r.pages.filter((p) => !have.has(p));
+      const room = fresh.slice(0, Math.max(0, MAX_PAGES - parsePageLines(text).length));
+      if (room.length) setText((t) => [t.trimEnd(), ...room].filter(Boolean).join('\n'));
+      setFound(`${room.length ? `Added ${plural(room.length, 'page')} to the list. Remove the ones you do not need.` : 'Found no other pages.'}${r.more || room.length < fresh.length ? ' There are more than fit.' : ''}`);
+    } catch (err) { setError((err as Error).message); } finally { setFinding(false); }
+  };
 
   useEffect(() => {
     let current = true;
@@ -66,6 +83,10 @@ export function AddPages({ projectId, environments, viewports, profiles, startGr
 
   return (
     <form onSubmit={submit} aria-label="Add pages" className="space-y-4 rounded-lg bg-surface p-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="button" size="sm" disabled={finding || !env} onClick={find}>{finding ? 'Looking for pages…' : 'Find pages'}</Button>
+        <span role="status" className="text-sm text-muted">{found ?? `Reads the start page's links and the sitemap${profile ? `, signed in as ${profile}` : ''}. Nothing is added until you say so.`}</span>
+      </div>
       <div className="grid gap-4 lg:grid-cols-2">
         <Field label="Pages, one per line. Add a name after a comma if you like.">
           <Textarea name="pages" value={text} onChange={(e) => setText(e.target.value)} rows={7} spellCheck={false} placeholder={'/\n/products, Product list\n/account'} className="mono" />

@@ -16,6 +16,7 @@ import { compileSteps } from '../scripts/builder.js';
 import { registerScenarioRoutes, resolveScriptPath } from './scenarios.js';
 import { SDK_PACKAGE, SDK_PATH } from '../scripts/sdkPackage.js';
 import { registerRecorderRoutes } from './recorder.js';
+import { registerVisitRoutes } from './visits.js';
 import { registerAuthRoutes } from './auth.js';
 import { cancelRun, createRun, retryRun } from '../services/runs.js';
 import { runOutcomes, runVerdict } from '../services/verdict.js';
@@ -70,6 +71,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
   const { db, store, config } = deps;
   registerScenarioRoutes(app, { db, config });
   registerRecorderRoutes(app, { db, config, recorder: deps.recorder });
+  registerVisitRoutes(app, { db, config, recorder: deps.recorder });
   registerAuthRoutes(app, { db, cookieSecure: config.cookieSecure, oidc: config.oidc });
   registerPhase3Routes(app, { db, store, config });
   registerMonitorRoutes(app, { db, store });

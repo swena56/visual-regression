@@ -33,6 +33,8 @@ PostgreSQL is the queue. A claim gives the item a new `lease_id`, and every late
 
 An item that already has captures is not repeated automatically: the second attempt could hide what the first one saw. It ends as `infra_failure`, and **Retry failed** repeats it on purpose.
 
+When two items fail with the same connection error for the run's own address (certificate, unknown host, connection refused) and nothing in the run has worked, the items still queued fail with that error without being started. Timeouts and script errors do not count, because they can belong to one page. The run fails, and **Retry failed** repeats all of them.
+
 Browsers and script processes carry a mark of the server that started them. A server that starts looks for marks of servers that no longer run, and ends what they left behind.
 
 ## Isolation

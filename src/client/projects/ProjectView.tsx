@@ -11,6 +11,7 @@ import { Button, Cell, Check, EmptyState, Field, Input, Loading, Menu, Notice, P
 import { NewScenarioDialog } from './NewScenarioDialog';
 import { StartWithDialog } from './StartWithDialog';
 import { ProjectInsights } from './ProjectInsights';
+import { SetupChecklist } from './SetupChecklist';
 import { ProjectSettings } from './ProjectSettings';
 import type { ProjectDetail } from './types';
 
@@ -174,6 +175,8 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
 
       <TabPanel id="project" tab="scenarios" active={tab === 'scenarios'} className="space-y-4">
         {notice && <Notice tone="ok" role="status" onDismiss={() => setNotice(null)}>{notice}</Notice>}
+        <SetupChecklist projectId={projectId} version={project} navigate={navigate} onAddPages={() => setPagesOpen(true)} onRun={() => void startRun()}
+          onOpenScenario={(id) => { const s = project.scenarios.find((x) => x.id === id); if (s) setEditing(s); }} />
         <div className="flex flex-wrap items-center gap-2">
           <span className="mr-auto text-sm text-muted">{plural(project.scenarios.length, 'scenario')}</span>
           <Button icon="plus" onClick={() => setAdding(true)}>Add scenario</Button>
@@ -216,7 +219,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
       </TabPanel>
 
       <TabPanel id="project" tab="access" active={tab === 'access'} className="max-w-4xl space-y-10 pt-2">
-        <AuthProfiles projectId={projectId} profiles={project.settings.authProfiles ?? {}} onChanged={load} onError={onError} />
+        <AuthProfiles projectId={projectId} environments={environments.map(([k]) => k)} profiles={project.settings.authProfiles ?? {}} onChanged={load} onError={onError} />
         <SecretVariables projectId={projectId} names={Object.keys(project.settings.secretEnv ?? {}).sort()} onChanged={load} onError={onError} />
       </TabPanel>
 

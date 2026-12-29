@@ -371,11 +371,14 @@ describe('explanations in the browser', () => {
     await page.locator('input[name="testDataPath"]').fill('/reset');
     await page.locator('textarea[name="testDataHeaders"]').fill('X-Key: ${KEY}');
     await page.locator('input[name="maxParallel"]').fill('2');
+    await page.locator('[aria-label="Address of test"]').fill('https://192.168.1.5:8000');
+    await page.locator('input[name="anyCertificate-0"]').click();
     await scan('the settings');
     await press('Save settings');
     await shows('Saved');
     const { settings } = (await live.db.query('SELECT settings FROM projects WHERE id = $1', [live.projectId])).rows[0];
     expect(settings).toMatchObject({
+      environments: { test: { baseUrl: 'https://192.168.1.5:8000', ignoreCertificateErrors: true } },
       readiness: { waitForHidden: ['.spinner', '#overlay'] }, network: { mode: 'allowlist', allowedHosts: ['*.example.com'] },
       testData: { path: '/reset', method: 'POST', headers: { 'X-Key': '${KEY}' } }, maxParallel: 2, diagnostics: { stepScreenshots: 'on-failure', keepDays: 14 },
     });

@@ -83,6 +83,12 @@ export async function launchBrowser(cfg: Pick<Config, 'chromiumPath'>, opts: { p
   });
 }
 
+/** Makes the whole browser accept any certificate. Works in one that is already open; the session has to stay attached. */
+export async function ignoreCertificateErrors(browser: Browser): Promise<void> {
+  const cdp = await browser.target().createCDPSession();
+  await cdp.send('Security.setIgnoreCertificateErrors', { ignore: true });
+}
+
 /** Injected before any page script runs: seeded randomness and optionally frozen time. */
 function determinismScript(seed: number | undefined, frozenTime: string | undefined, seedCrypto: boolean): string {
   const cryptoPart = seedCrypto ? `

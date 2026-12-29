@@ -25,6 +25,8 @@ export const AuthProfileSchema = z.object({
   passwordSelector: z.string().max(500).default(''),
   submitSelector: z.string().min(1).max(500).optional(),
   successSelector: z.string().min(1).max(500).optional(),
+  /** Visible only to people who are not signed in. Checked before every capture. Form profiles without one use their two fields. */
+  signedOutSelector: z.string().min(1).max(500).optional(),
   username: z.string().max(200).default(''),
   /** cookies kind: the URL the cURL command requested; cookies are set for its host. */
   cookieUrl: z.string().max(4000).optional(),
@@ -44,7 +46,11 @@ export const DEFAULT_VIEWPORTS = {
  * Stored as JSON on projects.settings and validated on every read and write.
  */
 export const ProjectSettings = z.object({
-  environments: z.record(z.string().min(1), z.object({ baseUrl: z.string().url() })).default({}),
+  environments: z.record(z.string().min(1), z.object({
+    baseUrl: z.string().url(),
+    /** Open the site although nobody vouches for its certificate, such as a self-signed one. Holds for everything the browser loads. */
+    ignoreCertificateErrors: z.boolean().optional(),
+  })).default({}),
   viewports: z.record(z.string().min(1), ViewportSchema).default(DEFAULT_VIEWPORTS),
   comparison: z
     .object({

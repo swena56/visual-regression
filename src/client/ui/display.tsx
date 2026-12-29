@@ -28,6 +28,9 @@ export function StatusBadge({ status, className }: { status: string; className?:
   );
 }
 
+/** A part of a page that belongs together, set off from the page behind it. */
+export const Card = ({ className, ...rest }: ComponentProps<'div'>) => <div {...rest} className={cx('rounded-xl border border-line bg-canvas', className)} />;
+
 /** A small label, such as a count or a kind. */
 export const Tag = ({ tone = 'neutral', children, ...rest }: ComponentProps<'span'> & { tone?: Tone }) => (
   <span {...rest} className={cx('inline-flex shrink-0 items-center rounded px-1.5 py-0.5 text-xs font-medium', tone === 'neutral' ? 'bg-hover text-fg' : SOFT[tone])}>{children}</span>

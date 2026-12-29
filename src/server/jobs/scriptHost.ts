@@ -12,10 +12,10 @@ import type { Phase } from '../../shared/execution.js';
 import type { CaptureEnvironment } from '../capture/environment.js';
 import { compareImages } from '../compare/compare.js';
 import {
-  applyMasks, applyStabilizingStyles, configurePage, DEVICE_SCALE_FACTOR, launchBrowser, layoutShifts, networkPolicyArgs, paintMasks, proxyArgs, takeScreenshot, waitForReady, watchLayout,
+  ignoreCertificateErrors, applyMasks, applyStabilizingStyles, configurePage, DEVICE_SCALE_FACTOR, launchBrowser, layoutShifts, networkPolicyArgs, paintMasks, proxyArgs, takeScreenshot, waitForReady, watchLayout,
   type CaptureOptions, type MaskRect, type Readiness, type ReadinessReport,
 } from '../capture/engine.js';
-import { signInWithProfile } from '../capture/login.js';
+import { signedOut, signInWithProfile } from '../capture/login.js';
 import { takeSnapshot } from '../capture/snapshot.js';
 import { captureStable } from '../capture/stability.js';
 import { markLines, markSteps } from '../scripts/builder.js';
@@ -244,6 +244,7 @@ async function run(job: ScenarioJob): Promise<void> {
   diagnostics.browserVersion = await browser.version();
   await send({ type: 'browser', pid: browser.process()?.pid, version: diagnostics.browserVersion });
 
+  if (job.ignoreCertificateErrors) await ignoreCertificateErrors(browser);
   const context = await browser.createBrowserContext();
   const page = openPage = await context.newPage();
   if (job.allowedHosts) diagnostics.networkLimit = job.network === 'proxied' ? 'everything' : 'browser';
@@ -291,7 +292,7 @@ async function run(job: ScenarioJob): Promise<void> {
     throw new ScriptError((err as Error).message);
   }
   diagnostics.environment = await environmentOf(page, job, diagnostics.browserVersion);
-  if (job.testData) await resetTestData(job.testData);
+  if (job.testData) await resetTestData(job.testData, job.ignoreCertificateErrors);
 
   await send({ type: 'running' });
   scriptStarted = Date.now();
@@ -316,7 +317,8 @@ async function run(job: ScenarioJob): Promise<void> {
     // A dead browser also fails the script's pending call, sometimes just before the disconnect is noticed.
     await new Promise((r) => setTimeout(r, 50));
     if (!browser.connected) throw new InfraError('browser crashed or disconnected');
-    throw new ScriptError(before + (err instanceof Error ? err.message : String(err)));
+    const message = err instanceof Error ? err.message : String(err);
+    throw new ScriptError(before + reasonOf(message, / at (https?:\/\/\S+)/.exec(message)?.[1] ?? ''));
   } finally {
     clearTimeout(timer);
   }
@@ -332,12 +334,17 @@ async function environmentOf(page: Page, job: ScenarioJob, version: string): Pro
   return { browser: version, platform: `${process.platform}-${process.arch}`, fonts: await installedFonts(), ...real, timezone, locale, frozenTime: frozenTime ?? null, randomSeed: randomSeed ?? null };
 }
 
-async function resetTestData({ url, method, headers }: NonNullable<ScenarioJob['testData']>): Promise<void> {
+async function resetTestData({ url, method, headers }: NonNullable<ScenarioJob['testData']>, anyCertificate: boolean): Promise<void> {
   let res: Response;
+  // fetch has no option for this. Node reads the variable at each new connection. This one is closed afterwards, or the
+  // script's own requests, which do check, would go through it.
+  if (anyCertificate) process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
   try {
-    res = await fetch(url, { method, headers, signal: AbortSignal.timeout(30_000) });
+    res = await fetch(url, { method, headers: anyCertificate ? { ...headers, Connection: 'close' } : headers, signal: AbortSignal.timeout(30_000) });
   } catch (err) {
     throw new ScriptError(`the test data could not be reset: ${((err as Error).cause as Error | undefined)?.message ?? (err as Error).message}`);
+  } finally {
+    if (anyCertificate) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
   }
   await res.body?.cancel();
   if (!res.ok) throw new ScriptError(`the test data could not be reset: ${method} ${url.replace(/[?#].*$/, '')} answered ${res.status}`);
@@ -385,6 +392,7 @@ function scriptContext(page: Page, job: ScenarioJob) {
         const profile = job.authProfiles[name];
         if (!profile) throw new ScriptError(`auth profile "${name}" is not defined for this project`);
         await signInWithProfile(page, profile, await call('credential', name), job.baseUrl);
+        signedInWith = name;
         // Never log the password or the typed values.
         note(diagnostics.logs, `signed in with profile "${name}"`);
       },
@@ -399,6 +407,9 @@ function scriptContext(page: Page, job: ScenarioJob) {
     },
   };
 }
+
+/** The sign-in profile the scenario used last. */
+let signedInWith: string | undefined;
 
 /** One named checkpoint: stabilise, compare with the reference the server provides, hand the result over. */
 async function checkpoint(page: Page, job: ScenarioJob, key: string, opts: CaptureOptions, masks: string[], started: number): Promise<void> {
@@ -420,6 +431,10 @@ async function checkpoint(page: Page, job: ScenarioJob, key: string, opts: Captu
   );
   // The page may have navigated away while it was being captured.
   await assertPageOpen(page, key);
+  // A login page is a stable image too. Approved once, it would pass for as long as the sign-in stays broken.
+  if (signedInWith && await signedOut(page, job.authProfiles[signedInWith])) {
+    throw new ScriptError(`cannot capture "${key}": signed out. The scenario signed in with "${signedInWith}", but the page asks to sign in`);
+  }
   const look = () => takeSnapshot(page, { element: opts.element, fullPage: opts.fullPage, masks });
   const snapshot = await look();
   let later: typeof snapshot = null;

@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
+import { connectionProblem } from '../../shared/advice.js';
 import type { ItemStatus } from '../../shared/execution.js';
 import type { Config } from '../config.js';
-import { withTx, type Db } from '../db/index.js';
+import { withTx, type Db, type Tx } from '../db/index.js';
 import { withDefaults } from '../routes/schemas.js';
 import { appendEvents, lockRun, type NewEvent } from '../services/events.js';
 import type { ArtifactStore } from '../storage/artifacts.js';
@@ -175,6 +176,7 @@ export class JobWorker {
           WHERE id = $1 AND lease_id = $2 AND status = 'running'`,
         [item.id, item.lease_id, o.status, o.error, o.diagnostics ? JSON.stringify(o.diagnostics).replaceAll('\\u0000', '') : null, o.usage ? JSON.stringify(o.usage) : null, o.retryInMs ?? 0]);
       if (r.rowCount) await appendEvents(tx, item.run_id, { itemId: item.id, attempt: item.attempts, worker: workerId }, [event]);
+      if (r.rowCount && o.status === 'script_failure') await stopUnreachable(tx, item.run_id, o.error);
       return r.rowCount;
     });
     for (let i = 0; ; i++) {
@@ -222,6 +224,32 @@ export class JobWorker {
     });
     this.deps.log(`[${workerId}] handed ${item.id} back to the queue`);
   }
+}
+
+/** So many scenario runs must fail to reach the site before the rest is not tried. */
+const UNREACHABLE_AFTER = 2;
+
+/**
+ * Ends a run whose site cannot be reached, instead of finding that out once per scenario. Only when nothing in the run has
+ * worked, and only for the run's own address: another site that is down may matter to one page only. What was not tried fails
+ * with the same error, so the run fails, and "Retry failed" repeats all of it. Needs the run's lock.
+ */
+export async function stopUnreachable(tx: Tx, runId: string, error: string | null): Promise<number> {
+  const problem = connectionProblem(error);
+  if (!problem) return 0;
+  const run = (await tx.query<{ base_url: string }>('SELECT base_url FROM runs WHERE id = $1', [runId])).rows[0];
+  const sameSite = (url: string) => URL.canParse(url) && new URL(url).origin === new URL(run.base_url).origin;
+  if (!sameSite(problem.url)) return 0;
+  const items = (await tx.query<{ status: string; error: string | null; captured: boolean }>(
+    `SELECT i.status, i.error, EXISTS (SELECT 1 FROM captures c WHERE c.run_item_id = i.id) AS captured
+       FROM run_items i WHERE i.run_id = $1 AND NOT i.superseded AND i.status <> 'queued'`, [runId])).rows;
+  if (items.some((i) => i.status === 'done' || i.captured)) return 0;
+  const alike = items.filter((i) => { const p = i.status === 'script_failure' ? connectionProblem(i.error) : null; return p?.kind === problem.kind && sameSite(p.url); });
+  if (alike.length < UNREACHABLE_AFTER) return 0;
+  const stopped = await tx.query(
+    `UPDATE run_items SET status = 'script_failure', error = $2, finished_at = now(), available_at = NULL WHERE run_id = $1 AND status = 'queued'`, [runId, error]);
+  if (stopped.rowCount) await appendEvents(tx, runId, {}, [{ kind: 'state', text: `the site cannot be reached, so ${stopped.rowCount} more scenario run(s) were not started: ${error}` }]);
+  return stopped.rowCount ?? 0;
 }
 
 /** Longer than this no claim can last, whatever the scenario does. */

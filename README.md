@@ -159,6 +159,16 @@ Project settings (validated on save):
 
 Most of these can be edited under **Projects → Settings**: environments, screen sizes, clock, seed, time zone, locale, comparison, variables, steadiness, time limit, branches and retention. The rest is set through the API. A screen size that a scenario still uses cannot be removed. Projects created in the UI start with a fixed clock and random seed unless you clear that option; projects created through the API do not. Environment addresses must start with `http://` or `https://`.
 
+A site with a self-signed certificate fails with `net::ERR_CERT_AUTHORITY_INVALID`. Tick **Ignore certificate errors** next to its environment, or set `"ignoreCertificateErrors": true` beside its `baseUrl`. It applies to everything the browser loads in runs of that environment and in the recorder, and to the test data request; requests a script makes itself with `fetch` still check certificates. Use it only on a network you trust.
+
+### Getting a project to work
+
+- **Check address**, next to each environment, opens it with the browser that will test it and says what is wrong. Remember that `localhost` means the machine or container that runs the tests.
+- **Find pages**, under **Add pages**, lists what the start page links to and what `sitemap.xml` names, on the same site, up to 100 pages. It follows no links and clicks nothing. Pages that differ only in an id are listed once, and addresses that sign out or delete are left out.
+- **Check sign-in**, on a sign-in profile, signs in and shows the page. Give the profile a success selector, so that a run notices when pasted cookies have expired. With **Signed out when this is visible**, every capture checks it too, and a login page never becomes a reference.
+- The project page lists what is left to do, and names scenarios that never take a picture.
+- When two scenario runs cannot reach the site and none has worked, the rest of the run is not tried. It fails with the same reason, and **Retry failed** repeats all of it.
+
 `maxMismatchPct` defaults to `0`, so any changed pixel is a visual change. Raise it only deliberately, per project, and record why.
 
 **Secret variables.** Keys and tokens a script needs belong under **Secret variables** on the project page, not in `env`. Scripts read both as `env.NAME`. Secret values are encrypted with `SECRET_KEY`, replaced by `[secret]` in stored logs and errors, never returned by the API, and left out of exports. Hiding them in logs is a safety net: a script can still print a changed form of the value.

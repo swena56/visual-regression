@@ -9,9 +9,16 @@ Runs that recover or say why not, and references that nothing can replace by acc
 - Ten clear states for a scenario run, with a new result `timed_out`, a live log, and a **Monitor** page for workers and the queue.
 - A **Diagnostics** page for every scenario run: pictures before each step, console, requests, HTML, resources, and what is different from the last time it worked.
 - Unstable pages keep the frames that differ and get advice on the cause.
+- **Check address** when a project is created and in its settings, with the browser that will test it.
+- Failures say what to do: certificate, unknown host, nothing listening, slow page, missing element, blocked host, expired sign-in. The recorder says why a page did not open.
+- A run whose site cannot be reached stops after two scenario runs instead of trying every one.
+- **Check sign-in** on a profile shows the page after signing in, and a selector can tell that a session has expired.
+- **Find pages** fills the list in Add pages from the site's links and sitemap.
+- A setup list on the project page, and a warning for scenarios that never take a picture.
 - `vr-ci.mjs` and webhook messages name the cause that failures share (`causes` in the verdict).
 - `vr-ci.mjs --base-url` tests a preview deployment. Its host has to be on the project's list of preview hosts.
 - Automatic backups are read back after writing. `BACKUP_COPY_DIR` gets a copy of each.
+- **Ignore certificate errors** per environment, for sites with a self-signed certificate. Off by default.
 - Project settings for when a page is ready, resetting test data, which hosts scenarios may reach, scenarios at the same time, and what is recorded.
 - A sandbox for every script, and in Docker a `worker` container of its own for scenarios. Scripts no longer see the server's secrets or files.
 - A project's list of hosts also covers what a script requests by itself.
@@ -33,6 +40,7 @@ Runs that recover or say why not, and references that nothing can replace by acc
 
 - A scenario that exceeds its time is `timed_out`, not `script_failure`. The verdict and exit codes stay the same.
 - `POST /api/promotions` answers 409 for an image made in another environment than its reference, unless `acceptEnvironmentChange` is `true`. The Review page asks. Expect this once after every browser update.
+- After signing in with a login form profile, a capture fails when both of the form's fields are visible, because the scenario is signed out. To capture the login page, use a scenario that does not sign in.
 - Captures of a scenario that did not finish can no longer be promoted.
 - The browser is limited to 4 GB of memory per scenario (`RUN_MEMORY_MB`).
 

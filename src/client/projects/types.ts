@@ -7,7 +7,7 @@ export interface Settings {
   stepGroups?: Record<string, Step[]>;
   retentionDays?: number;
   defaultBranch: string; carryOverApprovals: boolean; replaceOutdatedRuns: boolean;
-  environments: Record<string, { baseUrl: string }>;
+  environments: Record<string, { baseUrl: string; ignoreCertificateErrors?: boolean }>;
   viewports: Record<string, { width: number; height: number }>;
   timezone: string; locale: string; frozenTime?: string; randomSeed?: number;
   comparison: { colorThreshold: number; maxMismatchPct: number; includeAntialiasing: boolean };

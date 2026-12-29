@@ -126,6 +126,7 @@ export async function executeRunItem(deps: Deps, item: RunItemRow, signal: Abort
       seedCrypto: settings.seedCrypto,
     },
     baseUrl: row.base_url,
+    ignoreCertificateErrors: settings.environments[row.environment]?.ignoreCertificateErrors ?? false,
     env: { ...settings.env, ...secrets, BASE_URL: row.base_url, ENVIRONMENT: row.environment, VIEWPORT: item.viewport },
     timeoutMs: settings.scriptTimeoutMs,
     policy: { ...DEFAULT_STABILITY, ...settings.stability },

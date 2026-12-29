@@ -368,10 +368,20 @@ export class RecorderManager {
     this.sweeper.unref();
   }
 
-  count() { return this.sessions.size; }
+  /** Browsers opened for a short look, which count like sessions. */
+  private visits = 0;
+
+  count() { return this.sessions.size + this.visits; }
+
+  /** Takes a place for a short look at a site. The caller gives it back with the function returned. */
+  reserve(): () => void {
+    if (this.count() >= this.maxSessions) throw new ValidationError(`all ${this.maxSessions} browser(s) for recording and checking are in use; close a recorder and try again`);
+    this.visits++;
+    return () => { this.visits--; };
+  }
 
   add(session: RecorderSession) {
-    if (this.sessions.size >= this.maxSessions) {
+    if (this.count() >= this.maxSessions) {
       throw new ValidationError(`too many active recorder sessions (limit ${this.maxSessions}); close one first`);
     }
     this.sessions.set(session.id, session);
