@@ -424,6 +424,18 @@ A missing baseline counts as needing review, so a new capture fails the build un
     VR_TOKEN: ${{ secrets.VR_CI_TOKEN }}
 ```
 
+### After a deploy
+
+Without a CI system, the script that deploys the site can start the run. On the project page, **Project actions → Run after a deploy** has everything for it: `vr-ci.mjs`, the certificate of this server if it made its own, a token for this project only (administrators), and the finished command:
+
+```bash
+export VR_TOKEN=...   # keep it out of the repository
+node vr-ci.mjs --url https://192.168.1.20:8765 --project Shop --env dev --git --ca vr-certificate.pem
+```
+
+- `--git` records the commit, branch and, for GitHub, repository of the folder it runs in. It warns when tracked files have changes that are not in that commit. The run tests what is deployed, so deploy first. Branches other than the project's default branch keep references of their own.
+- `--ca <file>` trusts the certificate in that file, for a server with a certificate from `npm run cert`. Without it such a server is refused at once, with what to do. After `npm run cert -- --force`, download the certificate again. A certificate set in `NODE_EXTRA_CA_CERTS` stays trusted.
+
 ### Branches
 
 Each Git branch has its own references, so two pull requests can change the same page without affecting each other. Set the project's **Default branch** (Projects → Settings, `main` unless changed). Runs of that branch, and runs without a branch such as those started in the UI or by a schedule, use the project's main references.
@@ -469,7 +481,7 @@ With `GITHUB_TOKEN` set on the server (a token that may write commit statuses on
 | failure | Captures need review, or a scenario failed |
 | error | No result: cancelled, partial or empty run, or an approved page was not captured |
 
-Promoting the last open change turns the status green without a new run. In GitHub Actions the runner finds the repository, commit, branch and build link itself, and uses the branch's own commit for pull requests. In GitLab CI these are recorded on the run, but nothing is reported back. Elsewhere pass `--repository owner/name --commit <full sha> --branch <name> --build-url <url>`.
+Promoting the last open change turns the status green without a new run. In GitHub Actions the runner finds the repository, commit, branch and build link itself, and uses the branch's own commit for pull requests. In GitLab CI these are recorded on the run, but nothing is reported back. Elsewhere pass `--git`, or `--repository owner/name --commit <full sha> --branch <name> --build-url <url>`.
 
 To free the CI job while the tests run, add `--no-wait` and make the status a **required check** in the branch protection rules: the job then always succeeds once the run has started. A status that cannot be sent is retried with growing pauses, and the reason is shown on the run page.
 

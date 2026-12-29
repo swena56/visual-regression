@@ -9,6 +9,7 @@ import { plural } from '../lib/format';
 import { useTitle, type Navigate } from '../lib/prefs';
 import { Button, Cell, Check, EmptyState, Field, Input, Loading, Menu, Notice, PageHeader, Popover, Row, Select, StatusBadge, Table, TabPanel, Tabs } from '../ui';
 import { NewScenarioDialog } from './NewScenarioDialog';
+import { AfterDeployDialog } from './AfterDeployDialog';
 import { StartWithDialog } from './StartWithDialog';
 import { ProjectInsights } from './ProjectInsights';
 import { SetupChecklist } from './SetupChecklist';
@@ -34,6 +35,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
   const [editing, setEditing] = useState<ScenarioRef | null>(null);
   const [starting, setStarting] = useState<ScenarioRef | null>(null);
   const [adding, setAdding] = useState(false);
+  const [deploying, setDeploying] = useState(false);
   /** Null until the user opens or closes the form: an empty project shows it from the start. */
   const [pagesOpen, setPagesOpen] = useState<boolean | null>(null);
   const [env, setEnv] = useState('');
@@ -168,6 +170,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
             </>
           )}
           <Menu iconOnly="more" label="Project actions" items={[
+            { label: 'Run after a deploy…', disabled: !env, title: env ? undefined : 'Add an environment in the settings first', onSelect: () => setDeploying(true) },
             { label: 'Export', title: 'Settings, scripts and current references. Sign-in profiles and values of variables are left out.', onSelect: () => window.location.assign(`/api/projects/${projectId}/export`) },
             { label: 'Archive project', onSelect: () => void setProjectArchived(true) },
             { label: 'Delete project', danger: true, onSelect: () => void deleteProject() },
@@ -180,7 +183,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
 
       <TabPanel id="project" tab="scenarios" active={tab === 'scenarios'} className="space-y-4">
         {notice && <Notice tone="ok" role="status" onDismiss={() => setNotice(null)}>{notice}</Notice>}
-        <SetupChecklist projectId={projectId} version={project} navigate={navigate} onAddPages={() => setPagesOpen(true)} onRun={() => void startRun()}
+        <SetupChecklist projectId={projectId} version={project} navigate={navigate} onAddPages={() => setPagesOpen(true)} onRun={() => void startRun()} onAfterDeploy={() => setDeploying(true)}
           onOpenScenario={(id) => { const s = project.scenarios.find((x) => x.id === id); if (s) setEditing(s); }} />
         <div className="flex flex-wrap items-center gap-2">
           <span className="mr-auto text-sm text-muted">{plural(project.scenarios.length, 'scenario')}</span>
@@ -235,6 +238,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
         <ProjectSettings project={project} onSaved={load} onError={onError} />
       </TabPanel>
 
+      {deploying && env && <AfterDeployDialog project={project} environment={env} onClose={() => setDeploying(false)} />}
       {adding && <NewScenarioDialog projectId={projectId} viewportNames={allViewports} onClose={() => setAdding(false)} onAdded={() => { setAdding(false); void load(); }} />}
       {starting && <StartWithDialog scenario={starting} groups={startGroups} onClose={() => setStarting(null)} onSaved={() => { setStarting(null); void load(); }} />}
       {editing && (

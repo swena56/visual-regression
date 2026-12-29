@@ -208,7 +208,8 @@ describe('a token limited to one project', () => {
         const r = await as(method, fill(path, other), method === 'GET' || method === 'DELETE' ? undefined : {});
         const what = `${method} ${path} answered ${r.statusCode}: ${r.body.slice(0, 200)}`;
         if (path.includes(':') || method !== 'GET') expect([403, 404], what).toContain(r.statusCode);
-        else expect([200, 403], what).toContain(r.statusCode);
+        // The server of this test has no certificate, so there is none to hand out.
+        else expect(path === '/api/ci/certificate' ? [404] : [200, 403], what).toContain(r.statusCode);
         for (const id of foreign) expect(r.body, what).not.toContain(id);
       }
 

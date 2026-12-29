@@ -11,6 +11,12 @@
 // it reports the result on the commit. --no-wait then starts the run and exits 0 at once; make the commit status a
 // required check, because the job itself no longer says anything about the result.
 //
+// --git does that outside a CI system: commit, branch and repository come from the current folder, such as the one a deploy
+// script or a Git hook runs in. The run is of what is deployed, so deploy first.
+//
+// --ca <file> trusts the certificate in this file, for a server whose certificate nobody else vouches for. The app offers it for
+// download: project > Run after a deploy.
+//
 // --base-url <address> tests a preview deployment instead of the environment's own address. Its host has to be on the project's
 // list of preview hosts. References and settings are those of --env.
 //
@@ -25,9 +31,11 @@
 //   2  no result: the run was cancelled, did not finish, took no captures or skipped an approved page, or there was
 //      a usage, network, authorization or server error
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, tmpdir } from 'node:os';
+import path from 'node:path';
 
 const args = parseArgs(process.argv.slice(2));
 const url = (args.url || process.env.VR_URL || '').replace(/\/$/, '');
@@ -45,6 +53,19 @@ function parseArgs(argv) {
     else { out[key] = next; i++; }
   }
   return out;
+}
+
+/** What the current folder has checked out, for deploy scripts and Git hooks. */
+function localGit() {
+  const run = (...a) => { try { return execFileSync('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
+  const commit = run('rev-parse', '--verify', 'HEAD');
+  if (!commit) fail('--git needs a folder with a Git repository that has a commit; run it there, or pass --commit and --branch');
+  const branch = run('symbolic-ref', '--short', '-q', 'HEAD') || undefined;
+  if (!branch && typeof args.branch !== 'string') console.warn('vr-ci: warning: no branch is checked out, so the references of the default branch are used. Pass --branch to change that.');
+  if (run('status', '--porcelain', '--untracked-files=no')) console.warn(`vr-ci: warning: there are changes that are not in commit ${commit.slice(0, 12)}, for which this run is recorded.`);
+  // Only GitHub gets results reported on commits.
+  const repository = /^(?:https?:\/\/(?:[^/@]*@)?|ssh:\/\/git@|git@)github\.com[/:]([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(run('remote', 'get-url', 'origin'))?.[1];
+  return { commit, branch, repository };
 }
 
 /** The commit under test, from flags or the CI system. Undefined when nothing is known. */
@@ -65,7 +86,7 @@ function gitContext(env) {
   } else if (env.GITLAB_CI === 'true') {
     ci = { commit: env.CI_COMMIT_SHA, branch: env.CI_MERGE_REQUEST_SOURCE_BRANCH_NAME || env.CI_COMMIT_REF_NAME, buildUrl: env.CI_JOB_URL,
       pullRequest: env.CI_MERGE_REQUEST_IID && { number: Number(env.CI_MERGE_REQUEST_IID), url: `${env.CI_MERGE_REQUEST_PROJECT_URL}/-/merge_requests/${env.CI_MERGE_REQUEST_IID}` } };
-  }
+  } else if (args.git) ci = localGit();
   const git = Object.fromEntries(Object.entries({
     repository: flag('repository') ?? ci.repository, commit: flag('commit') ?? ci.commit,
     branch: flag('branch') ?? ci.branch, buildUrl: flag('build-url') ?? ci.buildUrl, pullRequest: ci.pullRequest,
@@ -93,6 +114,41 @@ function baseCommits(git, defaultBranch) {
 
 function fail(msg, code = 2) {
   console.error(`vr-ci: ${msg}`);
+  process.exit(code);
+}
+
+/** Why a certificate was refused, as something to do. Null for any other problem. Waiting does not help here. */
+function certificateProblem(err) {
+  const code = err.cause?.code ?? '';
+  const { host } = new URL(url);
+  if (code === 'ERR_TLS_CERT_ALTNAME_INVALID') return `the certificate of ${host} was made for another address: ${err.cause.message}. Use the address it names, or make one for this address`;
+  if (code === 'CERT_HAS_EXPIRED') return `the certificate of ${host} has expired; renew it on the server`;
+  if (!/^(DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_\w+|CERT_\w+)$/.test(code)) return null;
+  return args.ca ? `the certificate of ${host} is not the one in ${args.ca}. It may have been replaced: download it again (project > Run after a deploy)`
+    : `this computer does not trust the certificate of ${host} (${code}). Download it in the app (project > Run after a deploy) and pass it with --ca <file>`;
+}
+
+/**
+ * Starts this script again with one more trusted certificate. Node reads them from the environment only, and only when it starts.
+ * Ends with the exit code of the second one.
+ */
+async function trusting(file) {
+  let pem = '';
+  try { pem = readFileSync(file, 'utf8'); } catch (err) { fail(`--ca: ${err.message}`); }
+  if (!pem.includes('-----BEGIN CERTIFICATE-----')) fail(`--ca: ${file} is not a certificate in PEM format`);
+  const before = process.env.NODE_EXTRA_CA_CERTS;
+  let folder;
+  if (before) {
+    // One that was set up for the whole computer, such as a company's, stays trusted.
+    try { pem += `\n${readFileSync(before, 'utf8')}`; } catch { /* Node warns about it by itself */ }
+    folder = mkdtempSync(path.join(tmpdir(), 'vr-ci-'));
+    file = path.join(folder, 'ca.pem');
+    writeFileSync(file, pem);
+  }
+  const child = spawn(process.execPath, [...process.execArgv, ...process.argv.slice(1)], { stdio: 'inherit', env: { ...process.env, NODE_EXTRA_CA_CERTS: path.resolve(file), VR_CI_TRUSTS: '1' } });
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));
+  const code = await new Promise((resolve) => { child.once('error', () => resolve(2)); child.once('exit', (c, sig) => resolve(c ?? 128 + (constants.signals[sig] ?? 0))); });
+  if (folder) rmSync(folder, { recursive: true, force: true });
   process.exit(code);
 }
 
@@ -125,7 +181,10 @@ async function once(method, path, body, headers) {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
-  }).catch((err) => { throw passing(err.cause?.message || err.message); });
+  }).catch((err) => {
+    const why = certificateProblem(err);
+    throw why ? new Error(why) : passing(err.cause?.message || err.message);
+  });
   const text = await res.text().catch((err) => { throw passing(err.message); });
   // What a proxy says while the server behind it is away.
   if ([502, 503, 504].includes(res.status)) throw passing(`HTTP ${res.status}`);
@@ -138,9 +197,12 @@ async function once(method, path, body, headers) {
 }
 
 if (!url || !args.project || !args.env) {
-  fail('usage: vr-ci.mjs --url <server> --project <name> --env <environment> [--tags a,b] [--timeout seconds] [--commit sha] [--branch name] [--repository owner/name] [--retry-failed n] [--base-url address] [--no-wait]');
+  fail('usage: vr-ci.mjs --url <server> --project <name> --env <environment> [--tags a,b] [--timeout seconds] [--commit sha] [--branch name] [--repository owner/name] [--git] [--ca file] [--retry-failed n] [--base-url address] [--no-wait]');
 }
 
+if (!URL.canParse(url)) fail(`--url needs an address that starts with http:// or https:// (got "${url}")`);
+if (args.ca === true) fail('--ca needs a file, such as vr-certificate.pem');
+if (args.ca && !process.env.VR_CI_TRUSTS) await trusting(args.ca);
 if (args['base-url'] === true) fail('--base-url needs an address, such as https://pr-12.preview.example.com');
 const retries = args['retry-failed'] === undefined ? 0 : Number(args['retry-failed']);
 if (!Number.isInteger(retries) || retries < 0) fail('--retry-failed needs a whole number, such as 1');

@@ -23,7 +23,7 @@ const HEADS = 'SELECT s.project_id AS project FROM reference_heads h JOIN captur
 
 /** These answer with the caller's projects only (they filter by `req.projects`), or with nothing that belongs to a project. */
 const FILTERED = new Set(['GET /api/projects', 'GET /api/runs', 'GET /api/captures', 'GET /api/references', 'GET /api/references/coverage',
-  'GET /api/dashboard', 'GET /api/monitor', 'GET /api/ai', 'GET /api/editor/types']);
+  'GET /api/dashboard', 'GET /api/monitor', 'GET /api/ai', 'GET /api/editor/types', 'GET /api/ci', 'GET /api/ci/runner', 'GET /api/ci/certificate']);
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const idsOf = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);

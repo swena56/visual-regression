@@ -18,6 +18,7 @@ Runs that recover or say why not, and references that nothing can replace by acc
 - A setup list on the project page, and a warning for scenarios that never take a picture.
 - `vr-ci.mjs` and webhook messages name the cause that failures share (`causes` in the verdict).
 - `vr-ci.mjs --base-url` tests a preview deployment. Its host has to be on the project's list of preview hosts.
+- **Run after a deploy** on the project page: the runner, the server's certificate, a token for the project, and the finished command. `vr-ci.mjs --git` records the checked-out commit, and `--ca` trusts a self-signed server. A certificate that is not trusted now fails at once instead of after two minutes.
 - Automatic backups are read back after writing. `BACKUP_COPY_DIR` gets a copy of each.
 - **Ignore certificate errors** per environment, for sites with a self-signed certificate. Off by default.
 - Project settings for when a page is ready, resetting test data, which hosts scenarios may reach, scenarios at the same time, and what is recorded.
