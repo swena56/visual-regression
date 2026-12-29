@@ -38,6 +38,7 @@ Changes are in [CHANGELOG.md](CHANGELOG.md), and what 1.0 leaves out is in [docs
 - Access control with API tokens and `viewer`, `editor`, `reviewer` and `admin` roles. Until the first token is created the app runs in open local mode and trusts the reviewer name typed in the UI, so keep it on a private network until then.
 - Works on a phone and a tablet: check runs, approve changes and edit steps. Editing code, recording, picking selectors and debugging need a larger screen.
 - Dashboard with per-project status, schedules (fixed interval or cron in a time zone), and recent runs.
+- Scenarios with a table, one run per row; screen sizes with their own colours, language and pixel density; a grid for approving many new screenshots.
 - CI runner (`scripts/vr-ci.mjs`), storage retention with a cleanup preview, backup and restore, and project export and import.
 - HTTPS (`npm run cert` for a local certificate), a command palette that finds projects, runs and pages (`Ctrl+K`), light and dark themes, and UI clean-up prompts built from a capture, optionally analysed by Claude.
 
@@ -218,6 +219,32 @@ export default defineScenario({
 - Each `capture` runs stability checks before comparing: consecutive frames must match under the project's stability policy, up to `maxAttempts`.
 - Make the application's data deterministic. The harness provides a seeded `Math.random` and optionally a frozen clock; it does not fabricate server data.
 
+### One scenario for many things: a table
+
+A catalogue, a list of games, the same form for ten countries: the steps are the same and only a value differs. Give the scenario a table (**Table…** in the scenario's menu, or **Table** in its settings), pasted from a spreadsheet or as CSV. Each row becomes a scenario run of its own, with its own time limit, result, diagnostics and **Retry failed**.
+
+```
+row,game,tags
+chess,Chess,quick
+go,Go,
+```
+
+- The first column names the row: letters, digits, dashes and underscores. At most 300 rows.
+- Steps use a value as `{{row.game}}`, in text, addresses and selectors. In scripts it is `row.game`. A column that does not exist is an error when saving, not an empty text during the run.
+- Checkpoints are named after the row and the step, such as `chess.lobby`. References of scenarios without a table keep their names.
+- A column called `tags` selects single rows: `--tags quick` runs only those, for example after a deploy, while a schedule without tags runs all of them. A tag of the scenario itself still means every row.
+- A row that is taken out is reported as not captured until its references are retired. Renaming a row starts over with new references.
+- The recorder and the debugger ask which row to use.
+
+### Dark mode, language and dense screens
+
+These belong to a screen size. Add one such as `desktop dark` under **Projects → Settings → Screen sizes**, choose its colours, pixel density and language, and tick it in the scenarios that should use it. It has references of its own, so nothing that is approved has to be approved again.
+
+- **Colours** answer the page's `prefers-color-scheme`. A page that keeps its theme elsewhere, such as in a cookie or in local storage, needs a step that sets it.
+- **Pixel density** 2 gives pictures with four times as many pixels: they take longer to compare and more space to keep. Rectangles in `ignoreRegions` are in pixels of the picture.
+- **Language** sets `navigator.language`, the `Accept-Language` header, and number and date formats. Blank means the project's.
+- Changing the colours, density or language of a screen size that has references makes Review ask before it replaces them.
+
 ## HTTPS
 
 The server can terminate TLS itself. For local or LAN use, create a self-signed certificate (needs `openssl`, which ships with Git for Windows):
@@ -237,6 +264,8 @@ Renewed certificates are picked up without a restart: the server checks both fil
 Open **Projects**, pick a project, then **Open** on a scenario. The studio fills the window: the steps are on the left, the settings of the chosen step on the right. **Add step** (or `/`) lists every kind of step. **Code** and **History** show the script and its saved revisions, and **Record** and **Debug** use a live page. The code generated from the steps is at the bottom, closed until you open it. From the Review page, **Edit script** (or `e`) opens the studio for the scenario that made the selected capture.
 
 ## The Review page
+
+**Many new screenshots.** The link on a finished run (**Review 146 new screenshots**) opens them as a grid of large pictures, all ticked. Untick what looks wrong and promote the rest. **Open** shows one in full size, and Back returns to the grid with the ticks as they were. **Show as a list** and **Show as a grid** switch by hand. Very tall pages show only their top there, and say so.
 
 Captures are listed with the most severe change first and those that passed last; **Filter and sort** has other orders, and remembers yours. The count above the list covers only captures that need a decision. The sidebar is narrow on this page; its button widens it.
 
@@ -305,6 +334,7 @@ All routes are under `/api`. Once access control is on (see below), send `Author
 | GET | `/projects/:id/pages` | Pages the project's builder scenarios already capture |
 | POST | `/projects/:id/pages` | Add pages and start a run: `{ pages: [{ path, name? }], viewports, environment, fullPage?, profile?, hide? }`. All or nothing |
 | PATCH | `/scenarios/:id` | Rename, retag, or change viewports |
+| PUT | `/scenarios/:id/table` | Set the scenario's table: `{ table: { columns, rows } }`, or `null` to remove it |
 | GET / PUT | `/scenarios/:id/script` | Read or atomically replace the script file |
 | POST | `/projects/:id/runs` | Start a run: `{ environment, scenarioIds?, tags?, viewports?, priority?, git?: { repository, commit, branch, buildUrl, baseCommits } }` |
 | GET | `/runs?projectId=` | Recent runs, each with its `outcome` (`queued`, `running`, `cancelled`, `failed`, `incomplete`, `needs_review`, `reviewed` (decided, but a difference was not promoted) or `passed`) and the counts `toReview`, `notPromoted`, `failed` and `missing` |

@@ -1,11 +1,14 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
 
-Runs that recover or say why not, and references that nothing can replace by accident. How it works is in [docs/EXECUTION.md](docs/EXECUTION.md).
+Runs that recover or say why not, references that nothing can replace by accident, and one scenario for many pages. How it works is in [docs/EXECUTION.md](docs/EXECUTION.md).
 
-**Added (database migrations 022 and 023)**
+**Added (database migrations 022 to 024)**
 
+- **One scenario, one run per row of a table.** Steps use `{{row.name}}`, scripts `row.name`. Every row has its own result and can be repeated alone, and a `tags` column picks a few rows for a quick check.
+- **Dark mode, language and pixel density** per screen size, each with references of its own.
+- **A grid in Review** for many new screenshots: untick what looks wrong, promote the rest.
 - Ten clear states for a scenario run, with a new result `timed_out`, a live log, and a **Monitor** page for workers and the queue.
 - A **Diagnostics** page for every scenario run: pictures before each step, console, requests, HTML, resources, and what is different from the last time it worked.
 - Unstable pages keep the frames that differ and get advice on the cause.
@@ -25,7 +28,7 @@ Runs that recover or say why not, and references that nothing can replace by acc
 - A sandbox for every script, and in Docker a `worker` container of its own for scenarios. Scripts no longer see the server's secrets or files.
 - A project's list of hosts also covers what a script requests by itself.
 - **Failures by cause** on the run page and in Insights.
-- One browser is kept ready, so a scenario started after a pause takes about 1.1 s instead of 3.5 s.
+- One browser is kept ready, so a scenario started after a pause takes about 1.1 s instead of 3.5 s. With more slots than processors, browsers start one after another. Diagnostics shows what the start of a scenario spends its time on.
 - Reference images are checked before they are used and once a day (`npm run verify`). Reviewers no longer overwrite each other without noticing.
 - Tokens limited to projects. `Idempotency-Key` for starting runs. `vr-ci.mjs` rides out a restart of the server.
 - `actions.step()`, `waitForHidden` and `waitForExpression` for scripts.
@@ -57,6 +60,7 @@ Runs that recover or say why not, and references that nothing can replace by acc
 - `POST /api/promotions` answers 409 for an image made in another environment than its reference, unless `acceptEnvironmentChange` is `true`. The Review page asks. Expect this once after every browser update.
 - After signing in with a login form profile, a capture fails when both of the form's fields are visible, because the scenario is signed out. To capture the login page, use a scenario that does not sign in.
 - Captures of a scenario that did not finish can no longer be promoted.
+- The key of a checkpoint can have 200 characters in an export, for the name of the row before it. An older server cannot import such a file, nor run scenarios with a table.
 - The browser is limited to 4 GB of memory per scenario (`RUN_MEMORY_MB`).
 
 **When upgrading**

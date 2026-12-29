@@ -56,7 +56,13 @@ What the system does on purpose, and where those choices stop working. Read this
 - Killed workers are noticed after `ORPHAN_TIMEOUT_MS` (60 s). Until then their scenarios show as running.
 - A scenario that already took a screenshot is not repeated by itself when its worker is lost. Use **Retry failed**.
 - Resetting test data and running scenarios in parallel do not go together, because all of them share the data. Set the project to one scenario at a time.
-- Pixel ratio is always 1. High-density screens are not covered.
+- A dark screen size only answers what the page asks the browser. Whether the page has another switch for its theme is not known here.
+- At pixel ratio 2 a picture has four times as many pixels. A long page then takes several times as long, and more memory.
+- The recorder and the debugger always show pixel ratio 1.
+- Touch input is not emulated: a phone is a narrow screen with a mouse.
+- With a table, every row starts a browser. 146 rows on one processor take about half an hour per screen size, so tag a few rows for the check after a deploy.
+- All rows share one script. A step that fails for one row only has to be marked optional, or the row belongs into a scenario of its own.
+- An older version of the server cannot run scenarios with a table: they fail there.
 - Step pictures cover password and card fields and what the script masked. Anything else on the page is visible in them, as in the screenshots themselves.
 - Pictures of steps show what is on the screen, not the full page, and are skipped when one takes longer than 1.5 s.
 - Fonts are compared by name, style and version, through fontconfig. Where that is missing, a difference in fonts is not noticed.

@@ -9,7 +9,7 @@
 | Comment threads, owners, routing of messages | A small team talks elsewhere, and each capture has one comment | Reviews are divided between people |
 | GitLab and other commit statuses | The team uses GitHub; `vr-ci.mjs` runs anywhere | The code moves |
 | JUnit output and a published CLI | The run page explains a failure better than a test report | Another CI tool has to read results |
-| Firefox, WebKit, high-density screens | One pinned browser is what makes runs repeatable | A fault is missed because it shows in one browser only |
+| Firefox, WebKit | One pinned browser is what makes runs repeatable | A fault is missed because it shows in one browser only |
 | A container per script | Each script has a sandbox in the worker's container ([EXECUTION.md](EXECUTION.md#isolation)) | People you do not trust write scripts |
 | Project limits for people who use single sign-on | Tokens can be limited; people may see every project | A second team joins |
 | S3 storage | Images fit on one disk, and backups include them | They no longer do |
@@ -55,7 +55,7 @@ Still open:
 ## 3. Deferred by the brief (not started)
 
 - **AI assistance** (brief Phase 5). Built: UI clean-up prompts from a capture screenshot (Review Queue, `u`). Remaining candidates: drafting a scenario from a URL, explaining a visual diff, proposing a selector fix. Any model call must run on the server, never in the browser, and must not send stored credentials.
-- **Multi-browser and device matrix.** Only the pinned Chromium is used. The `browser_key` column exists for this, but there is no second browser.
+- **Several browsers.** Only the pinned Chromium is used. The `browser_key` column exists for this, but there is no second browser. Dark mode, language and pixel density per screen size are built (2026-12-28).
 - ~~**Dashboard depth.**~~ Trends, unreliable checkpoints and time to a decision are on the Insights tab of a project (2026-12-24).
 
 ## 4. To check with real accounts
@@ -66,9 +66,13 @@ Still open:
 
 ## 5. Next phase
 
-Done on 2026-12-24: the worker container as the standard, network limits for scripts, failures by cause, and a browser kept ready. What follows, in this order:
+Done on 2026-12-24: the worker container as the standard, network limits for scripts, failures by cause, and a browser kept ready.
 
-1. **Use it for two weeks with real projects.** All numbers so far come from a test bench. Watch `visual_attempts_repeated_last_hour`, `visual_item_peak_memory_megabytes`, and whether "Failures by cause" names the right cause.
+Done on 2026-12-28, so that real use can start: runs started by a deploy script, a table for one scenario with many rows, a grid for many new screenshots, and screen sizes in dark, in another language or at a higher density.
+
+What follows, in this order:
+
+1. **Use it for two weeks with real projects.** All numbers so far come from a test bench. Read again afterwards: how long the first scenario of a run takes to start and on what (Diagnostics, *Of preparing*), which checkpoints are unstable, and the failures by cause. Watch `visual_attempts_repeated_last_hour`, `visual_item_peak_memory_megabytes`, and whether "Failures by cause" names the right cause.
 2. ~~**Name the causes in CI and in messages.**~~ Done: `causes` in the verdict, one line per cause in `vr-ci.mjs`, and the main one in the webhook.
 3. **Network limits for the recorder and the step debugger**, with the same proxy.
 4. **Several workers on several machines.** They need shared scripts and images first (S3 or a network folder).

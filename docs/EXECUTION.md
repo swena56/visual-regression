@@ -4,7 +4,7 @@ How a scenario run gets from the queue to a result, what happens when something 
 
 ## The life of a scenario run
 
-A run has one item per scenario and screen size. Each item is in one of ten states:
+A run has one item per scenario and screen size, and per row when the scenario has a table. Each item is in one of ten states:
 
 ```
 queued → preparing → executing ⇄ stabilizing → comparing → … → finalizing → completed
@@ -36,6 +36,12 @@ An item that already has captures is not repeated automatically: the second atte
 When two items fail with the same connection error for the run's own address (certificate, unknown host, connection refused) and nothing in the run has worked, the items still queued fail with that error without being started. Timeouts and script errors do not count, because they can belong to one page. The run fails, and **Retry failed** repeats all of them.
 
 Browsers and script processes carry a mark of the server that started them. A server that starts looks for marks of servers that no longer run, and ends what they left behind.
+
+### Starting a scenario
+
+A scenario run starts a sandboxed process and a browser of its own. The **Diagnostics** page says what that time went to (*Of preparing*): the process, the script, the browser, the page, resetting test data, and waiting for a turn. Where a worker has more slots than the machine has processors, browsers start one after another, because started side by side each takes longer than both in turn.
+
+Whether two slots on one processor are faster than one depends on how much the pages wait for the network. Eight small local pages took 34 and 44 s with one slot, 39 and 43 s with two (`scripts/reliability-bench.mts . slots`, 2026-12-28), so the default stays at two in Docker.
 
 ## Isolation
 
@@ -73,7 +79,7 @@ The recorder and the step debugger run in the server. Their custom code and thei
 
 ## The same picture every time
 
-Fixed for every capture: browser build, screen size, pixel ratio 1, time zone, locale, no animations, no caret, reduced motion. On request: clock, `Math.random`, `crypto`, test data, and conditions for "ready". The size and pixel ratio are read back from the browser before the script starts, and a mismatch fails the run as an infrastructure problem.
+Fixed for every capture: browser build, screen size, pixel ratio, light or dark colours, time zone, locale, no animations, no caret, reduced motion. On request: clock, `Math.random`, `crypto`, test data, and conditions for "ready". Size, pixel ratio and colours are read back from the browser before the script starts, and a mismatch fails the run as an infrastructure problem.
 
 A screenshot counts when several frames in a row are identical. If they never are, the capture is `unstable`: it is not compared, cannot become a reference, and is not hidden behind a retry. Instead it keeps the last two frames that differed, the difference, the page's HTML, and a list of likely causes with what to do about each (`src/server/capture/advice.ts`): a clock, changing data, content that comes late, something still drawing, a layout that shifts, a font that did not load.
 
