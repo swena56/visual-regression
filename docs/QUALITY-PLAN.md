@@ -80,7 +80,7 @@ The tool's whole value is that green means unchanged.
 
 ## Stage 2: Security
 
-- [ ] **Isolate scripts (D11).** Done: a separate process per item with no server secrets, a memory limit and a hard kill, also for custom code in the recorder. Container, CPU limit and network allowlist are deferred.
+- [x] **Isolate scripts (D11).** Done: a separate process per item with no server secrets, a memory limit and a hard kill, also for custom code in the recorder. Since then also a sandbox, a processor limit and a list of allowed hosts ([EXECUTION.md](EXECUTION.md#isolation)).
 - [ ] Turn the Chromium sandbox back on where the host allows it; the image disables it.
 - [x] **Secret variables (D10).** Encrypted, write-only, redacted from logs; exporting values becomes admin-only.
 - [ ] **Per-project roles.** Roles are server-wide today, so every user sees every project.
@@ -100,9 +100,9 @@ The largest product gap compared with commercial tools.
 - [x] **Branch baselines.** A branch falls back to its merge base's references; approvals stay on the branch. Carrying them over after a merge is a project setting, off by default.
 - [ ] **Pull request checks**: done for GitHub as commit statuses with a review link; promoting the changes turns them green. Left: GitLab.
 - [ ] **Published CLI** (`npx`) with JUnit and JSON output, replacing the copied script. Add a GitHub Action.
-- [ ] **Preview URLs**: override the base URL per run, limited to allowed hosts.
+- [x] **Preview URLs**: override the base URL per run, limited to allowed hosts.
 - [ ] **Notifications**: done as signed webhooks and for Slack, covering scheduled runs, failed schedules and failed backups. Left: email, and a choice per project.
-- [ ] Retry failed items only, and cancel runs replaced by a newer commit.
+- [x] Retry failed items only, and cancel runs replaced by a newer commit.
 
 **Done when** two open pull requests can change the same page without affecting each other, from push to approval.
 
@@ -112,14 +112,14 @@ The largest product gap compared with commercial tools.
 - [x] **Diffs for images of different sizes**: the shared part is compared, added or removed areas count as changed and are highlighted.
 - [x] **Recognise moved content**: one inserted or removed section is found and only it is marked. Not covered: several separate insertions in one page, and content that moves without changing the image height (a page shorter than the screen, or a visible-area capture).
 - [x] **Group identical changes**, so one header change across 80 captures is one decision. Different screen widths count as different changes.
-- [ ] **Ignore regions drawn on the image**, saved to the checkpoint: done. Left: per-checkpoint thresholds.
-- [ ] **Flake handling**: done: unreliable checkpoints on the Insights page, and the element that causes it. Left: quarantine that stays visible.
+- [x] **Ignore regions drawn on the image**, saved to the checkpoint, and thresholds per checkpoint.
+- [x] **Flake handling**: unreliable checkpoints on the Insights page, and the element that causes it. A checkpoint can be set aside until a date, and stays visible.
 - [ ] Assignment and comment threads.
 - [x] **Archive and delete** for projects and scenarios (D13).
 - [x] **Readability** ("hard to read ui" in `todo.md`): shared components and colours (`src/client/ui/`), one type scale with nothing below 12 px, a bundled font, and loading, empty and error states on every page. The Review page gives most of the window to the screenshots.
 - [x] **Phone and tablet**: every page works from 390 px up, with 44 px touch targets. Editing code, recording, picking selectors and debugging need a larger screen. Left: pinch zoom and panning on a real phone; only an emulated one was tested.
 - [ ] **Accessibility** to WCAG 2.2 AA. Automated checks (axe) pass on every page at three widths in both themes and run in the tests. Keyboard-only use is tested: focus in dialogs, resizing, tables, and single-key shortcuts that can be turned off. Left: a pass by a person using a screen reader.
-- [ ] Live updates by Server-Sent Events instead of polling.
+- [x] Live updates by Server-Sent Events instead of polling, on the run page.
 - [x] Split `ReviewPage.tsx` (now 549 lines, with `src/client/review/`) and `ScenarioStudio.tsx` (683, with `src/client/studio/`).
 - [ ] Run the tool on its own UI.
 
@@ -129,12 +129,12 @@ The largest product gap compared with commercial tools.
 
 - [ ] Structured logs with request and run IDs. Request logging is off today.
 - [x] Metrics (queue depth, run time, failure and unstable rates, disk use) with sample alerts, and separate liveness and readiness checks.
-- [ ] Separate API and worker services. This needs script delivery through the database, because workers read a local folder.
+- [x] Separate API and worker services, on one machine. Workers on other machines need shared scripts and images.
 - [ ] S3-compatible storage behind the existing artifact store.
 - [ ] Automatic retention and backups: done (`BACKUP_DIR`, `RETENTION_INTERVAL_HOURS`). Left: a scheduled restore test.
 - [x] Graceful shutdown within Docker's stop timeout: items are handed back.
 - [ ] Load test with agreed targets (suggested: 10,000 captures a day, 4 workers, review list under 300 ms).
-- [ ] Runbooks for upgrade, rollback, a full disk and a lost key.
+- [x] Runbooks for upgrade, rollback, a full disk and a lost key ([RUNBOOK.md](RUNBOOK.md)).
 
 **Done when** the load target holds for a day, and someone else can restore the service from the runbook alone.
 

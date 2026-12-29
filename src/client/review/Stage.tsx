@@ -33,6 +33,9 @@ interface StageProps {
   drawing?: { areas: IgnoredArea[]; draft: Box | null; onDraft: (b: Box) => void } | null;
 }
 
+/** Where the images start in their pane: they are in the middle while the pane is wider. */
+const imageLeft = (scroller: HTMLElement) => (scroller.firstElementChild as HTMLElement | null)?.offsetLeft ?? 0;
+
 /** Image workspace: panes share one scale and one scroll position, with wheel zoom, drag pan, double-click zoom and a minimap. */
 export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, onRegion, opacity, split, onSplit, paneSplit, onPaneSplit, maskView, drawing }: StageProps) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -85,7 +88,7 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, onRe
     const first = c.regions[0];
     for (const el of els) {
       if (a) {
-        el.scrollLeft = a.ix * scale - a.cx;
+        el.scrollLeft = a.ix * scale - a.cx + imageLeft(el);
         el.scrollTop = a.iy * scale - a.cy;
       } else if (untouched.current) {
         const below = first && (first.y + Math.min(first.height, 100)) * scale > el.clientHeight;
@@ -122,7 +125,7 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, onRe
       const cx = e.clientX - rect.left, cy = e.clientY - rect.top;
       const next = clampScale(scale * Math.exp(-e.deltaY * 0.0015));
       if (Math.abs(next - scale) < 1e-6) return;
-      anchor.current = { ix: (el.scrollLeft + cx) / scale, iy: (el.scrollTop + cy) / scale, cx, cy };
+      anchor.current = { ix: (el.scrollLeft + cx - imageLeft(el)) / scale, iy: (el.scrollTop + cy) / scale, cx, cy };
       onScaleChange(next);
     };
     root.addEventListener('wheel', onWheel, { passive: false });
@@ -144,7 +147,7 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, onRe
       if (Math.abs(next - scale) < 1e-4) return;
       const rect = el.getBoundingClientRect();
       const cx = (e.touches[0].clientX + e.touches[1].clientX) / 2 - rect.left, cy = (e.touches[0].clientY + e.touches[1].clientY) / 2 - rect.top;
-      anchor.current = { ix: (el.scrollLeft + cx) / scale, iy: (el.scrollTop + cy) / scale, cx, cy };
+      anchor.current = { ix: (el.scrollLeft + cx - imageLeft(el)) / scale, iy: (el.scrollTop + cy) / scale, cx, cy };
       onScaleChange(next);
     };
     const onEnd = (e: TouchEvent) => { if (e.touches.length < 2) pinch.current = null; };
@@ -235,7 +238,7 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, onRe
     const rect = el.getBoundingClientRect();
     const cx = e.clientX - rect.left, cy = e.clientY - rect.top;
     const next = scale < 2 ? 2 : fitScale;
-    anchor.current = { ix: (el.scrollLeft + cx) / scale, iy: (el.scrollTop + cy) / scale, cx, cy };
+    anchor.current = { ix: (el.scrollLeft + cx - imageLeft(el)) / scale, iy: (el.scrollTop + cy) / scale, cx, cy };
     onScaleChange(clampScale(next));
   };
 
@@ -265,9 +268,9 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, onRe
       <div className="truncate pb-1 text-sm text-muted">{label}</div>
       <div data-scroller {...focusable(label)} ref={(el) => { scrollers.current[idx] = el; }} onScroll={(e) => onScrollEl(e.currentTarget)}
         onPointerDown={onPanStart} onDoubleClick={onDoubleClick}
-        className="checker relative min-h-0 flex-1 cursor-grab touch-pan-x touch-pan-y overflow-auto rounded-md bg-surface">
+        className="relative min-h-0 flex-1 cursor-grab touch-pan-x touch-pan-y overflow-auto rounded-md border border-line bg-hover">
         {src ? (
-          <div className="relative" style={sized(allW, allH)}>
+          <div className="relative mx-auto" style={sized(allW, allH)}>
             <Shot src={src} alt={label} w={w} h={h} scale={scale} gap={gap} />
             {extra}
             {!drawing && maskLayer()}
@@ -308,8 +311,8 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, onRe
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="truncate pb-1 text-sm text-muted">Reference under current, at {opacity}% opacity</div>
         <div data-scroller {...focusable('Reference under current')} ref={(el) => { scrollers.current[0] = el; }} onScroll={(e) => onScrollEl(e.currentTarget)} onPointerDown={onPanStart} onDoubleClick={onDoubleClick}
-          className="checker relative min-h-0 flex-1 cursor-grab touch-pan-x touch-pan-y overflow-auto rounded-md bg-surface">
-          <div className="relative" style={sized(allW, allH)}>
+          className="relative min-h-0 flex-1 cursor-grab touch-pan-x touch-pan-y overflow-auto rounded-md border border-line bg-hover">
+          <div className="relative mx-auto" style={sized(allW, allH)}>
             {refUrl && <Shot src={refUrl} alt="reference" w={refW} h={refH} scale={scale} gap={refGap} />}
             {curUrl && <Shot src={curUrl} alt="current" w={curW} h={curH} scale={scale} gap={curGap} opacity={opacity / 100} />}
             {areaBox()}
@@ -322,8 +325,8 @@ export function Stage({ c, mode, scale, fitScale, onScaleChange, regionCmd, onRe
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="truncate pb-1 text-sm text-muted">Drag the divider · reference left, current right · {Math.round(split)}%</div>
         <div data-scroller {...focusable('Reference left, current right')} ref={(el) => { scrollers.current[0] = el; }} onScroll={(e) => onScrollEl(e.currentTarget)}
-          className="checker relative min-h-0 flex-1 overflow-auto rounded-md bg-surface">
-          <div className="relative touch-pan-y select-none" style={sized(allW, allH)}
+          className="relative min-h-0 flex-1 overflow-auto rounded-md border border-line bg-hover">
+          <div className="relative mx-auto touch-pan-y select-none" style={sized(allW, allH)}
             onPointerDown={(e) => {
               const box = e.currentTarget.getBoundingClientRect();
               const move = (ev: PointerEvent) => onSplit(Math.min(100, Math.max(0, ((ev.clientX - box.left) / box.width) * 100)));

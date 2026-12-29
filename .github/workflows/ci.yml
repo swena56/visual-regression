@@ -27,9 +27,13 @@ jobs:
       - run: npm audit --omit=dev --audit-level=high
 
   # Starts its own PostgreSQL and drives real Chrome.
-  test:
+  # Files run one at a time on each machine: several browsers at once slow each other down until tests time out.
+  test-part:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { part: [1, 2, 3, 4] }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -37,10 +41,18 @@ jobs:
       - run: npm ci
       # So that the tests of the script sandbox run instead of being skipped.
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: npm test
+      - run: npm test -- --shard=${{ matrix.part }}/4
         env:
           # Ubuntu runners do not allow the user namespaces Chrome's sandbox needs.
           CHROMIUM_NO_SANDBOX: 'true'
+
+  # One result over all parts, under the name that branch rules already require.
+  test:
+    needs: test-part
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.test-part.result }}" = success
 
   # Single sign-on against a real identity provider.
   sso:

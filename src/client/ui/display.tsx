@@ -3,7 +3,6 @@ import { Icon } from '../components/Icon';
 import { cx, IconButton } from './controls';
 
 export type Tone = 'ok' | 'warn' | 'bad' | 'info' | 'neutral';
-const TEXT: Record<Tone, string> = { ok: 'text-ok', warn: 'text-warn', bad: 'text-bad', info: 'text-info', neutral: 'text-muted' };
 const DOT: Record<Tone, string> = { ok: 'bg-ok-dot', warn: 'bg-warn-dot', bad: 'bg-bad-dot', info: 'bg-info-dot', neutral: 'bg-line-strong' };
 const SOFT: Record<Tone, string> = { ok: 'bg-ok-soft text-ok', warn: 'bg-warn-soft text-warn', bad: 'bg-bad-soft text-bad', info: 'bg-info-soft text-info', neutral: 'bg-surface text-fg' };
 
@@ -18,13 +17,27 @@ const STATUS: Record<string, [Tone, string?]> = {
 };
 export const statusLabel = (status: string) => STATUS[status]?.[1] ?? status.replace(/_/g, ' ');
 
-/** A coloured dot with the status in words, so the colour is never the only sign. */
+/** A pill with the status in words, so the colour is never the only sign. */
 export function StatusBadge({ status, className }: { status: string; className?: string }) {
   const tone = STATUS[status]?.[0] ?? 'neutral';
   return (
-    <span className={cx('inline-flex items-center gap-1.5 whitespace-nowrap text-sm font-medium', TEXT[tone], className)}>
-      <span className={cx('size-2 shrink-0 rounded-full', DOT[tone])} />{statusLabel(status)}
+    <span className={cx('inline-flex h-5 items-center gap-1.5 whitespace-nowrap rounded-full px-2 text-xs font-medium', tone === 'neutral' ? 'bg-hover text-fg' : SOFT[tone], className)}>
+      <span className={cx('size-1.5 shrink-0 rounded-full', tone === 'neutral' ? 'bg-muted' : DOT[tone])} />{statusLabel(status)}
     </span>
+  );
+}
+
+/** How many results there are of each kind: a bar in proportion, and the same in words. */
+export function ResultBar({ counts }: { counts: [string, number][] }) {
+  return (
+    <div className="space-y-2.5">
+      <div aria-hidden className="flex h-2 gap-0.5 overflow-hidden rounded-full">
+        {counts.map(([k, n]) => <span key={k} className={cx('min-w-1.5', DOT[STATUS[k]?.[0] ?? 'neutral'])} style={{ flexGrow: n }} />)}
+      </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+        {counts.map(([k, n]) => <span key={k} className="flex items-center gap-1.5"><b className="font-semibold tabular">{n}</b><StatusBadge status={k} /></span>)}
+      </div>
+    </div>
   );
 }
 
@@ -82,12 +95,12 @@ export const Loading = ({ what }: { what?: string }) => <p role="status" classNa
  */
 export function Table({ head, children, className }: { head: ReactNode[]; children: ReactNode; className?: string }) {
   return (
-    <table className={cx('block w-full text-left text-base md:table', className)}>
+    <Card className="px-4 py-1"><table className={cx('block w-full text-left text-base md:table', className)}>
       <thead className="hidden text-sm text-muted md:table-header-group">
         <tr>{head.map((h, i) => <th key={i} scope="col" className="border-b border-line py-2 pr-4 font-normal last:pr-0">{h}</th>)}</tr>
       </thead>
       <tbody className="block md:table-row-group">{children}</tbody>
-    </table>
+    </table></Card>
   );
 }
 export const Row = ({ className, ...rest }: ComponentProps<'tr'>) => (

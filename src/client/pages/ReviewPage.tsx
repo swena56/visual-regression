@@ -11,6 +11,7 @@ import { CaptureList, type Filters } from '../review/CaptureList';
 import { DecisionBar } from '../review/DecisionBar';
 import { DetailsPanel } from '../review/DetailsPanel';
 import {
+  asksForDecision,
   activeIndexLabel, buildGroups, canvasOf, clampScale, GROUP_H, groupKeyOf, ineligibleReason, isCurrentReference, isNewReference, MODES, PAGE, QUICK, ROW_H, sizeChange, statusOf,
   type Box, type CaptureDetail, type CaptureRow, type IgnoredArea, type Entry, type Fit, type Group, type MaskView, type Mode, type SortKey,
 } from '../review/model';
@@ -22,8 +23,10 @@ import { Stage } from '../review/Stage';
 import { PHONE_MODES, Toolbar } from '../review/Toolbar';
 import { cx, Button, EmptyState, IconButton, Menu, Notice, Sheet, StatusBadge, statusLabel } from '../ui';
 
-export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeRetry = false, navigate }: {
+export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeRetry = false, navigate, onDecided }: {
   initialRunId: string | null; navigate: Navigate;
+  /** Something was decided or promoted, so the number that waits has changed. */
+  onDecided: () => void;
   /** The open capture. On a phone, no capture means the list. */
   captureId: string | null;
   /** Opened from a run's "Review new screenshots": show the captures without a reference, all selected, ready to promote. */
@@ -40,7 +43,7 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeR
   const [viewport, setViewport] = useState('');
   const [minPct, setMinPct] = useState('');
   const [search, setSearch] = useState('');
-  const [sort, setSort] = usePersisted<SortKey>('vr.review.sort', 'project');
+  const [sort, setSort] = usePersisted<SortKey>('vr.review.sort', 'severity');
   const [offset, setOffset] = useState(0);
   const [rows, setRows] = useState<CaptureRow[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -50,6 +53,8 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeR
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  /** What the last decision replaced, until something is promoted or the page is left. */
+  const [undo, setUndo] = useState<{ text: string; decision: 'approved' | 'rejected'; before: { id: string; status: string; comment: string }[] } | null>(null);
   const [promote, setPromote] = useState<{ ids: string[]; approveFirst: boolean } | null>(null);
   const [settingsFor, setSettingsFor] = useState<CaptureRow | null>(null);
   const [uiPromptFor, setUiPromptFor] = useState<CaptureRow | null>(null);
@@ -303,7 +308,7 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeR
   const nextUnreviewed = (fromId: string | null, skip: Set<string>): string | null => {
     const start = fromId ? allOrder.findIndex((r) => r.id === fromId) : -1;
     const ordered = [...allOrder.slice(start + 1), ...allOrder.slice(0, start + 1)];
-    return ordered.find((r) => r.review_status === 'pending' && !r.aside && !skip.has(r.id))?.id ?? null;
+    return ordered.find((r) => r.review_status === 'pending' && asksForDecision(r) && !skip.has(r.id))?.id ?? null;
   };
   const advance = (skip: Set<string>) => {
     if (!guided || !showCapture) return;
@@ -333,7 +338,12 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeR
     try {
       await api('/api/captures/review', { body: { captureIds: ids, decision, comment, expected: Object.fromEntries(rows.filter((r) => ids.includes(r.id)).map((r) => [r.id, r.review_status])) } });
       setError(null);
-      setNotice(`${decision === 'approved' ? 'Approved' : 'Rejected'} ${plural(ids.length, 'capture')}`);
+      const text = `${decision === 'approved' ? 'Approved' : 'Rejected'} ${plural(ids.length, 'capture')}`;
+      setNotice(text);
+      // A promoted capture keeps its status, and of one outside this list the earlier decision is not known.
+      const before = targetRows.filter((r) => r.review_status !== 'promoted' && r.review_status !== decision).map((r) => ({ id: r.id, status: r.review_status, comment: r.review_comment }));
+      setUndo(before.length === ids.length ? { text, decision, before } : null);
+      onDecided();
       advance(new Set(ids));
       setSelected(new Set());
       void load();
@@ -342,6 +352,26 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeR
       setError(changed ? `Nothing was stored, because somebody else decided meanwhile: ${changed.map((c) => c.reason).join('; ')}. The list now shows their decision; decide again to replace it.` : (e as Error).message);
       if (changed) void load();
     }
+  };
+  /** Puts back what the last decision replaced, unless somebody else decided since. */
+  const undoDecision = async () => {
+    if (!undo) return;
+    const last = undo;
+    setUndo(null);
+    try {
+      const kinds = new Map<string, typeof last.before>();
+      for (const b of last.before) { const k = JSON.stringify([b.status, b.comment]); kinds.set(k, [...(kinds.get(k) ?? []), b]); }
+      for (const same of kinds.values()) {
+        await api('/api/captures/review', { body: { captureIds: same.map((b) => b.id), decision: same[0].status, comment: same[0].comment, expected: Object.fromEntries(same.map((b) => [b.id, last.decision])) } });
+      }
+      setError(null);
+      onDecided();
+      setNotice(`Undone: ${last.text.toLowerCase()}`);
+      if (showCapture) open(last.before[0].id);
+    } catch (e) {
+      setError(e instanceof ApiError && e.status === 409 ? 'This can no longer be undone, because somebody else decided meanwhile. The list now shows their decision.' : (e as Error).message);
+    }
+    void load();
   };
   const reject = async () => {
     if (!targetIds.length) return;
@@ -400,6 +430,7 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeR
         if (e.key === 'Escape') t.blur();
         return;
       }
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && undo && !drawing) { e.preventDefault(); void undoDecision(); return; }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const k = e.key;
       // Nothing is decided by accident while an area is being drawn.
@@ -440,7 +471,10 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeR
 
   useTitle(1, active && `${active.key}, ${active.viewport}`);
 
-  const reviewedVisible = visible.filter((r) => r.review_status !== 'pending').length;
+  const toDecide = visible.filter(asksForDecision);
+  const undecided = toDecide.filter((r) => r.review_status === 'pending').length;
+  // Approving alone leaves the reference as it is, so the same change comes back with the next run.
+  const toPromote = runId && undecided === 0 ? visible.filter((r) => r.review_status === 'approved' && !ineligibleReason(r) && !isCurrentReference(r) && (r.head_revision ?? 0) <= r.reference_revision) : [];
   const selectedOutside = selected.size - [...selected].filter((id) => byId.has(id)).length;
   const listW = wide ? listWidth : Math.min(listWidth, 264);
 
@@ -455,12 +489,13 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeR
   const messages = (error || notice) && (
     <div className="space-y-1 px-3 pt-2">
       {error && <Notice tone="bad" onDismiss={() => setError(null)}>{error}</Notice>}
-      {notice && !error && <Notice tone="ok" onDismiss={() => setNotice(null)}>{notice}</Notice>}
+      {notice && !error && <Notice tone="ok" action={undo?.text === notice && <Button size="sm" variant="link" className="text-current underline" title={phone ? undefined : 'Undo (Ctrl+Z)'} onClick={() => void undoDecision()}>Undo</Button>} onDismiss={() => setNotice(null)}>{notice}</Notice>}
     </div>
   );
   const decision = (
     <DecisionBar phone={phone} selected={selected.size} eligible={targetEligible.length} isNew={targetNew} blocked={targetBlocked} outside={Math.max(hiddenSelected, selectedOutside)}
-      info={!phone && <span>{visible.length - reviewedVisible === 0 ? 'Everything in this list is reviewed' : `${visible.length - reviewedVisible} left to review`}</span>}
+      info={toPromote.length > 0 ? <><span>All decided, not yet promoted.</span><Button size="sm" variant="link" onClick={() => setPromote({ ids: toPromote.map((r) => r.id), approveFirst: false })}>Promote {toPromote.length} approved</Button></>
+        : !phone && <span>{undecided ? `${undecided} left to decide` : 'Everything in this list is decided'}</span>}
       onClear={() => setSelected(new Set())} onReject={() => void reject()} onDefer={deferNext} onApprove={() => void decide('approved')} onPromote={openPromote} />
   );
   const size = active && sizeChange(active);
@@ -481,12 +516,12 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeR
     <div className={`flex h-full min-h-0 ${fullscreen ? 'fixed inset-0 z-40 bg-canvas' : 'relative'}`}>
       <h1 className="sr-only">Review</h1>
       {showList && (
-        <section aria-label="Captures" style={{ width: phone ? '100%' : listW }} className="flex shrink-0 flex-col">
+        <section aria-label="Captures" style={{ width: phone ? '100%' : listW }} className="flex shrink-0 flex-col bg-canvas">
           {phone && messages}
           <CaptureList filters={{ quick, viewport, minPct, sort, search }} onFilter={onFilter} searchRef={searchRef} listRef={listRef}
             viewports={[...new Set(['desktop', 'tablet', 'mobile', ...rows.map((r) => r.viewport), ...(viewport ? [viewport] : [])])]}
             onScroll={(scroll) => setListView((v) => ({ ...v, scroll }))} windowed={windowed} height={entries.height} rowsLoaded={loaded ? rows.length : null}
-            visible={visible} total={total} reviewed={reviewedVisible} runId={runId} onAllRuns={() => { clearTimeout(urlTimer.current); setRunId(null); navigate('/review'); }}
+            visible={visible} total={total} decided={toDecide.length - undecided} toDecide={toDecide.length} runId={runId} onAllRuns={() => { clearTimeout(urlTimer.current); setRunId(null); navigate('/review'); }}
             offset={offset} onOffset={setOffset} selected={selected} activeId={phone ? null : activeId} collapsed={collapsed} multiBrowser={multiBrowser}
             onToggleCollapsed={(key) => setCollapsed((c) => { const n = new Set(c); if (n.has(key)) n.delete(key); else n.add(key); return n; })}
             onToggleGroup={toggleGroup} onCheckbox={onCheckbox} onOpen={onRowClick} onSelectAll={selectAllEligible} />
@@ -500,22 +535,22 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeR
       )}
 
       {showCapture && (
-        <section aria-label="Comparison" className="flex min-w-0 flex-1 flex-col md:border-l md:border-line">
+        <section aria-label="Comparison" className="flex min-w-0 flex-1 flex-col bg-canvas md:border-l md:border-line">
           {/* Read out by screen readers: the result of an action, and which capture is open now. */}
           <p role="status" className="sr-only">{notice} {active && `${active.scenario_name}, ${active.key}, ${active.viewport}, ${statusLabel(statusOf(active))}, ${activeIndexLabel(allOrder, active.id)}`}</p>
           {messages}
 
           {active ? (
             <>
-              <header className="shrink-0 px-3 pt-1.5">
+              <header className="shrink-0 px-3 pb-1 pt-2">
                 <div className="flex items-center gap-x-3 gap-y-1">
                   {phone && <IconButton icon="chevronLeft" label="Back to the list" onClick={() => navigate(`/review${runId ? `?runId=${runId}` : ''}`)} className="-ml-2" />}
                   <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3">
-                    {/* The checkpoint stays readable; a long scenario name gives way. On a phone they take a line each. */}
-                    <h2 className={cx('min-w-0 max-w-full', phone ? 'flex-1 leading-tight' : 'flex whitespace-pre text-base')} title={`${active.scenario_name} / ${active.key}`}>
-                      <span className={cx('min-w-0 truncate text-muted', phone && 'block text-xs')}>{active.scenario_name}</span>
-                      <span className={cx('text-muted', phone && 'sr-only')}> / </span>
-                      <span className={cx('truncate font-semibold', phone ? 'block' : 'max-w-[75%] shrink-0')}>{active.key}</span>
+                    {/* A line each, so a long scenario name never costs the checkpoint its room. */}
+                    <h2 className={cx('min-w-0 max-w-full leading-tight', phone && 'flex-1')} title={`${active.scenario_name} / ${active.key}`}>
+                      <span className="block truncate text-xs text-muted">{active.scenario_name}</span>
+                      <span className="sr-only"> / </span>
+                      <span className="block truncate font-semibold md:text-lg">{active.key}</span>
                     </h2>
                     {!phone && facts}
                   </div>
@@ -596,6 +631,8 @@ export function ReviewPage({ initialRunId, captureId, selectNew = false, beforeR
           onDone={(n, ids) => {
             setPromote(null);
             setSelected(new Set());
+            setUndo(null);
+            onDecided();
             setNotice(`Promoted ${plural(n, 'reference')}`);
             advance(new Set(ids));
             void load();

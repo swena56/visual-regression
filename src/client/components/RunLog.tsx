@@ -15,7 +15,7 @@ export function RunLog({ lines, names, connection }: { lines: RunEvent[]; names:
         <h2 className="font-semibold">Log{connection && <span className="ml-2 text-sm font-normal text-muted">{connection === 'live' ? 'live' : connection === 'polling' ? 'updated every few seconds' : 'connecting…'}</span>}</h2>
         <Check checked={follow} onChange={(e) => setFollow(e.target.checked)} label="Follow" className="text-sm" />
       </div>
-      <ol ref={box} tabIndex={0} aria-label="Log lines" className="max-h-80 overflow-auto rounded-md border border-line p-2 text-sm"
+      <ol ref={box} tabIndex={0} aria-label="Log lines" className="max-h-80 overflow-auto rounded-md border border-line bg-canvas p-2 text-sm"
         onWheel={(e) => { if (e.deltaY < 0) setFollow(false); }}>
         {lines.length === 0 && <li className="text-muted">Nothing yet</li>}
         {lines.map((l) => (

@@ -4,7 +4,7 @@ import { Check, Dialog, Input } from '../ui';
 const SHORTCUTS: [string, string][] = [
   ['j / ↓', 'Next capture'], ['k / ↑', 'Previous capture'], ['Shift + j / k', 'Extend selection while moving'],
   ['x', 'Select or deselect the active capture'], ['Shift + click', 'Select a range of captures'], ['/', 'Search captures'],
-  ['a', 'Approve change'], ['r', 'Reject change (asks for a comment)'], ['d', 'Defer: move to next unreviewed'],
+  ['a', 'Approve change'], ['r', 'Reject change (asks for a comment)'], ['d', 'Defer: move to next unreviewed'], ['Ctrl + z', 'Undo the last approval or rejection'],
   ['p', 'Promote to reference (Enter confirms in the dialog)'], ['Shift + p', 'Approve and promote'],
   ['1 – 8', 'Comparison mode (1 side, 2 three-panel, 3 overlay, 4 slider, 5 blink, 6 highlights, 7 current, 8 reference)'],
   ['m', 'Cycle comparison mode'],

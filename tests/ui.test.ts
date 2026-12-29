@@ -218,6 +218,103 @@ describe('web UI', () => {
     await page.waitForFunction((n) => document.body.innerText.includes(`${n} checkpoint`), { timeout: 15_000 }, pendingLatest);
   });
 
+  it('shows how much waits for review in the navigation, and how each scenario did in the last run', async () => {
+    await page.goto(`${API}/#/dashboard`);
+    const waiting = (await api<any>('GET', '/api/dashboard')).projects.reduce((n: number, p: any) => n + p.pending_review, 0);
+    expect(waiting).toBeGreaterThan(0);
+    await page.waitForSelector(`::-p-xpath(//nav//button[normalize-space()="Review${waiting} waiting"])`, { timeout: 15_000 });
+
+    const project = (await api<any[]>('GET', '/api/projects')).find((p) => p.name === 'Demo Shop');
+    await page.goto(`${API}/#/projects?id=${project.id}`);
+    // Most of its checkpoints have no reference yet, which weighs more than the one that passed.
+    await page.waitForFunction(() => /missing reference/.test(document.querySelector('tbody')?.textContent ?? ''), { timeout: 15_000 });
+  });
+
+  it('takes back an approval with Ctrl+Z or Undo, and offers to promote what was approved once all is decided', async () => {
+    const captures = async () => (await api<any>('GET', `/api/captures?runId=${firstRunId}&limit=100`)).items as any[];
+    const status = async (id: string) => (await captures()).find((c) => c.id === id).review_status;
+    const waiting = (await captures()).filter((c) => c.review_status === 'pending' && c.status === 'missing_reference').map((c) => c.id as string);
+    const id = waiting[0];
+    const undo = '::-p-xpath(//section[@aria-label="Comparison"]//button[normalize-space()="Undo"])';
+    await page.goto(`${API}/#/review?runId=${firstRunId}&capture=${id}`, { waitUntil: 'domcontentloaded' });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    for (const back of ['key', 'button']) {
+      await page.waitForFunction((c) => location.hash.includes(c) && document.querySelector('main h2'), { timeout: 15_000 }, id);
+      await page.keyboard.press('a');
+      const button = await page.waitForSelector(undo, { timeout: 15_000 });
+      expect(await status(id)).toBe('approved');
+      if (back === 'key') { await page.keyboard.down('Control'); await page.keyboard.press('z'); await page.keyboard.up('Control'); } else await button!.click();
+      await waitFor(async () => (await status(id)) === 'pending', 10_000, `the ${back} did not undo the approval`);
+      // The capture is open again, and there is nothing more to undo.
+      await page.waitForSelector(undo, { hidden: true });
+      await waitFor(() => page.evaluate((c) => !!document.querySelector(`[data-capture="${c}"] [aria-current]`), id), 10_000, 'undo did not go back to the capture');
+    }
+
+    await api('POST', '/api/captures/review', { captureIds: waiting, decision: 'approved' });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.locator(`::-p-xpath(//button[normalize-space()="Promote ${waiting.length} approved"])`).click();
+    await page.waitForFunction((n) => document.querySelector('[role="dialog"]')?.textContent?.includes(`Promote ${n} reference`), { timeout: 15_000 }, waiting.length);
+    await page.keyboard.press('Escape');
+    await api('POST', '/api/captures/review', { captureIds: waiting, decision: 'pending' });
+  });
+
+  it('opens on the dashboard, finds projects and runs with Ctrl+K, and remembers the environment', async () => {
+    const other = await api<{ id: string }>('POST', '/api/projects', { name: 'Two places', settings: { environments: { alpha: { baseUrl: 'http://127.0.0.1:1' }, beta: { baseUrl: 'http://127.0.0.1:2' } } } });
+    await api('POST', `/api/projects/${other.id}/scenarios`, { name: 'Two places', scriptPath: 'demo-shop.mjs', tags: [], viewports: ['desktop'] });
+    const p = await openAt(1440);
+    await p.goto(`${API}/`, { waitUntil: 'domcontentloaded' });
+    await p.waitForSelector('::-p-xpath(//h1[normalize-space()="Dashboard"])', { timeout: 15_000 });
+    await p.waitForSelector('::-p-xpath(//button[normalize-space()="Start the first run"])');
+
+    const jump = async (words: string, first: RegExp) => {
+      await p.keyboard.down('Control'); await p.keyboard.press('k'); await p.keyboard.up('Control');
+      await p.waitForSelector('[role="combobox"]');
+      await p.keyboard.type(words);
+      await p.waitForFunction((r) => new RegExp(r).test(document.querySelector('[role="option"][aria-selected="true"]')?.textContent ?? ''), { timeout: 10_000 }, first.source);
+      await p.keyboard.press('Enter');
+    };
+    await jump('places two', /^Two places/);
+    await p.waitForFunction((id) => location.hash === `#/projects?id=${id}`, {}, other.id);
+    await p.waitForSelector('select[aria-label="Environment"]');
+    await p.select('select[aria-label="Environment"]', 'beta');
+    await p.reload({ waitUntil: 'domcontentloaded' });
+    await p.waitForSelector('select[aria-label="Environment"]');
+    expect(await p.$eval('select[aria-label="Environment"]', (el) => (el as HTMLSelectElement).value)).toBe('beta');
+
+    await jump('run demo shop', /^Run of Demo Shop/);
+    await p.waitForFunction(() => location.hash.startsWith('#/runs?id='));
+    await p.waitForSelector('select[aria-label="Project"] option:nth-child(3)');
+    await p.select('select[aria-label="Project"]', other.id);
+    await p.waitForFunction(() => /No runs yet/.test(document.querySelector('main')?.textContent ?? ''), { timeout: 10_000 });
+    await p.browserContext().close();
+    await api('DELETE', `/api/projects/${other.id}`, { name: 'Two places' });
+  });
+
+  it('zooms at the pointer, also from an image that is narrower than its pane', async () => {
+    const mobile = (await api<any>('GET', `/api/captures?runId=${firstRunId}`)).items.find((c: any) => c.viewport === 'mobile' && c.key === 'login-form');
+    const p = await openAt(1440);
+    await p.goto(`${API}/#/review?runId=${firstRunId}&capture=${mobile.id}`);
+    const img = await p.waitForSelector('[data-scroller] img');
+    await p.waitForFunction((el) => (el as HTMLImageElement).complete && el!.getBoundingClientRect().width > 50, {}, img);
+    const pane = (await (await p.$('[data-scroller]'))!.boundingBox())!;
+    const before = (await img!.boundingBox())!;
+    expect(Math.abs((before.x + before.width / 2) - (pane.x + pane.width / 2)), 'in the middle').toBeLessThan(3);
+
+    // Far enough from the edges that the pane can scroll the point back under the pointer.
+    const at = { x: pane.x + pane.width / 2, y: pane.y + pane.height / 2 };
+    const under = (b: { x: number; y: number; width: number; height: number }) => ({ x: (at.x - b.x) / b.width, y: (at.y - b.y) / b.height });
+    const [from, start] = [under(before), before.width];
+    await p.mouse.move(at.x, at.y);
+    for (let i = 0; i < 12; i++) await p.mouse.wheel({ deltaY: -200 });
+    await p.waitForFunction((el, w) => el!.getBoundingClientRect().width > w, { timeout: 10_000 }, img, pane.width * 1.2);
+    await new Promise((r) => setTimeout(r, 300));
+    const after = (await img!.boundingBox())!;
+    expect(after.width).toBeGreaterThan(start);
+    expect(Math.abs(under(after).x - from.x)).toBeLessThan(0.02);
+    expect(Math.abs(under(after).y - from.y)).toBeLessThan(0.02);
+    await p.close();
+  });
+
   it('explains mistakes when creating a project, clears them once fixed, and saves repeatability settings', async () => {
     const press = (label: string) => page.evaluate((l) => {
       const b = [...document.querySelectorAll('button')].find((x) => x.textContent?.trim().endsWith(l));
@@ -285,7 +382,8 @@ describe('web UI', () => {
     await press('Review 4 new screenshots');
     await shows('applies to 4 selected');
     await press('Promote to reference');
-    await page.waitForSelector('[role="dialog"]');
+    // Enter does nothing until the list is there: nobody confirms what they have not seen.
+    await shows('4 to promote');
     await page.keyboard.press('Enter');
     await shows('Promoted 4 references');
 

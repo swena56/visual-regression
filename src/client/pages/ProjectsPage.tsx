@@ -8,15 +8,17 @@ import type { ProjectSummary } from '../projects/types';
 import { Button, cx, EmptyState, Loading, Notice } from '../ui';
 
 /** The list of projects next to the open one. On a phone, one or the other. */
-export function ProjectsPage({ navigate, initialProjectId = null, initialScenarioId = null, tab = null }: {
+export function ProjectsPage({ navigate, initialProjectId = null, initialScenarioId = null, tab = null, create = false }: {
   navigate: Navigate; initialProjectId?: string | null; initialScenarioId?: string | null; tab?: string | null;
+  /** Open the form for a new project at once. */
+  create?: boolean;
 }) {
   const phone = useIsPhone();
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
   const [archived, setArchived] = useState<ProjectSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState(create);
   const selected = initialProjectId ?? (phone ? null : projects?.[0]?.id ?? null);
 
   const load = () => api<ProjectSummary[]>('/api/projects').then(setProjects).catch((e) => setError(String(e.message)));
@@ -63,7 +65,7 @@ export function ProjectsPage({ navigate, initialProjectId = null, initialScenari
   return (
     <div className="flex h-full">
       {(!phone || !selected) && (
-        <section aria-label="Projects" className="flex w-full shrink-0 flex-col border-line md:w-52 md:border-r xl:w-60">
+        <section aria-label="Projects" className="flex w-full shrink-0 flex-col border-line bg-canvas md:w-52 md:border-r xl:w-60">
           <header className="flex items-center justify-between gap-1 py-2 pl-4 pr-2"><h2 className="font-semibold">Projects</h2><span className="flex">{importButton}</span></header>
           <div className="px-2 pb-2"><Button icon="plus" onClick={() => setCreating(true)} className="w-full">New project</Button></div>
           {phone && <div className="px-2">{problem}</div>}
@@ -97,7 +99,7 @@ export function ProjectsPage({ navigate, initialProjectId = null, initialScenari
           )}
         </section>
       )}
-      {creating && <NewProjectDialog onClose={() => setCreating(false)} onCreated={async (id) => { setCreating(false); await load(); select(id); }} />}
+      {creating && <NewProjectDialog onClose={() => { setCreating(false); if (create) navigate('/projects', { replace: true }); }} onCreated={async (id) => { setCreating(false); await load(); select(id); }} />}
     </div>
   );
 }

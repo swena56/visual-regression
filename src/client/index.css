@@ -18,6 +18,8 @@
    * Greys and one blue; green, amber and red only say something about a result.
    * Every text colour keeps a contrast of 4.5:1 on every surface it is used on.
    */
+  /* The page lies under everything; cards, panes and bars on it are canvas. */
+  --color-page: #f4f5f7;
   --color-canvas: #ffffff;
   --color-surface: #f7f7f8;
   --color-raised: #ffffff;
@@ -41,7 +43,8 @@
   html { color-scheme: light; }
   html.dark {
     color-scheme: dark;
-    --color-canvas: #111113;
+    --color-page: #0b0b0d;
+    --color-canvas: #131316;
     --color-surface: #18181b;
     --color-raised: #1f1f23;
     --color-hover: #2a2a2f;

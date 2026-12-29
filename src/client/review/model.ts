@@ -85,14 +85,17 @@ export const QUICK: { id: string; label: string; query: Record<string, string> }
   { id: 'passed', label: 'Passed', query: { status: 'passed' } },
 ];
 
-export const GROUP_H = 32;
-export const ROW_H = 64;
+export const GROUP_H = 48;
+export const ROW_H = 60;
 export const PAGE = 500;
 
 export const clampScale = (s: number) => Math.min(16, Math.max(0.05, s));
 /** By component, the same header on many pages is one group; captures without a known component keep one per checkpoint. */
 export const groupKeyOf = (r: CaptureRow, sort: SortKey) => (sort === 'component' && r.component ? `component|${r.project_id}|${r.component}` : `${r.scenario_id}|${r.key}`);
 const VP_ORDER: Record<string, number> = { desktop: 0, tablet: 1, mobile: 2 };
+
+/** Whether a person has to look at it, now or before: a match with its reference settles itself. */
+export const asksForDecision = (r: CaptureRow) => r.status !== 'passed' && !r.aside && !r.superseded;
 
 /** Why a capture cannot be promoted, or null when it can. Mirrors the server's preview rules for display only. */
 export function ineligibleReason(r: CaptureRow): string | null {

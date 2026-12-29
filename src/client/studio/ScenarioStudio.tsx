@@ -8,7 +8,7 @@ import { setEnvNames } from '../lib/editorEnv';
 import { plural } from '../lib/format';
 import { useModal } from '../lib/modal';
 import { useIsPhone, usePersisted, useTitle } from '../lib/prefs';
-import { Button, Check, EmptyState, Field, IconButton, Input, Loading, Menu, Notice, Popover, Segmented, Sheet, type MenuEntry } from '../ui';
+import { Button, Check, cx, EmptyState, Field, IconButton, Input, Loading, Menu, Notice, Popover, Segmented, Sheet, type MenuEntry } from '../ui';
 import { expandGroups, linkKeyCollisions, specProblems, uniqueCheckpointKey, withUniqueCheckpointKeys, type Step, type StepType } from '../../shared/steps';
 import { AddStep } from './AddStep';
 import { CodePanel } from './CodePanel';
@@ -544,6 +544,27 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged }: {
     </div>
   ) : null;
 
+  /** What belongs to the scenario and not to a step. */
+  const details = spec && (
+    <div className="grid gap-3 sm:max-md:grid-cols-2">
+      <Field label="Name" error={generalProblem('name').join('; ')}><Input value={spec.name} invalid={generalProblem('name').length > 0} onChange={(e) => update((s) => ({ ...s, name: e.target.value }), 'name')} /></Field>
+      <Field label="Tags, separated by commas" error={generalProblem('tags').join('; ')}>
+        <Input value={spec.tags.join(', ')} invalid={generalProblem('tags').length > 0} onChange={(e) => update((s) => ({ ...s, tags: e.target.value.split(',').map((t) => t.trim()).filter(Boolean) }), 'tags')} />
+      </Field>
+      <fieldset className="sm:max-md:col-span-2"><legend className="mb-1 text-sm text-muted">Viewports</legend>
+        <div className="flex flex-wrap gap-x-4 gap-y-1">
+          {Object.keys(project.viewports).map((v) => {
+            const checked = spec.viewports.includes(v);
+            const last = checked && spec.viewports.length === 1;
+            return <Check key={v} label={v} disabled={last} title={last ? 'A scenario needs at least one viewport' : undefined} checked={checked}
+              onChange={(e) => update((s) => ({ ...s, viewports: e.target.checked ? [...s.viewports, v] : s.viewports.filter((x) => x !== v) }))} />;
+          })}
+        </div>
+        {[...generalProblem('viewports'), ...otherGeneral.map((g) => `${g.field}: ${g.message}`)].map((m) => <p key={m} className="text-sm text-bad">{m}</p>)}
+      </fieldset>
+    </div>
+  );
+
   return (
     <div ref={rootRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={`Scenario ${scenario.name}`} className="fixed inset-0 z-40 flex flex-col bg-canvas outline-none">
       {debugging && spec && (
@@ -634,40 +655,31 @@ export function ScenarioStudio({ scenario, project, onClose, onChanged }: {
       {building && spec && (
         <>
           <div className="flex min-h-0 flex-1">
-            <section aria-label="Steps" className="flex min-w-0 flex-1 flex-col">
+            <section aria-label="Steps" className="flex min-w-0 flex-1 flex-col bg-page">
               <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 pt-2">
                 <AddStep onAdd={(type) => { addStep(type); listRef.current?.focus(); }} buttonBox={addRef} />
-                <Button variant="ghost" aria-expanded={showDetails} onClick={() => setDetailsOpen(!showDetails)} className="min-w-0 shrink text-muted" title="Name, tags and viewports">
+                {phone && <Button variant="ghost" aria-expanded={showDetails} onClick={() => setDetailsOpen(!showDetails)} className="min-w-0 shrink text-muted" title="Name, tags and viewports">
                   <Icon name={showDetails ? 'chevronDown' : 'chevronRight'} size={14} />
                   <span className="truncate">{[spec.viewports.join(', '), ...spec.tags.map((t) => `#${t}`)].filter(Boolean).join(' · ') || 'Name, tags and viewports'}</span>
-                </Button>
+                </Button>}
+                {/* A larger screen shows them beside the steps while no step is chosen. */}
+                {!phone && <Button variant="ghost" className="text-muted" aria-pressed={!settings} onClick={() => { setSelIds([]); setFocusId(null); }}>Scenario settings</Button>}
                 {!phone && <Popover className="ml-auto" iconOnly="keyboard" label="Keyboard shortcuts" panel={() => <ul className="space-y-1 p-3 text-sm">{SHORTCUTS.split(' · ').map((s) => <li key={s}>{s}</li>)}<li className="text-muted">Placeholders: {'{{baseUrl}}'}, {'{{env.NAME}}'}</li></ul>} />}
               </div>
-              {showDetails && (
-                <div className="mx-3 mt-2 grid shrink-0 gap-3 rounded-lg bg-surface p-3 sm:grid-cols-2">
-                  <Field label="Name" error={generalProblem('name').join('; ')}><Input value={spec.name} invalid={generalProblem('name').length > 0} onChange={(e) => update((s) => ({ ...s, name: e.target.value }), 'name')} /></Field>
-                  <Field label="Tags, separated by commas" error={generalProblem('tags').join('; ')}>
-                    <Input value={spec.tags.join(', ')} invalid={generalProblem('tags').length > 0} onChange={(e) => update((s) => ({ ...s, tags: e.target.value.split(',').map((t) => t.trim()).filter(Boolean) }), 'tags')} />
-                  </Field>
-                  <fieldset className="sm:col-span-2"><legend className="mb-1 text-sm text-muted">Viewports</legend>
-                    <div className="flex flex-wrap gap-x-4 gap-y-1">
-                      {Object.keys(project.viewports).map((v) => {
-                        const checked = spec.viewports.includes(v);
-                        const last = checked && spec.viewports.length === 1;
-                        return <Check key={v} label={v} disabled={last} title={last ? 'A scenario needs at least one viewport' : undefined} checked={checked}
-                          onChange={(e) => update((s) => ({ ...s, viewports: e.target.checked ? [...s.viewports, v] : s.viewports.filter((x) => x !== v) }))} />;
-                      })}
-                    </div>
-                    {[...generalProblem('viewports'), ...otherGeneral.map((g) => `${g.field}: ${g.message}`)].map((m) => <p key={m} className="text-sm text-bad">{m}</p>)}
-                  </fieldset>
-                </div>
-              )}
+              {phone && showDetails && <div className="mx-3 mt-2 shrink-0 rounded-lg border border-line bg-canvas p-3">{details}</div>}
               <StepList listRef={listRef} steps={steps} selected={selSet} focusId={focusId} problems={problems?.steps} onKeyDown={onListKey} onClickRow={clickRow} onMoveTo={moveTo}
                 onMove={(dir, i) => { const id = idOf(steps[i]); moveBy(dir, [i]); selectOnly(id); }} onDuplicate={(i) => duplicateSteps([i])} onToggle={(i) => toggleDisabled([i])} onRemove={(i) => removeSteps([i])} />
             </section>
             {!phone && (
-              <aside aria-label="Step settings" className="w-80 shrink-0 overflow-auto border-l border-line p-4 xl:w-[28rem]">
-                {settings ?? <p className="text-sm text-muted">Choose a step to edit its settings.</p>}
+              <aside aria-label="Step settings" className="w-80 shrink-0 overflow-auto border-l border-line bg-canvas p-4 xl:w-96">
+                {(!settings || (problems?.general.length ?? 0) > 0) && (
+                  <section aria-label="Scenario settings" className={cx(settings && 'mb-5 border-b border-line pb-5')}>
+                    <h2 className="mb-3 font-semibold">Scenario settings</h2>
+                    {details}
+                    {!settings && <p className="mt-5 text-sm text-muted">Choose a step to edit its settings.</p>}
+                  </section>
+                )}
+                {settings}
               </aside>
             )}
             {phone && formOpen && settings && <Sheet title="Step settings" onClose={() => setFormOpen(false)}><div className="p-4">{settings}</div></Sheet>}

@@ -57,7 +57,7 @@ export function useHashRoute(): { path: string; params: URLSearchParams; navigat
   const read = () => {
     const raw = window.location.hash.replace(/^#\/?/, '');
     const [path, query = ''] = raw.split('?');
-    return { path: path || 'projects', params: new URLSearchParams(query) };
+    return { path: path || 'dashboard', params: new URLSearchParams(query) };
   };
   const [state, setState] = useState(read);
   useEffect(() => {

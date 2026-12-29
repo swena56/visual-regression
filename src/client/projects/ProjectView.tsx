@@ -7,13 +7,14 @@ import { SecretVariables } from '../components/SecretVariables';
 import { api, ApiError } from '../lib/api';
 import { plural } from '../lib/format';
 import { useTitle, type Navigate } from '../lib/prefs';
-import { Button, Cell, Check, EmptyState, Field, Input, Loading, Menu, Notice, PageHeader, Popover, Row, Select, Table, TabPanel, Tabs } from '../ui';
+import { Button, Cell, Check, EmptyState, Field, Input, Loading, Menu, Notice, PageHeader, Popover, Row, Select, StatusBadge, Table, TabPanel, Tabs } from '../ui';
 import { NewScenarioDialog } from './NewScenarioDialog';
 import { StartWithDialog } from './StartWithDialog';
 import { ProjectInsights } from './ProjectInsights';
 import { SetupChecklist } from './SetupChecklist';
 import { ProjectSettings } from './ProjectSettings';
 import type { ProjectDetail } from './types';
+import { useLastResults } from './lastResults';
 
 // The studio is large; load it only when a scenario is opened.
 const ScenarioStudio = lazy(() => import('../studio/ScenarioStudio').then((m) => ({ default: m.ScenarioStudio })));
@@ -29,12 +30,15 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
 }) {
   const tab: Tab = TABS.find((t) => t.id === wanted)?.id ?? 'scenarios';
   const [project, setProject] = useState<ProjectDetail | null>(null);
+  const results = useLastResults(projectId);
   const [editing, setEditing] = useState<ScenarioRef | null>(null);
   const [starting, setStarting] = useState<ScenarioRef | null>(null);
   const [adding, setAdding] = useState(false);
   /** Null until the user opens or closes the form: an empty project shows it from the start. */
   const [pagesOpen, setPagesOpen] = useState<boolean | null>(null);
   const [env, setEnv] = useState('');
+  // The one chosen last, so that nobody runs against the wrong site after coming back.
+  const envKey = `vr.env.${projectId}`;
   const [viewports, setViewports] = useState<string[]>([]);
   const [preview, setPreview] = useState('');
   const [busy, setBusy] = useState(false);
@@ -42,9 +46,10 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
 
   const load = useCallback(() => api<ProjectDetail>(`/api/projects/${projectId}`).then((p) => {
     setProject(p);
-    setEnv((cur) => cur || Object.keys(p.settings.environments)[0] || '');
+    const names = Object.keys(p.settings.environments);
+    setEnv((cur) => [cur, localStorage.getItem(envKey) ?? ''].find((n) => names.includes(n)) ?? names[0] ?? '');
     setViewports((cur) => (cur.length ? cur : Object.keys(p.settings.viewports)));
-  }).catch((e) => onError(e.message)), [projectId, onError]);
+  }).catch((e) => onError(e.message)), [projectId, envKey, onError]);
   useEffect(() => { void load(); }, [load]);
   // A link such as #/projects?id=…&scenario=… (from the Review page) opens that scenario's studio once the project loads.
   useEffect(() => {
@@ -142,7 +147,7 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
         <>
           {!empty && (
             <>
-              <Select aria-label="Environment" value={env} onChange={(e) => setEnv(e.target.value)} className="max-w-56 md:max-w-40 lg:max-w-56">
+              <Select aria-label="Environment" value={env} onChange={(e) => { setEnv(e.target.value); localStorage.setItem(envKey, e.target.value); }} className="max-w-56 md:max-w-40 lg:max-w-56">
                 {environments.map(([k, v]) => <option key={k} value={k}>{k} ({v.baseUrl.replace(/^https?:\/\//, '')})</option>)}
               </Select>
               <Popover label="Viewports" panel={() => (
@@ -187,10 +192,13 @@ export function ProjectView({ projectId, navigate, tab: wanted, onBack, onError,
         {empty ? (
           <EmptyState title="No scenarios yet">Add pages to capture them as they are, or add a scenario to click, type or sign in first.</EmptyState>
         ) : (
-          <Table head={['Name', 'Tags', 'Viewports', <span key="a" className="sr-only">Actions</span>]}>
+          <Table head={['Name', 'Last run', 'Tags', 'Viewports', <span key="a" className="sr-only">Actions</span>]}>
             {project.scenarios.map((s) => (
               <Row key={s.id}>
-                <Cell><button onClick={() => setEditing(s)} className="text-left font-medium hover:underline" title={s.script_path}>{s.name}</button>{s.start_group && <span className="block text-sm text-muted">starts with {s.start_group}</span>}</Cell>
+                <Cell><button onClick={() => setEditing(s)} className="ctl text-left font-medium hover:underline" title={s.script_path}>{s.name}</button>{s.start_group && <span className="block text-sm text-muted">starts with {s.start_group}</span>}</Cell>
+                <Cell label="Last run">{results && (results.of.has(s.id)
+                  ? <button onClick={() => navigate(`/runs?id=${results.runId}`)} title="Open the last run" className="ctl inline-flex items-center"><StatusBadge status={results.of.get(s.id)!} /></button>
+                  : <span className="text-sm text-muted" title="The last run of this project did not include it">not included</span>)}</Cell>
                 <Cell label={s.tags.length ? 'Tags' : undefined} className="text-muted">{s.tags.join(', ')}</Cell>
                 <Cell label="Viewports" className="text-muted">{s.viewports.join(', ')}</Cell>
                 <Cell className="md:w-px">

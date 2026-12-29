@@ -8,6 +8,7 @@ import { promoteCaptures } from '../src/server/services/references.js';
 import { withDefaults } from '../src/server/routes/schemas.js';
 import { createRun } from '../src/server/services/runs.js';
 import { ScenarioStepsSchema } from '../src/shared/steps.js';
+import { freePort } from './helpers/pg.js';
 import { ensureClientBuilt, startLive, type Live } from './helpers/live.js';
 
 let live: Live, browser: Browser, page: Page, base: string, axe: string;
@@ -385,6 +386,59 @@ describe('explanations in the browser', () => {
     await page.locator('textarea[name="allowedHosts"]').fill('not a host');
     await press('Save settings');
     await shows('use a host name');
+  });
+
+  it('helps to set a project up: addresses, pages, sign-ins, and what is left to do', async () => {
+    const site = live.app.server.address() as { port: number };
+    const settings = (await live.db.query('SELECT settings FROM projects WHERE id = $1', [live.projectId])).rows[0].settings;
+    // This server's own pages serve as a site that answers.
+    const id = (await live.db.query('INSERT INTO projects (name, settings) VALUES ($1, $2) RETURNING id', ['Fresh', { ...settings, network: { mode: 'open', allowedHosts: [] }, testData: undefined, environments: { test: { baseUrl: `http://127.0.0.1:${site.port}` } },
+      authProfiles: { staff: { kind: 'form', loginUrl: '/', usernameSelector: '#u', passwordSelector: '#p', username: 'u', passwordCipher: 'v1:a:b:c' } } }])).rows[0].id;
+    await go(`projects?id=${id}`);
+    await shows('Setup: 1 of 5 done');
+    await press('Find pages');
+    await shows('Found no other pages.');
+    await scan('a new project');
+    const phone = await open(390);
+    await go(`projects?id=${id}`, phone);
+    await shows('Setup: 1 of 5 done', phone);
+    await scan('a new project on a phone', phone);
+    await phone.browserContext().close();
+    await press('Add a schedule');
+    await page.waitForFunction(() => location.hash === '#/dashboard');
+    await page.locator('::-p-xpath(//button[contains(., "No schedule")])').click();
+    await shows('Add a schedule to run this project regularly');
+    await go(`projects?id=${id}`);
+    await shows('Setup: 1 of 5 done');
+    await press('Hide');
+    await page.waitForFunction(() => !document.body.innerText.includes('Setup: '));
+
+    await go(`projects?id=${id}&tab=settings`);
+    await press('Check address');
+    await shows('The site opened');
+    await page.locator('[aria-label="Address of test"]').fill(`http://localhost:${await freePort()}`);
+    await page.waitForFunction(() => !document.body.innerText.includes('The site opened'));
+    await press('Check address');
+    await shows('This address means the machine or container');
+    await page.locator('textarea[name="previewHosts"]').fill('*.preview.example.com');
+    await scan('a checked address');
+    await press('Save settings');
+    await shows('Saved');
+    expect((await live.db.query('SELECT settings FROM projects WHERE id = $1', [id])).rows[0].settings.previewHosts).toEqual(['*.preview.example.com']);
+
+    await go(`projects?id=${id}&tab=access`);
+    await shows('Check sign-in');
+    await scan('sign-in profiles');
+  });
+
+  it('says what to do about a failure, on the run and in the diagnostics', async () => {
+    const item = (await live.db.query('SELECT id FROM run_items WHERE run_id = $1 LIMIT 1', [failed])).rows[0].id;
+    await live.db.query(`UPDATE run_items SET error = 'net::ERR_CERT_AUTHORITY_INVALID at https://shop.test/' WHERE id = $1`, [item]);
+    for (const route of [`runs?id=${failed}`, `diagnostics?item=${item}`]) {
+      await go(route);
+      await shows('What to do: The certificate of shop.test is not trusted');
+      await scan(route.split('?')[0]);
+    }
   });
 
   it('had no accessibility problems, sideways scrolling or page errors along the way', () => {

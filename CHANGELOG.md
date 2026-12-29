@@ -9,6 +9,7 @@ Runs that recover or say why not, and references that nothing can replace by acc
 - Ten clear states for a scenario run, with a new result `timed_out`, a live log, and a **Monitor** page for workers and the queue.
 - A **Diagnostics** page for every scenario run: pictures before each step, console, requests, HTML, resources, and what is different from the last time it worked.
 - Unstable pages keep the frames that differ and get advice on the cause.
+- `./run.sh` starts on a machine with one processor. Docker used to refuse the worker, whose default is two.
 - **Check address** when a project is created and in its settings, with the browser that will test it.
 - Failures say what to do: certificate, unknown host, nothing listening, slow page, missing element, blocked host, expired sign-in. The recorder says why a page did not open.
 - A run whose site cannot be reached stops after two scenario runs instead of trying every one.
@@ -27,6 +28,19 @@ Runs that recover or say why not, and references that nothing can replace by acc
 - Reference images are checked before they are used and once a day (`npm run verify`). Reviewers no longer overwrite each other without noticing.
 - Tokens limited to projects. `Idempotency-Key` for starting runs. `vr-ci.mjs` rides out a restart of the server.
 - `actions.step()`, `waitForHidden` and `waitForExpression` for scripts.
+
+**The interface**
+
+- The navigation is grouped, and shows how many checkpoints wait for review.
+- Review starts with the most severe change; what passed comes last. Progress counts only captures that need a decision, and the next one after a decision is never one that passed. The sidebar is narrow there, which leaves more room for the images.
+- A project lists how each scenario did in its last run.
+- A run shows its results in proportion, and takes one line for a scenario that worked.
+- **Undo** (`Ctrl+Z`) takes back the last approval or rejection.
+- When a run is decided, Review offers to promote what was approved. Approving alone leaves the reference as it is.
+- **Jump to…** (`Ctrl+K`) finds projects and recent runs, not only pages.
+- The app opens on the Dashboard. A project without runs says there what to do next.
+- A project remembers the environment chosen last, in this browser. The list of runs can show one project.
+- In the scenario editor each step shows its kind, and the name, tags and viewports are next to the steps.
 
 **Fixed**
 

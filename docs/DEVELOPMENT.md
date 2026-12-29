@@ -2,7 +2,7 @@
 
 How this visual regression capture tool was built, phase by phase, what each phase settled, and what is left. It is for anyone who will change the code or decide what comes next.
 
-Status as of 2026-12-24. The other documents go deeper:
+Status as of 2026-12-25. What is left out of 1.0 on purpose is in [ROADMAP.md](ROADMAP.md#not-in-10); open boxes below that it names are not planned. The other documents go deeper:
 
 | Document | Read it for |
 |---|---|
@@ -242,7 +242,7 @@ Without Docker, the API and the worker share one process by default; the Compose
 
 **Left**
 
-- [ ] Push. `main` is 4 commits ahead of `origin/main`, and the CI workflow is in one of them, so it has never run on GitHub.
+- [ ] Push. `main` is 17 commits ahead of `origin/main` (2026-12-25).
 - [ ] Require the checks before merging (a repository setting).
 - [ ] Decide whether to use Prettier.
 
@@ -290,7 +290,7 @@ Without Docker, the API and the worker share one process by default; the Compose
 
 On the same branch, the first token has to be an admin token. The form used to offer “editor”, which locked everyone out of managing access.
 
-**Limit.** Scripts can still read files and use the network with the server's user account. Treat them as trusted code.
+**Limit.** Where the script sandbox is off or not available, scripts can read files with the server's user account. See [EXECUTION.md](EXECUTION.md#isolation).
 
 **Left**
 
@@ -298,7 +298,8 @@ On the same branch, the first token has to be an admin token. The form used to o
 - [ ] Automate dependency updates.
 - [ ] Support rotating `SECRET_KEY`.
 - [ ] Write a threat model.
-- [ ] *Deferred:* containers and network limits for scripts, roles per project, outside review.
+- [x] A sandbox and network limits for scripts, and tokens limited to projects.
+- [ ] *Deferred:* a container per script, project limits for people who use single sign-on, outside review.
 
 **Done when** a hostile script cannot read server secrets or stall the API, and no high-severity finding is unexplained.
 
@@ -320,10 +321,10 @@ On the same branch, the first token has to be an admin token. The form used to o
 
 **Left**
 
-- [ ] Base address per run, for preview deployments, limited to allowed hosts.
+- [x] Base address per run, for preview deployments, limited to allowed hosts (`previewHosts`).
 - [ ] Notifications by email, and settings per project. Signed webhooks and Slack are built: scheduled runs that need attention, schedules that cannot start, failed backups and clean-ups.
 - [ ] CI runner as an `npx` package with JUnit and JSON output, plus a GitHub Action.
-- [ ] Retry only failed items, and cancel runs replaced by a newer commit.
+- [x] Retry only failed items, and cancel runs replaced by a newer commit.
 - [ ] GitLab statuses.
 
 **Done when** the goal holds from push to approval. Covered by `tests/branches.test.ts` and `tests/operations.test.ts`.
@@ -359,10 +360,10 @@ Deleting and renaming use migration 015, `services/projects.ts`, `services/check
 
 **Left**
 
-- [ ] Set thresholds per checkpoint.
-- [ ] Flake rate per checkpoint, and visible quarantine.
+- [x] Set thresholds per checkpoint.
+- [x] Flake rate per checkpoint, and visible quarantine (setting a checkpoint aside).
 - [ ] Assignment and comment threads.
-- [ ] Live updates instead of polling.
+- [x] Live updates instead of polling, on the run page.
 - [ ] Test with a screen reader, and with touch on a real phone.
 - [ ] Run the tool on its own interface.
 
@@ -382,8 +383,8 @@ Deleting and renaming use migration 015, `services/projects.ts`, `services/check
 **Left**
 
 - [ ] Structured logs with request and run IDs.
-- [ ] Scheduled restore test.
-- [ ] Runbooks: upgrade, rollback, full disk, lost key.
+- [ ] Scheduled restore test. Automatic backups are read back after writing, which is not a restore.
+- [x] Runbooks: upgrade, rollback, full disk, lost key ([RUNBOOK.md](RUNBOOK.md)).
 - [x] Separate API and worker services, on one machine. Workers on other machines need shared scripts and images.
 - [ ] *Deferred:* S3-compatible storage, and a load test (suggested target: 10,000 captures a day).
 
@@ -408,13 +409,11 @@ Recommended order for one trusted team. Sizes are relative: S, M, L.
 
 | # | Work | Phase | Size | Why now |
 |---|---|---|---|---|
-| 1 | Merge `quality-pass` and redeploy | 7, 9 | S | Contains the access-control fix |
-| 2 | Push, watch CI run, require its checks | 5 | S | Four commits exist only on this machine |
-| 3 | One real sign-in and one live Claude call | 4 | S | The last untested connections |
-| 4 | Runbooks and a restore test | 10 | S | A backup is unproven until restored |
-| 5 | Preview addresses, packaged CI runner | 8 | M | Daily use on pull requests |
-| 6 | Thresholds per checkpoint, masking from review ([roadmap](VISUAL-QUALITY-ROADMAP.md), phase B) | 9 | M | Less noise for reviewers |
-| 7 | Structured logs | 10 | S | Faster diagnosis |
+| 1 | Commit, push, watch CI run, require its checks | 5 | S | The work exists only on this machine |
+| 2 | One real sign-in and one live Claude call | 4 | S | The last untested connections |
+| 3 | Use it for two weeks with real projects | all | S | All numbers so far come from a test bench |
+
+After that, [ROADMAP.md](ROADMAP.md#5-next-phase) has the order.
 
 **Owner decisions so far (2026-12-22):** one trusted team; references per Git branch; no Safari.
 

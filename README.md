@@ -39,7 +39,7 @@ Changes are in [CHANGELOG.md](CHANGELOG.md), and what 1.0 leaves out is in [docs
 - Works on a phone and a tablet: check runs, approve changes and edit steps. Editing code, recording, picking selectors and debugging need a larger screen.
 - Dashboard with per-project status, schedules (fixed interval or cron in a time zone), and recent runs.
 - CI runner (`scripts/vr-ci.mjs`), storage retention with a cleanup preview, backup and restore, and project export and import.
-- HTTPS (`npm run cert` for a local certificate), a command palette (`Ctrl+K`), light and dark themes, and UI clean-up prompts built from a capture, optionally analysed by Claude.
+- HTTPS (`npm run cert` for a local certificate), a command palette that finds projects, runs and pages (`Ctrl+K`), light and dark themes, and UI clean-up prompts built from a capture, optionally analysed by Claude.
 
 **Not built yet** (called out so nothing looks like a silent gap)
 - Redis and BullMQ. The queue lives in PostgreSQL, which removes an infrastructure dependency. Revisit it when workers run on separate machines.
@@ -54,6 +54,8 @@ cp .env.example .env          # set POSTGRES_PASSWORD and SECRET_KEY
 docker compose up -d --build
 open http://127.0.0.1:8765
 ```
+
+Or use `./run.sh`, which builds, starts and waits until everything is healthy. `./run.sh token create <name> <role>` creates an access token, and `./run.sh help` lists the rest.
 
 Create your first project in the UI (Projects, then New project) and add an environment whose `baseUrl` is reachable from inside the container.
 
@@ -236,6 +238,8 @@ Open **Projects**, pick a project, then **Open** on a scenario. The studio fills
 
 ## The Review page
 
+Captures are listed with the most severe change first and those that passed last; **Filter and sort** has other orders, and remembers yours. The count above the list covers only captures that need a decision. The sidebar is narrow on this page; its button widens it.
+
 The screenshots take most of the window. The line above them names the checkpoint and says what changed; warnings that affect your decision (unstable, compared with an older reference, other browser version, no reference yet) are always shown there. Everything else about the capture is in the details panel (`i`). The buttons under the image decide on the open capture, or on all selected ones. `?` lists the keyboard shortcuts.
 
 On a phone, tap a capture in the list to open it, pinch to zoom, and use Back to return to the list. One image is shown at a time: the highlights, a slider, the reference or the current one.
@@ -270,8 +274,8 @@ Cost controls: analysis needs the editor, reviewer or admin role (viewers get th
 ## Reviewing and promoting
 
 1. Filter the Review page by status, review state, viewport, or minimum diff percentage.
-2. Use `j` and `k` to move, `1` to `8` to switch comparison modes (`m` cycles them), `0` to fit to screen, `w` or `h` to fit width or height, `9` for 100%, the mouse wheel to zoom at the pointer, `n` and `Shift+N` for changed regions, and `f` for full screen. Press `?` for the full list, `/` to search, and `Ctrl+K` to jump between pages.
-3. Approve (`a`) or reject with a comment (`r`; Enter confirms, Esc cancels). `d` defers a capture and moves on. With guided review on (the default), a decision moves to the next unreviewed capture. Reviews are recorded on the capture.
+2. Use `j` and `k` to move, `1` to `8` to switch comparison modes (`m` cycles them), `0` to fit to screen, `w` or `h` to fit width or height, `9` for 100%, the mouse wheel to zoom at the pointer, `n` and `Shift+N` for changed regions, and `f` for full screen. Press `?` for the full list, `/` to search, and `Ctrl+K` to jump to a project, run or page.
+3. Approve (`a`) or reject with a comment (`r`; Enter confirms, Esc cancels). `d` defers a capture and moves on. With guided review on (the default), a decision moves to the next capture that still needs one. `Ctrl+Z`, or **Undo** in the message, takes back the last approval or rejection. Reviews are recorded on the capture. Approving does not change the reference: once a run is decided, the link at the bottom promotes everything approved.
 4. Select captures (`x`, the checkboxes, or Shift-click for a range) and press `p`. The dialog previews each change: current revision, proposed image, and eligibility. Ineligible captures (failed, unstable, already promoted, or stale) are listed and excluded. `Shift+P` approves and then promotes.
 5. Confirm. Promotion runs in one transaction. If any reference moved since the comparison, nothing is written and the dialog shows exactly which captures conflict.
 

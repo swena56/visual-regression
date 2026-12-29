@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { api, SIGNED_OUT_EVENT } from './lib/api';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SignIn, type Session } from './components/SignIn';
 import { DashboardPage } from './pages/DashboardPage';
 import { AdminPage } from './pages/AdminPage';
+import { ago, plural } from './lib/format';
 import { modalOpen } from './lib/modal';
 import { useHashRoute, useIsPhone, useIsWide, usePersisted, useTheme, useTitle, type Theme } from './lib/prefs';
 import { ProjectsPage } from './pages/ProjectsPage';
@@ -15,16 +16,17 @@ import { ReferencesPage } from './pages/ReferencesPage';
 import { Icon, type IconName } from './components/Icon';
 import { CommandPalette, type PaletteItem } from './components/CommandPalette';
 import { DialogHost } from './components/Dialogs';
-import { Button, cx, Dialog, Field, IconButton, Input, Loading, Menu, Notice, Segmented } from './ui';
+import { statusLabel, Button, cx, Dialog, Field, IconButton, Input, Loading, Menu, Notice, Segmented } from './ui';
 
-const NAV: { id: string; label: string; hint: string; icon: IconName }[] = [
-  { id: 'dashboard', label: 'Dashboard', hint: 'Project status, schedules, recent runs', icon: 'dashboard' },
-  { id: 'projects', label: 'Projects', hint: 'Scenarios, scripts, environments', icon: 'projects' },
-  { id: 'runs', label: 'Runs', hint: 'Queue and execution status', icon: 'runs' },
-  { id: 'review', label: 'Review', hint: 'Compare and promote captures', icon: 'review' },
-  { id: 'references', label: 'References', hint: 'Baselines and history', icon: 'references' },
-  { id: 'monitor', label: 'Monitor', hint: 'Workers, queue, what is running', icon: 'monitor' },
-  { id: 'admin', label: 'Access', hint: 'Tokens, notifications, maintenance', icon: 'access' },
+/** In the order of the work: what to look at, what it is made of, and what keeps it going. */
+const NAV: { id: string; label: string; hint: string; icon: IconName; group: 'Work' | 'Library' | 'System' }[] = [
+  { id: 'dashboard', label: 'Dashboard', hint: 'Project status, schedules, recent runs', icon: 'dashboard', group: 'Work' },
+  { id: 'review', label: 'Review', hint: 'Compare and promote captures', icon: 'review', group: 'Work' },
+  { id: 'runs', label: 'Runs', hint: 'Queue and execution status', icon: 'runs', group: 'Work' },
+  { id: 'projects', label: 'Projects', hint: 'Scenarios, scripts, environments', icon: 'projects', group: 'Library' },
+  { id: 'references', label: 'References', hint: 'Baselines and history', icon: 'references', group: 'Library' },
+  { id: 'monitor', label: 'Monitor', hint: 'Workers, queue, what is running', icon: 'monitor', group: 'System' },
+  { id: 'admin', label: 'Access', hint: 'Tokens, notifications, maintenance', icon: 'access', group: 'System' },
 ];
 
 const THEMES: { id: Theme; label: string; icon: IconName }[] = [
@@ -32,6 +34,11 @@ const THEMES: { id: Theme; label: string; icon: IconName }[] = [
   { id: 'light', label: 'Light', icon: 'sun' },
   { id: 'dark', label: 'Dark', icon: 'moon' },
 ];
+
+interface Jump {
+  projects: { id: string; name: string; pending_review: number; review_run_id: string | null }[];
+  recentRuns: { id: string; project_name: string; environment: string; outcome: string; created_at: string }[];
+}
 
 export function App() {
   const { path, params, navigate } = useHashRoute();
@@ -42,15 +49,40 @@ export function App() {
   const [navCollapsed, setNavCollapsed] = usePersisted<boolean>('vr.navCollapsed', false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  // What "Jump to…" can open besides the pages. Asked for when it opens; without an answer it still has the pages.
+  const [jump, setJump] = useState<Jump | null>(null);
+  useEffect(() => { if (paletteOpen) api<Jump>('/api/dashboard').then(setJump).catch(() => undefined); }, [paletteOpen]);
   const phone = useIsPhone();
   const wide = useIsWide();
+  // Reviewing needs the width for the images, so the sidebar is narrow there unless someone widens it.
+  const [reviewCollapsed, setReviewCollapsed] = usePersisted<boolean>('vr.navCollapsed.review', true);
+  const onReview = path === 'review';
+  const wantsCollapsed = onReview ? reviewCollapsed || navCollapsed : navCollapsed;
+  const toggleNav = () => { if (onReview) setReviewCollapsed(!wantsCollapsed); if (!onReview || wantsCollapsed) setNavCollapsed(!wantsCollapsed); };
   // A tablet has no room for the wide sidebar next to a page with panes of its own.
-  const collapsed = navCollapsed || !wide;
+  const collapsed = wantsCollapsed || !wide;
 
   const refreshSession = useCallback(() => {
     api<Session>('/api/session').then(setSession).catch((e: Error) => setNotice(e.message));
   }, []);
   useEffect(() => { refreshSession(); }, [refreshSession]);
+
+  // How much waits for review, shown wherever someone is. A count that cannot be read is left out; the pages report problems.
+  const [waiting, setWaiting] = useState(0);
+  const [decisions, setDecisions] = useState(0);
+  const onDecided = useCallback(() => setDecisions((n) => n + 1), []);
+  const signedIn = !!session && (!session.authRequired || !!session.actor);
+  useEffect(() => {
+    if (!signedIn) return;
+    let alive = true;
+    const tick = () => {
+      if (document.hidden) return;
+      api<{ projects: { pending_review: number }[] }>('/api/dashboard').then((d) => { if (alive) setWaiting(d.projects.reduce((n, p) => n + p.pending_review, 0)); }).catch(() => undefined);
+    };
+    tick();
+    const t = setInterval(tick, 60_000);
+    return () => { alive = false; clearInterval(t); };
+  }, [signedIn, path, decisions]);
 
   // Offered, not forced: going to the sign-in page at once would drop unsaved edits.
   const [signedOut, setSignedOut] = useState(false);
@@ -90,9 +122,14 @@ export function App() {
   const visibleNav = NAV.filter((n) => n.id !== 'admin' || isAdmin);
   const identity = session.authRequired ? session.actor ?? 'signed in' : reviewer || 'local-reviewer';
 
+  const badge = (id: string) => id === 'review' && waiting > 0;
+
   const paletteItems: PaletteItem[] = [
+    ...(jump?.projects ?? []).filter((p) => p.pending_review > 0).map((p) => ({ id: `review-${p.id}`, label: `Review ${p.name}`, hint: `${plural(p.pending_review, 'checkpoint')} waiting`, run: () => navigate(`/review?runId=${p.review_run_id}`) })),
     ...visibleNav.map((n) => ({ id: `go-${n.id}`, label: `Go to ${n.label}`, hint: n.hint, run: () => navigate(`/${n.id}`) })),
-    ...(wide ? [{ id: 'toggle-nav', label: collapsed ? 'Expand sidebar' : 'Collapse sidebar', run: () => setNavCollapsed(!navCollapsed) }] : []),
+    ...(jump?.projects ?? []).map((p) => ({ id: `project-${p.id}`, label: p.name, hint: 'Project', run: () => navigate(`/projects?id=${p.id}`) })),
+    ...(jump?.recentRuns ?? []).map((r) => ({ id: `run-${r.id}`, label: `Run of ${r.project_name} on ${r.environment}`, hint: `${statusLabel(r.outcome)}, ${ago(r.created_at)}`, run: () => navigate(`/runs?id=${r.id}`) })),
+    ...(wide ? [{ id: 'toggle-nav', label: collapsed ? 'Expand sidebar' : 'Collapse sidebar', run: toggleNav }] : []),
     ...THEMES.map((t) => ({ id: `theme-${t.id}`, label: `Theme: ${t.label.toLowerCase()}`, run: () => setTheme(t.id) })),
     { id: 'open-settings', label: 'Open settings', hint: 'Reviewer identity and theme', run: () => setSettingsOpen(true) },
   ];
@@ -105,18 +142,24 @@ export function App() {
   return (
     <div className="flex h-full flex-col md:flex-row">
       {!phone && (
-        <aside className={cx('flex shrink-0 flex-col bg-surface', collapsed ? 'w-14' : 'w-56')}>
+        <aside className={cx('flex shrink-0 flex-col border-r border-line bg-canvas', collapsed ? 'w-14' : 'w-56')}>
           <div className={cx('flex h-12 items-center gap-2', collapsed ? 'justify-center' : 'pl-4 pr-2')}>
             {!collapsed && <><img src="/favicon.svg" alt="" width={20} height={20} className="shrink-0" /><span className="min-w-0 flex-1 truncate font-semibold">Visual Regression</span></>}
-            {wide ? <IconButton icon="sidebar" label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={() => setNavCollapsed(!navCollapsed)} />
+            {wide ? <IconButton icon="sidebar" label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={toggleNav} />
               : <img src="/favicon.svg" alt="Visual Regression" width={22} height={22} />}
           </div>
           <nav aria-label="Main" className="flex flex-col gap-0.5 px-2">
-            {visibleNav.map((n) => (
-              <button key={n.id} onClick={() => navigate(`/${n.id}`)} title={collapsed ? n.label : n.hint} aria-label={n.label} aria-current={active === n.id ? 'page' : undefined}
-                className={cx('ctl flex h-8 items-center gap-2.5 rounded-md px-2.5', collapsed && 'justify-center', active === n.id ? 'bg-hover font-medium' : 'text-muted hover:bg-hover hover:text-fg')}>
-                <Icon name={n.icon} />{!collapsed && <span className="truncate">{n.label}</span>}
-              </button>
+            {visibleNav.map((n, i) => (
+              <Fragment key={n.id}>
+                {n.group !== visibleNav[i - 1]?.group && (collapsed ? i > 0 && <div className="mx-2 my-1.5 border-t border-line" />
+                  : <div className={cx('px-2.5 pb-1 text-xs font-medium text-muted', i ? 'pt-4' : 'pt-1')}>{n.group}</div>)}
+                <button onClick={() => navigate(`/${n.id}`)} title={collapsed ? n.label : n.hint} aria-label={!collapsed ? undefined : badge(n.id) ? `${n.label}, ${waiting} waiting` : n.label} aria-current={active === n.id ? 'page' : undefined}
+                  className={cx('ctl relative flex h-8 items-center gap-2.5 rounded-md px-2.5', collapsed && 'justify-center', active === n.id ? 'bg-selected font-medium text-link' : 'text-muted hover:bg-hover hover:text-fg')}>
+                  <Icon name={n.icon} />{!collapsed && <span className="flex-1 truncate text-left">{n.label}</span>}
+                  {badge(n.id) && (collapsed ? <span aria-hidden className="absolute right-1.5 top-1 size-2 rounded-full bg-accent" />
+                    : <span className="tabular rounded-full bg-accent px-1.5 text-xs font-medium text-white">{waiting > 99 ? '99+' : waiting}<span className="sr-only"> waiting</span></span>)}
+                </button>
+              </Fragment>
             ))}
           </nav>
           <div className="mt-auto flex flex-col gap-0.5 p-2">
@@ -132,29 +175,30 @@ export function App() {
         </aside>
       )}
 
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <main className="flex bg-page min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {signedOut && <Notice tone="warn" role="alert" className="m-2" onDismiss={() => setSignedOut(false)} action={<Button size="sm" onClick={() => { setSignedOut(false); setNotice(null); refreshSession(); }}>Sign in</Button>}>Your sign-in has ended.</Notice>}
         {notice && !signedOut && <Notice tone="bad" onDismiss={() => setNotice(null)} className="m-2">{notice}</Notice>}
         <div className="min-h-0 flex-1">
           <ErrorBoundary key={diagnosing ?? active}>
           {active === 'dashboard' && <DashboardPage navigate={navigate} onError={onError} />}
-          {active === 'projects' && <ProjectsPage navigate={navigate} initialProjectId={params.get('id')} initialScenarioId={params.get('scenario')} tab={params.get('tab')} />}
+          {active === 'projects' && <ProjectsPage navigate={navigate} initialProjectId={params.get('id')} initialScenarioId={params.get('scenario')} tab={params.get('tab')} create={params.get('new') === '1'} />}
           {active === 'admin' && isAdmin && <AdminPage open={!session.authRequired} onSignedIn={refreshSession} onError={onError} />}
           {active === 'monitor' && <MonitorPage navigate={navigate} />}
           {diagnosing && <DiagnosticsPage itemId={diagnosing} navigate={navigate} />}
-          {active === 'runs' && !diagnosing && <RunsPage navigate={navigate} runId={params.get('id')} />}
-          {active === 'review' && <ReviewPage initialRunId={params.get('runId')} captureId={params.get('capture')} selectNew={params.get('new') === '1'} beforeRetry={params.get('before') === 'retry'} navigate={navigate} />}
+          {active === 'runs' && !diagnosing && <RunsPage navigate={navigate} runId={params.get('id')} projectId={params.get('project')} />}
+          {active === 'review' && <ReviewPage initialRunId={params.get('runId')} captureId={params.get('capture')} selectNew={params.get('new') === '1'} beforeRetry={params.get('before') === 'retry'} navigate={navigate} onDecided={onDecided} />}
           {active === 'references' && <ReferencesPage navigate={navigate} />}
           </ErrorBoundary>
         </div>
       </main>
 
       {phone && !immersive && (
-        <nav aria-label="Main" className="flex shrink-0 border-t border-line bg-surface pb-[env(safe-area-inset-bottom)]">
+        <nav aria-label="Main" className="flex shrink-0 border-t border-line bg-canvas pb-[env(safe-area-inset-bottom)]">
           {phoneTabs.map((n) => (
             <button key={n.id} onClick={() => navigate(`/${n.id}`)} aria-current={active === n.id ? 'page' : undefined}
               className={cx('flex h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-xs', active === n.id ? 'font-medium text-link' : 'text-muted')}>
-              <Icon name={n.icon} size={20} /><span className="truncate">{n.label}</span>
+              <span className="relative"><Icon name={n.icon} size={20} />{badge(n.id) && <span aria-hidden className="absolute -right-1 -top-0.5 size-2 rounded-full bg-accent" />}</span>
+              <span className="truncate">{n.label}</span>{badge(n.id) && <span className="sr-only">, {waiting} waiting</span>}
             </button>
           ))}
           <div className="flex h-14 flex-1 items-center justify-center">

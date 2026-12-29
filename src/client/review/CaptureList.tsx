@@ -10,10 +10,10 @@ const MAIN_FILTERS = ['all', 'changed', 'missing', 'pending'];
 export interface Filters { quick: string; viewport: string; minPct: string; sort: SortKey; search: string }
 
 /** Search, filters and the grouped captures. Only the rows in view are rendered. */
-export function CaptureList({ filters, onFilter, viewports, searchRef, listRef, onScroll, windowed, height, rowsLoaded, visible, total, reviewed, runId, onAllRuns, offset, onOffset, selected, activeId, collapsed, multiBrowser, onToggleCollapsed, onToggleGroup, onCheckbox, onOpen, onSelectAll }: {
+export function CaptureList({ filters, onFilter, viewports, searchRef, listRef, onScroll, windowed, height, rowsLoaded, visible, total, decided, toDecide, runId, onAllRuns, offset, onOffset, selected, activeId, collapsed, multiBrowser, onToggleCollapsed, onToggleGroup, onCheckbox, onOpen, onSelectAll }: {
   filters: Filters; onFilter: (change: Partial<Filters>) => void; viewports: string[];
   searchRef: Ref<HTMLInputElement>; listRef: RefObject<HTMLDivElement | null>; onScroll: (top: number) => void;
-  windowed: Entry[]; height: number; rowsLoaded: number | null; visible: CaptureRow[]; total: number; reviewed: number;
+  windowed: Entry[]; height: number; rowsLoaded: number | null; visible: CaptureRow[]; total: number; decided: number; toDecide: number;
   runId: string | null; onAllRuns: () => void; offset: number; onOffset: (o: number) => void;
   selected: Set<string>; activeId: string | null; collapsed: Set<string>; multiBrowser: boolean;
   onToggleCollapsed: (key: string) => void; onToggleGroup: (g: Group) => void;
@@ -48,9 +48,10 @@ export function CaptureList({ filters, onFilter, viewports, searchRef, listRef, 
         </div>
         {hidden.length > 0 && <p className="text-sm">Only {hidden.join(', ')} <Button size="sm" variant="link" onClick={clear}>Clear filters</Button></p>}
         <div className="flex items-center justify-between text-sm text-muted">
-          <span>{reviewed} of {visible.length} reviewed{total > visible.length && ` · ${total} in total`}</span>
+          <span>{toDecide ? `${decided} of ${toDecide} decided` : 'Nothing to decide'} · {total > visible.length ? `${visible.length} of ${total}` : total} shown</span>
           {runId && <button onClick={onAllRuns} className="ctl text-link hover:underline">Show all runs</button>}
         </div>
+        {toDecide > 0 && <div aria-hidden className="h-1 overflow-hidden rounded-full bg-hover"><div className="h-full rounded-full bg-ok-dot transition-[width]" style={{ width: `${(decided / toDecide) * 100}%` }} /></div>}
         {total > PAGE && (
           <div className="flex items-center justify-between text-sm text-muted">
             <span>Page {Math.floor(offset / PAGE) + 1} of {Math.ceil(total / PAGE)}</span>
@@ -77,13 +78,13 @@ export function CaptureList({ filters, onFilter, viewports, searchRef, listRef, 
               const eligible = g.items.filter((r) => !ineligibleReason(r));
               const isCollapsed = collapsed.has(g.key);
               return (
-                <div key={e.key} style={{ top: e.top, height: e.h }} className="absolute inset-x-0 flex items-center gap-1.5 bg-surface pl-3 pr-1 text-sm">
+                <div key={e.key} style={{ top: e.top, height: e.h }} className="absolute inset-x-0 flex items-center gap-2.5 border-t border-line pl-3 pr-1 text-sm">
                   <input type="checkbox" checked={eligible.length > 0 && eligible.every((r) => selected.has(r.id))} disabled={!eligible.length} onChange={() => onToggleGroup(g)}
                     className="size-4 shrink-0" aria-label={`Select all of ${g.component ?? `${g.scenario}, ${g.checkpoint}`} that can be promoted`} />
-                  {/* The checkpoint is what tells groups apart, so a long scenario name gives way first. */}
-                  <div className="flex min-w-0 flex-1 whitespace-pre" title={g.component ? `${g.project} · changes in ${g.component}` : `${g.project} · ${g.scenario} · ${g.checkpoint}`}>
-                    {g.component ? <><span className="min-w-0 truncate font-medium">{g.component}</span><span className="shrink-0 text-muted"> · {g.items.length}</span></>
-                      : <><span className="min-w-0 truncate text-muted">{g.scenario}</span><span className="text-muted"> / </span><span className="max-w-[75%] shrink-0 truncate font-medium">{g.checkpoint}</span></>}
+                  {/* The checkpoint is what tells groups apart, so it comes first and the scenario takes a line of its own. */}
+                  <div className="min-w-0 flex-1 leading-tight" title={g.component ? `${g.project} · changes in ${g.component}` : `${g.project} · ${g.scenario} · ${g.checkpoint}`}>
+                    {g.component ? <><span className="block truncate text-base font-semibold">{g.component}</span><span className="block truncate text-xs text-muted">{g.items.length} changed here</span></>
+                      : <><span className="block truncate text-base font-semibold">{g.checkpoint}</span><span className="block truncate text-xs text-muted">{g.scenario}</span></>}
                   </div>
                   <button onClick={() => onToggleCollapsed(g.key)} aria-label={g.component ?? `${g.scenario}, ${g.checkpoint}`} aria-expanded={!isCollapsed} className="grid h-full w-8 shrink-0 pointer-coarse:w-11 place-items-center text-muted">
                     <Icon name={isCollapsed ? 'chevronRight' : 'chevronDown'} size={14} />
@@ -94,12 +95,12 @@ export function CaptureList({ filters, onFilter, viewports, searchRef, listRef, 
             const r = e.row;
             return (
               <div key={e.key} data-capture={r.id} style={{ top: e.top, height: e.h }} onClick={(ev) => onOpen(r, ev)}
-                className={cx('absolute inset-x-0 flex cursor-pointer items-center gap-2.5 pr-3', r.id === activeId ? 'bg-selected' : 'hover:bg-hover')}>
+                className={cx('absolute inset-x-0 flex cursor-pointer items-center gap-2.5 pr-3', r.id === activeId ? 'bg-selected shadow-[inset_3px_0_0_var(--color-accent)]' : 'hover:bg-hover')}>
                 {/* The space around the box counts too: it is small for a finger. */}
                 <span onClick={(ev) => onCheckbox(r, ev)} className="flex h-full items-center pl-3 pr-1">
                   <input type="checkbox" checked={selected.has(r.id)} onChange={() => undefined} className="size-4" aria-label={`Select ${r.viewport}${multiBrowser ? ` ${r.browser_key}` : ''}, ${r.key}, ${r.scenario_name}`} />
                 </span>
-                <div className="checker h-12 w-18 shrink-0 overflow-hidden rounded bg-surface">
+                <div className="h-12 w-18 shrink-0 overflow-hidden rounded border border-line bg-hover">
                   {r.current_sha256
                     ? <img src={thumbUrl(r.current_sha256, 192) ?? undefined} width={72} height={48} loading="lazy" decoding="async" alt="" className="h-full w-full object-contain" />
                     : <div className="flex h-full items-center justify-center text-xs text-muted">no image</div>}
